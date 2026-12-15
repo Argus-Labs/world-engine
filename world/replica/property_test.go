@@ -35,17 +35,20 @@ func TestMirrorEqualsVisibleState(t *testing.T) {
 			p := newProperty(t, uint64(seed))
 			for range ticks {
 				p.churn()
+				p.requireGroupRecords()
 				p.tick()
+				p.requireGroupRecords()
 			}
 		})
 	}
 }
 
 var (
-	// players may connect. owners also holds identities that own entities and never connect, the
-	// empty one included.
+	// players may connect. senders also holds a player who never connects. owners also holds the
+	// groups, which connected players hear now and then, and the empty identity, which is last.
 	players = []world.Identity{"p:a", "p:b", "p:c", "p:d"}
-	owners  = []world.Identity{"p:a", "p:b", "p:c", "p:d", "p:z", ""}
+	senders = append(slices.Clone(players), "p:z")
+	owners  = append(slices.Clone(senders), red, blue, "g:none", "")
 )
 
 type property struct {
@@ -61,8 +64,11 @@ type property struct {
 func newProperty(t *testing.T, seed uint64) *property {
 	t.Helper()
 
-	// A small part size makes most baselines span several messages.
+	// A small part size makes most baselines span several messages. Half the seeds have groups.
 	w := newWorld(t, replica.WithBaselineBytes(96))
+	if seed%2 == 1 {
+		w = newHashGroupWorld(t, seed, replica.WithBaselineBytes(96))
+	}
 
 	return &property{testWorld: w, rng: rand.New(rand.NewPCG(seed, 0x5eed)), history: newSyncHistory(w)}
 }
@@ -92,7 +98,33 @@ func (p *property) churn() {
 		for len(p.clients) > 0 {
 			p.leave(0)
 		}
+	case roll < 13 && len(p.clients) > 0:
+		// The builder reads the shard and every player's groups again.
+		p.builder.Resync()
+
+		for _, c := range p.clients {
+			p.baseline(c)
+			p.history.check(c, nil)
+		}
 	}
+}
+
+// requireGroupRecords checks that the builder keeps a record for each group a connected player
+// hears, and for no other.
+func (p *property) requireGroupRecords() {
+	p.t.Helper()
+
+	heard := make(map[world.Identity]struct{})
+
+	for _, c := range p.clients {
+		for _, g := range p.heard(c.identity) {
+			if _, ok := g.Group(); ok {
+				heard[g] = struct{}{}
+			}
+		}
+	}
+
+	require.Len(p.t, heard, replica.GroupRecords(p.builder))
 }
 
 func (p *property) join(identity world.Identity) {
@@ -122,7 +154,7 @@ func (p *property) tick() {
 	var inputs []world.Input
 
 	for range p.rng.IntN(4) {
-		in := p.do(owners[p.rng.IntN(len(owners)-1)], p.script()...)
+		in := p.do(senders[p.rng.IntN(len(senders))], p.script()...)
 		if p.rng.IntN(7) == 0 {
 			body, _ := in.Body.(Do)
 			body.Reject = true
@@ -164,7 +196,8 @@ func (p *property) tick() {
 		}
 
 		p.history.check(c, urgent)
-		require.Equal(p.t, expectEvents(result, c, &after, rootsBefore, rootsAfter), gotEvents(c.mirror),
+		require.Equal(p.t, expectEvents(result, c, &after, rootsBefore, rootsAfter, p.heard(c.identity)),
+			gotEvents(c.mirror),
 			"events of client %s at tick %d", c.identity, result.Tick)
 		require.Equal(p.t, wantReplies(result, c.identity), c.mirror.Replies(),
 			"replies of client %s at tick %d", c.identity, result.Tick)

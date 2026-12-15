@@ -25,10 +25,15 @@
 //     visible with the entity at the top of its parent chain.
 //   - An Owner row goes to the sessions of the identity that owns the entity, whatever their
 //     interest. A child has its parent's owner. An entity with no owner has no such session.
+//   - An entity owned by a group, an identity made with [world.GroupIdentity], has its Owner rows
+//     sent to every identity that hears the group, as the builder's Membership says after the
+//     tick. A player who starts hearing a group is sent every row the group owns, and one who
+//     stops is told to delete them.
 //   - A Public singleton goes to every session. A singleton has no entity and so no owner: an
 //     Owner singleton, like a Private one, is not sent.
-//   - An event declared with To goes to the sessions of the identity it names, and About on the
-//     same type is not consulted. An event declared with About goes to the sessions that could
+//   - An event declared with To goes to the sessions of the identity it names, or of every
+//     identity that hears the group it names as of the end of the tick, and About on the same
+//     type is not consulted. An event declared with About goes to the sessions that could
 //     see the entity's root when the tick started or can see it now. Any other event goes to
 //     every session.
 //   - A command's reply goes to the sessions of its sender's identity, in the frame of the tick
@@ -52,9 +57,10 @@
 //
 // The public part of a tick is encoded once and shared by every session whose interest is
 // Everything; such a session costs a few words per tick unless it has rows of its own. What only
-// one identity gets (Owner rows, To events, replies) is encoded once per identity. For a custom
-// interest the builder filters the shared encoding by root. Viewers with the same sets of roots
-// before and after the tick can share that filtered public part too.
+// one identity gets (Owner rows, To events, replies) is encoded once per identity, and what a
+// group gets once per group, then copied into the frame of each identity that hears it. For a
+// custom interest the builder filters the shared encoding by root. Viewers with the same sets of
+// roots before and after the tick can share that filtered public part too.
 // Building a tick's frames allocates nothing once the builder's buffers have grown to the size of
 // the shard's ticks, provided the catalog's codecs are generated ones.
 package replica

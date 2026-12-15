@@ -220,7 +220,7 @@ func (b *Builder) changeInterest(s *session, buf []byte) []byte {
 				continue
 			}
 
-			b.stageVisible(t, e, i)
+			b.stageHeld(&b.stage, t, e, i)
 		}
 
 		if !b.stage.empty() {

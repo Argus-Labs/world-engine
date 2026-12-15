@@ -1,6 +1,8 @@
 package replica
 
 import (
+	"slices"
+
 	"github.com/argus-labs/world-engine/world"
 )
 
@@ -36,7 +38,7 @@ func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 				continue
 			}
 
-			b.stageVisible(t, e, i)
+			b.stageHeld(&b.stage, t, e, i)
 
 			if len(w.body)+len(b.stage.rows) >= b.chunk {
 				w.body = appendTable(w.body, tagBaselineTables, t.typeID, &b.stage)
@@ -65,21 +67,22 @@ func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 	return w.parts, nil
 }
 
-// A baseline and an entering row both start at the last value sent,
-// including when a newer value is waiting for the next SyncEvery flush.
-func (b *Builder) stageVisible(t *table, e world.Entity, index int) {
-	b.stage.key(e)
+// stageHeld stages the row at index of t at the value clients hold: a baseline, an entering row
+// and a group's new hearer all start at the last value sent, including when a newer value is
+// waiting for the next SyncEvery flush.
+func (b *Builder) stageHeld(dst *batch, t *table, e world.Entity, index int) {
+	dst.key(e)
 
 	if t.sync != nil {
 		if held, ok := t.sync.value(e); ok {
-			b.stage.raw(tagTableRows, held)
+			dst.raw(tagTableRows, held)
 
 			return
 		}
 	}
 
 	_, ptr := t.view.Row(index)
-	b.stage.encode(tagTableRows, t.codec, ptr)
+	dst.encode(tagTableRows, t.codec, ptr)
 }
 
 // sees reports whether the session holds e's row of table t.
@@ -90,7 +93,8 @@ func (b *Builder) sees(s *session, t *table, e world.Entity) bool {
 	}
 
 	if t.owner {
-		return info.owner == s.ident.id
+		owner := b.ownerOf(e)
+		return owner == s.ident || slices.Contains(s.ident.hears, owner)
 	}
 
 	return s.all || s.set.Has(info.root)

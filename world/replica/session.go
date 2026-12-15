@@ -11,18 +11,36 @@ import (
 // SessionID names one connected session. IDs are never reused by a builder.
 type SessionID uint64
 
-// identity is one connected identity. Owner rows, To events and replies follow the identity, so
-// they are encoded once for it however many sessions it has.
+// identity is a connected identity, or a group that at least one connected identity hears. Owner
+// rows, To events and replies follow the identity, so they are encoded once for it however many
+// sessions or hearers it has.
 type identity struct {
-	id       world.Identity
+	id world.Identity
+	// group is set for a group. sessions counts a player's sessions, hearers a group's hearers.
+	group    bool
 	sessions int
+	hearers  int
 	link     *connection
-	// own holds this tick's TickFrame fields that only this identity gets.
+	// own holds this tick's TickFrame fields that only this identity gets, in this order:
+	// upserts, events, deletes, replies.
 	own   []byte
 	dirty bool
 	// batch gathers this identity's part of the table or event type in hand.
 	batch  batch
 	opened bool
+
+	// For a group. events and deletes are where own holds them in a tick somebody joined or left
+	// the group. entered and removed are then built too: every row it owns, and every row's key.
+	events, deletes  span
+	joined, left     bool
+	entered, removed []byte
+	leaving          batch
+
+	// For a connected identity. hears is the groups it heard after the last built tick; next is
+	// where the groups of the tick in hand are read into. private is this tick's private part of
+	// its sessions' frames, which is own itself unless it hears a group; buffer is its storage.
+	hears, next     []*identity
+	private, buffer []byte
 }
 
 // A connection lets all the owner's entities forget their cached route
@@ -73,6 +91,10 @@ func (b *Builder) Connect(id world.Identity, interest Interest) (SessionID, erro
 		return 0, ErrNoIdentity
 	}
 
+	if _, ok := id.Group(); ok {
+		return 0, ErrGroupIdentity
+	}
+
 	if err := b.boundary(); err != nil {
 		return 0, err
 	}
@@ -90,6 +112,11 @@ func (b *Builder) Connect(id world.Identity, interest Interest) (SessionID, erro
 		s.set.copyFrom(interest.Visible(id))
 
 		b.sets++
+	}
+
+	if s.ident.sessions == 0 {
+		b.viewers = append(b.viewers, s.ident)
+		b.regroup(s.ident)
 	}
 
 	s.ident.sessions++
@@ -119,11 +146,11 @@ func (b *Builder) Disconnect(id SessionID) error {
 	}
 
 	if s.ident.sessions--; s.ident.sessions == 0 {
-		delete(b.idents, s.ident.id)
-
-		if s.ident.link != nil {
-			s.ident.link.online = nil
+		for _, g := range s.ident.hears {
+			b.unhear(g)
 		}
+
+		b.forget(s.ident)
 	}
 
 	// With nobody connected there is nothing to keep up to date: the next Connect rereads the shard.
@@ -159,6 +186,10 @@ func (b *Builder) Reply(id SessionID, seq uint64, code worldv2.ReplyCode, messag
 // before its next frame.
 func (b *Builder) Resync() {
 	b.resync()
+
+	for _, p := range b.viewers {
+		b.regroup(p)
+	}
 
 	for _, s := range b.sessions {
 		if !s.all {
@@ -221,7 +252,8 @@ func (b *Builder) identityOf(id world.Identity) *identity {
 		return known
 	}
 
-	created := &identity{id: id}
+	_, group := id.Group()
+	created := &identity{id: id, group: group}
 	b.idents[id] = created
 
 	return created

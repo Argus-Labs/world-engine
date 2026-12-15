@@ -301,6 +301,8 @@ type testWorld struct {
 	shard   *world.World
 	catalog *wire.Catalog
 	builder *replica.Builder
+	// membership is the builder's membership, or nil when nobody hears a group.
+	membership replica.Membership
 	// seq is the next command sequence number of each identity.
 	seq map[world.Identity]uint64
 }

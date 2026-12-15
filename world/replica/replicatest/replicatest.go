@@ -28,13 +28,20 @@ type State struct {
 }
 
 // Visible returns what viewer is entitled to see of the state shard has committed, with interest
-// as the set of roots its interest holds:
+// as the set of roots its interest holds and groups as the groups it hears:
 //   - every row of a Public table whose entity's root is in interest;
-//   - every row of an Owner table whose entity viewer owns;
+//   - every row of an Owner table whose entity viewer owns, or a group in groups owns;
 //   - every Public singleton.
 //
-// It panics when the catalog was not bound to the shard.
-func Visible(sim *world.World, catalog *wire.Catalog, viewer world.Identity, interest replica.EntitySet) State {
+// An identity in groups that is not a group is ignored. It panics when the catalog was not bound
+// to the shard.
+func Visible(
+	sim *world.World,
+	catalog *wire.Catalog,
+	viewer world.Identity,
+	interest replica.EntitySet,
+	groups ...world.Identity,
+) State {
 	view := sim.View()
 	state := State{Rows: map[Key][]byte{}, Singletons: map[uint32][]byte{}}
 
@@ -44,7 +51,7 @@ func Visible(sim *world.World, catalog *wire.Catalog, viewer world.Identity, int
 
 		for j := range table.Len() {
 			e, ptr := table.Row(j)
-			if entitled(view, table.Entry().Visibility, e, viewer, &interest) {
+			if entitled(view, table.Entry().Visibility, e, viewer, &interest, groups) {
 				state.Rows[Key{Type: entry.ID, Entity: e}] = entry.Codec.Append(nil, ptr)
 			}
 		}
@@ -76,17 +83,35 @@ func entitled(
 	e world.Entity,
 	viewer world.Identity,
 	interest *replica.EntitySet,
+	groups []world.Identity,
 ) bool {
 	switch visibility {
 	case world.Public:
 		return interest.Has(Root(view, e))
 	case world.Owner:
-		return viewer != "" && view.EntitySlot(int(e.Index())).Owner == viewer
+		return Hears(viewer, groups, view.EntitySlot(int(e.Index())).Owner)
 	case world.Private:
 		return false
 	default:
 		return false
 	}
+}
+
+// Hears reports whether a viewer that hears groups receives what owner receives: owner is the
+// viewer itself, or a group in groups. An identity in groups that is not a group is ignored, and
+// the empty identity is nobody.
+func Hears(viewer world.Identity, groups []world.Identity, owner world.Identity) bool {
+	if owner == "" {
+		return false
+	}
+
+	if owner == viewer {
+		return true
+	}
+
+	_, isGroup := owner.Group()
+
+	return isGroup && slices.Contains(groups, owner)
 }
 
 // Root returns the entity at the top of e's parent chain, which is e itself when it has no

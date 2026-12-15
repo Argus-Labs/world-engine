@@ -13,6 +13,9 @@ var (
 	// ErrNoIdentity is returned by Connect for the empty identity. An entity with no owner has the
 	// empty identity as its owner, so a session that held it would be sent every unowned Owner row.
 	ErrNoIdentity = errors.New("replica: a session needs an identity")
+	// ErrGroupIdentity is returned by Connect for a group identity. A group is heard through
+	// Membership, never connected as.
+	ErrGroupIdentity = errors.New("replica: a session cannot connect as a group")
 	// ErrUnknownSession reports a SessionID that is not connected.
 	ErrUnknownSession = errors.New("replica: unknown session")
 	// ErrBuildPending reports a call that must happen between ticks, made after the shard ticked
@@ -98,6 +101,10 @@ type Builder struct {
 	byID     map[SessionID]*session
 	idents   map[world.Identity]*identity
 	lastID   SessionID
+	// viewers lists the connected identities in connection order. membership says which groups
+	// each hears, and may be nil.
+	viewers    []*identity
+	membership Membership
 	// sets counts the sessions whose interest is not Everything.
 	sets int
 
@@ -114,6 +121,8 @@ type Builder struct {
 	open []*identity
 	// touched lists the identities whose own bytes are not empty.
 	touched []*identity
+	// changed lists the groups somebody joined or left in the tick in hand.
+	changed []*identity
 	frames  []Frame
 	tape    tape
 }
@@ -240,16 +249,21 @@ func (b *Builder) Build(result world.TickResult) ([]Frame, error) {
 
 	b.begin(cs)
 	b.spawned(cs.Spawned)
+	b.readGroups()
 	b.upserts(cs)
+	b.markUpserted()
 	b.singletons(cs)
 	b.emitted(cs)
+	b.markEmitted()
 	b.deletes(cs)
+	b.markDeleted()
 	b.replies(result.Replies)
 
 	if b.sets > 0 {
 		b.buildSets(cs)
 	}
 
+	b.buildPrivates()
 	b.destroyed(cs.Destroyed)
 	b.tick = result.Tick
 
@@ -496,7 +510,8 @@ func (b *Builder) replies(replies []world.Reply) {
 			last, id = r.Sender, b.idents[r.Sender]
 		}
 
-		if id == nil {
+		// A group sends no command, and a reply in its part would reach every hearer.
+		if id == nil || id.group {
 			continue
 		}
 
@@ -573,7 +588,7 @@ func (b *Builder) assemble(reset bool) []Frame {
 			}
 		}
 
-		own := s.ident.own
+		own := s.ident.private
 		// The replies the transport queued go out with this frame; what it queues from now on waits.
 		s.queued, s.sending = s.sending[:0], s.queued
 

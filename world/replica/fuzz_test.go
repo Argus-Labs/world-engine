@@ -28,8 +28,10 @@ import (
 //
 //   - nothing Private is in it: no row, delete or value of a Private table or singleton, nor of
 //     the Owner singleton, which has no owner;
-//   - every Owner row in it, and every delete of one, is of an entity the session's identity owns;
-//   - every To event in it is addressed to the session's identity;
+//   - every Owner row in it is of an entity owned by the session's identity or a group it hears
+//     after the tick, and every delete of one names an entity owned by one it heard before;
+//   - every To event in it is addressed to the session's identity or a group it hears after the
+//     tick;
 //   - every reply in it answers a command of the session's identity, or one the transport refused
 //     for that very session.
 //
@@ -147,7 +149,7 @@ func seqBase(identity world.Identity) uint64 {
 func runPrivacy(t *testing.T, data []byte) {
 	t.Helper()
 
-	w := newWorld(t, replica.WithBaselineBytes(128))
+	w := newHashGroupWorld(t, uint64(len(data)), replica.WithBaselineBytes(128))
 	p := &privacy{
 		testWorld: w, in: script{data: data}, history: newSyncHistory(w),
 		refused: map[replica.SessionID][]uint64{},
@@ -209,6 +211,7 @@ func (p *privacy) join(identity world.Identity, salt int) {
 	}
 
 	require.NoError(p.t, err)
+	c.heard = p.heard(identity)
 	p.clients = append(p.clients, c)
 	p.checkBaseline(c)
 	p.history.check(c, nil)
@@ -236,8 +239,8 @@ func (p *privacy) checkBaseline(c *client) {
 		require.NoError(p.t, proto.Unmarshal(part, &msg))
 		require.NotNil(p.t, msg.GetBaseline())
 
-		p.checkMarks(c, part)
-		p.checkTables(c, msg.GetBaseline().GetTables())
+		p.checkMarks(c, part, c.heard)
+		p.checkTables(c, msg.GetBaseline().GetTables(), c.heard)
 		p.checkSingletons(msg.GetBaseline().GetSingletons())
 		require.NoError(p.t, c.mirror.Apply(part))
 	}
@@ -259,7 +262,7 @@ func (p *privacy) tick() {
 	var inputs []world.Input
 
 	for range p.in.next() % 4 {
-		in := p.do(owners[p.in.next()%(len(owners)-1)], p.ops()...)
+		in := p.do(senders[p.in.next()%len(senders)], p.ops()...)
 		if p.in.next()%5 == 0 {
 			body, _ := in.Body.(Do)
 			body.Reject = true
@@ -297,7 +300,8 @@ func (p *privacy) tick() {
 		require.Equal(p.t, c.id, frames[i].Session, "frames come in the order the sessions connected")
 
 		msg := frames[i].AppendTo(nil)
-		p.checkFrame(c, msg)
+		heard := p.heard(c.identity)
+		p.checkFrame(c, msg, heard)
 		require.NoError(p.t, c.mirror.Apply(msg))
 		require.Zero(p.t, c.mirror.Gaps())
 
@@ -307,9 +311,9 @@ func (p *privacy) tick() {
 		}
 
 		p.history.check(c, urgent)
-		require.Equal(p.t, expectEvents(result, c, &after, rootsBefore, rootsAfter), gotEvents(c.mirror))
+		require.Equal(p.t, expectEvents(result, c, &after, rootsBefore, rootsAfter, heard), gotEvents(c.mirror))
 
-		c.before = after
+		c.before, c.heard = after, heard
 		if result.Changes.Reset {
 			c.before = replica.EntitySet{}
 		}
@@ -353,8 +357,9 @@ func (p *privacy) ops() []Op {
 	return ops
 }
 
-// checkMarks searches the raw bytes of a message for the marks that say who may see a value.
-func (p *privacy) checkMarks(c *client, msg []byte) {
+// checkMarks searches the raw bytes of a message for the marks that say who may see a value: the
+// session's identity or a group in heard.
+func (p *privacy) checkMarks(c *client, msg []byte, heard []world.Identity) {
 	p.t.Helper()
 
 	require.NotContains(p.t, string(msg), markSecret, "session %s was sent private state", c.identity)
@@ -371,13 +376,14 @@ func (p *privacy) checkMarks(c *client, msg []byte) {
 			rest = rest[i+len(mark):]
 			end := bytes.Index(rest, []byte(markEnd))
 			require.GreaterOrEqual(p.t, end, 0)
-			require.Equal(p.t, string(c.identity), string(rest[:end]),
+			require.True(p.t, replicatest.Hears(c.identity, heard, world.Identity(rest[:end])),
 				"session %s was sent a value marked %s%s", c.identity, mark, rest[:end])
 		}
 	}
 }
 
-func (p *privacy) checkFrame(c *client, msg []byte) {
+// checkFrame checks a frame of a session that heard c.heard before the tick and heard after it.
+func (p *privacy) checkFrame(c *client, msg []byte, heard []world.Identity) {
 	p.t.Helper()
 
 	var decoded worldv2.ServerMessage
@@ -386,11 +392,11 @@ func (p *privacy) checkFrame(c *client, msg []byte) {
 	frame := decoded.GetTick()
 	require.NotNil(p.t, frame)
 
-	p.checkMarks(c, msg)
-	p.checkTables(c, frame.GetUpserts())
+	p.checkMarks(c, msg, heard)
+	p.checkTables(c, frame.GetUpserts(), heard)
 	p.checkSingletons(frame.GetSingletons())
-	p.checkDeletes(c, frame.GetDeletes())
-	p.checkEvents(c, frame.GetEvents())
+	p.checkDeletes(c, frame.GetDeletes(), c.heard)
+	p.checkEvents(c, frame.GetEvents(), heard)
 
 	for _, reply := range frame.GetReplies() {
 		seq := reply.GetSeq()
@@ -403,7 +409,7 @@ func (p *privacy) checkFrame(c *client, msg []byte) {
 	}
 }
 
-func (p *privacy) checkTables(c *client, tables []*worldv2.TableUpserts) {
+func (p *privacy) checkTables(c *client, tables []*worldv2.TableUpserts, heard []world.Identity) {
 	p.t.Helper()
 
 	for _, up := range tables {
@@ -428,23 +434,24 @@ func (p *privacy) checkTables(c *client, tables []*worldv2.TableUpserts) {
 
 			switch id {
 			case typeID[Own](p.testWorld):
-				p.checkOwned(c, e, decodeAs[Own](p.testWorld, row).Mark)
+				p.checkOwned(c, e, decodeAs[Own](p.testWorld, row).Mark, heard)
 			case typeID[OwnSlow](p.testWorld):
-				p.checkOwned(c, e, decodeAs[OwnSlow](p.testWorld, row).Mark)
+				p.checkOwned(c, e, decodeAs[OwnSlow](p.testWorld, row).Mark, heard)
 			}
 		}
 	}
 }
 
-// checkOwned fails unless e is owned by the client's identity, by the shard's own word and by
-// the mark the row carries.
-func (p *privacy) checkOwned(c *client, e world.Entity, mark string) {
+// checkOwned fails unless e is owned by the client's identity or a group in heard, by the shard's
+// own word and by the mark the row carries.
+func (p *privacy) checkOwned(c *client, e world.Entity, mark string, heard []world.Identity) {
 	p.t.Helper()
 
 	owner, known := p.owner[e]
 	require.True(p.t, known, "an Owner row of an entity that is not alive")
-	require.Equal(p.t, c.identity, owner, "session %s was sent an Owner row of %s, owned by %q", c.identity, e, owner)
-	require.Equal(p.t, ownMark(c.identity), mark)
+	require.True(p.t, replicatest.Hears(c.identity, heard, owner),
+		"session %s was sent an Owner row of %s, owned by %q", c.identity, e, owner)
+	require.Equal(p.t, ownMark(owner), mark)
 }
 
 func (p *privacy) checkSingletons(singles []*worldv2.SingletonUpsert) {
@@ -456,7 +463,9 @@ func (p *privacy) checkSingletons(singles []*worldv2.SingletonUpsert) {
 	}
 }
 
-func (p *privacy) checkDeletes(c *client, deletes []*worldv2.TableDeletes) {
+// checkDeletes fails unless every deleted Owner row is of an entity owned by the client's identity
+// or a group in heard, the groups it heard before the tick.
+func (p *privacy) checkDeletes(c *client, deletes []*worldv2.TableDeletes, heard []world.Identity) {
 	p.t.Helper()
 
 	for _, del := range deletes {
@@ -471,22 +480,26 @@ func (p *privacy) checkDeletes(c *client, deletes []*worldv2.TableDeletes) {
 
 		for i, idx := range del.GetIndexes() {
 			e := world.Entity(uint64(idx)<<32 | uint64(del.GetGenerations()[i]))
-			require.Equal(p.t, c.identity, p.owner[e],
+			require.True(p.t, replicatest.Hears(c.identity, heard, p.owner[e]),
 				"session %s was told of an Owner row of %s, owned by %q", c.identity, e, p.owner[e])
 		}
 	}
 }
 
-func (p *privacy) checkEvents(c *client, batches []*worldv2.EventBatch) {
+func (p *privacy) checkEvents(c *client, batches []*worldv2.EventBatch, heard []world.Identity) {
 	p.t.Helper()
 
 	for _, batch := range batches {
 		for _, payload := range batch.GetPayloads() {
 			switch batch.GetTypeId() {
 			case typeID[Whisper](p.testWorld):
-				require.Equal(p.t, string(c.identity), decodeAs[Whisper](p.testWorld, payload).To)
+				to := world.Identity(decodeAs[Whisper](p.testWorld, payload).To)
+				require.True(p.t, replicatest.Hears(c.identity, heard, to),
+					"session %s was sent a Whisper to %s", c.identity, to)
 			case typeID[Note](p.testWorld):
-				require.Equal(p.t, string(c.identity), decodeAs[Note](p.testWorld, payload).To)
+				to := world.Identity(decodeAs[Note](p.testWorld, payload).To)
+				require.True(p.t, replicatest.Hears(c.identity, heard, to),
+					"session %s was sent a Note to %s", c.identity, to)
 			case typeID[Shout](p.testWorld), typeID[Seen](p.testWorld):
 			default:
 				require.Fail(p.t, "a frame holds an event of a type that is not an event")
