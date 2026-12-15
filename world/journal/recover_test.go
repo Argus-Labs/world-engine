@@ -307,7 +307,6 @@ func rewriteSegments(t *testing.T, storage *journal.MemStorage, change func([]by
 func TestRecoverRefusesStorageItCannotRead(t *testing.T) {
 	t.Parallel()
 
-	ctx := testContext(t)
 	storage := journal.NewMemStorage()
 	live := newLab(t)
 	_, driver, _ := live.start(t, storage, live.options())
@@ -315,7 +314,7 @@ func TestRecoverRefusesStorageItCannotRead(t *testing.T) {
 	var ran history
 
 	drive(t, live, driver, rand.New(rand.NewPCG(91, 19)), labMix{}, 2*labEvery+5, &ran)
-	require.NoError(t, driver.Close(ctx))
+	require.NoError(t, driver.Close(testContext(t)))
 
 	headerLen, _ := journal.SegmentHeaderLen()
 
@@ -360,6 +359,7 @@ func TestRecoverRefusesStorageItCannotRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			ctx := testContext(t)
 			damaged := storage.Clone()
 
 			if tc.newestOnly {
@@ -399,6 +399,7 @@ func TestRecoverRefusesStorageItCannotRead(t *testing.T) {
 	t.Run("newest snapshot of another state", func(t *testing.T) {
 		t.Parallel()
 
+		ctx := testContext(t)
 		damaged := storage.Clone()
 
 		ticks, err := damaged.Snapshots(ctx)
@@ -424,6 +425,7 @@ func TestRecoverRefusesStorageItCannotRead(t *testing.T) {
 	t.Run("no snapshot, segments cut short", func(t *testing.T) {
 		t.Parallel()
 
+		ctx := testContext(t)
 		damaged := storage.Clone()
 		rewriteSnapshots(t, damaged, gone)
 		rewriteSegments(t, damaged, stub)
