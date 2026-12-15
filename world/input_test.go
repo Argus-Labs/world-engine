@@ -64,6 +64,7 @@ func TestPointerInputBodies(t *testing.T) {
 
 	shard := inputShard(t)
 	alice, host := world.PlayerIdentity("alice"), world.HostIdentity
+	red := world.GroupIdentity("red")
 
 	cmd, sig := &inCmd{N: 2}, &inSig{N: 4}
 	twice := &cmd
@@ -79,6 +80,7 @@ func TestPointerInputBodies(t *testing.T) {
 		{Sender: alice, Seq: 7, Body: sig},       // an external signal from a player
 		{Sender: alice, Seq: 8, Body: twice},     // a pointer to a pointer is no registered type
 		{Sender: alice, Seq: 9, Body: &inSeen{}}, // nor is a pointer to a type that is not an input
+		{Sender: red, Seq: 10, Body: cmd},        // a group matches no sender policy
 	}...)
 	require.NoError(t, err)
 
@@ -92,6 +94,7 @@ func TestPointerInputBodies(t *testing.T) {
 		world.CodeUnknown, world.CodeUnknown,
 		world.CodeForbidden, world.CodeForbidden,
 		world.CodeUnknown, world.CodeUnknown,
+		world.CodeForbidden,
 	}, codes)
 	require.ErrorIs(t, res.Replies[4].Err, world.ErrUnknownInput)
 	assert.Contains(t, res.Replies[4].Message, "nil")

@@ -174,7 +174,8 @@ func (t Tick) Time() time.Time {
 }
 
 // Identity is the verified sender of an input, or the owner of an entity. It is one of
-// "p:<sub>" for a player, "s:<project.shard>" for another shard, or "host" for the host itself.
+// "p:<sub>" for a player, "s:<project.shard>" for another shard, "host" for the host itself, or
+// "g:<name>" for a group: a set of players the replication layer sends to as one.
 type Identity string
 
 // HostIdentity is the identity of inputs the host process injects on its own behalf.
@@ -183,6 +184,7 @@ const HostIdentity Identity = "host"
 const (
 	playerPrefix = "p:"
 	shardPrefix  = "s:"
+	groupPrefix  = "g:"
 )
 
 // PlayerIdentity returns the identity of the player with the given subject.
@@ -193,6 +195,16 @@ func PlayerIdentity(sub string) Identity {
 // Player returns the player's subject and true when id is a player identity, or "" and false.
 func (id Identity) Player() (string, bool) {
 	return cutPrefix(id, playerPrefix)
+}
+
+// GroupIdentity returns the identity of the group with the given name.
+func GroupIdentity(name string) Identity {
+	return Identity(groupPrefix + name)
+}
+
+// Group returns the group's name and true when id is a group identity, or "" and false.
+func (id Identity) Group() (string, bool) {
+	return cutPrefix(id, groupPrefix)
 }
 
 func cutPrefix(id Identity, prefix string) (string, bool) {

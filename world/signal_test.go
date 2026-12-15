@@ -333,8 +333,20 @@ func TestIdentityKinds(t *testing.T) {
 	assert.True(t, world.HostIdentity.IsHost())
 	assert.Equal(t, world.HostIdentity, world.Identity("host"))
 
+	group := world.GroupIdentity("team/1")
+	assert.Equal(t, world.Identity("g:team/1"), group)
+
+	name, ok := group.Group()
+	assert.True(t, ok)
+	assert.Equal(t, "team/1", name)
+
+	_, ok = player.Group()
+	assert.False(t, ok)
+
 	// A player cannot name themselves into another kind: the prefix is part of the identity.
 	assert.False(t, world.PlayerIdentity("host").IsHost())
+	_, ok = world.PlayerIdentity("g:red").Group()
+	assert.False(t, ok)
 }
 
 // TestTickSystemTakesAnySignalFromTheHost: in a tick that runs one system alone, the host may

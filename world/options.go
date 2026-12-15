@@ -22,7 +22,7 @@ func (Visibility) option() {}
 const (
 	Private Visibility = iota // server only (the default)
 	Public                    // clients who can see the entity
-	Owner                     // only the entity's owning identity
+	Owner                     // only the entity's owning identity, or a group's hearers
 )
 
 // String returns the lower-case visibility label.
@@ -103,7 +103,7 @@ type toOption[E any] struct {
 
 func (toOption[E]) option() {}
 
-// To routes an event to the one returned identity.
+// To routes an event to the one returned identity: a player, or every hearer of a group.
 func To[E any](f func(E) Identity) Option {
 	return toOption[E]{fn: f}
 }
