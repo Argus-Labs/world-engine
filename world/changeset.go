@@ -1,32 +1,6 @@
 package world
 
-// Input is one admitted input: a command, a value of an External signal, or an [OutboxAck].
-type Input struct {
-	// Sender is the verified identity the input came from.
-	Sender Identity
-	// Seq is the sender's sequence number. The core copies it into the Reply and gives it no
-	// other meaning.
-	Seq uint64
-	// Body is a value of a registered command type, of an External signal type or an OutboxAck, or
-	// a pointer to one. Tick copies what a pointer points at before any system runs and does not
-	// keep the pointer, so a host can decode inputs into pooled values, pass their addresses
-	// without boxing each one, and reuse them once Tick returns. A nil pointer is refused like an
-	// unknown type.
-	Body any
-}
-
-// TickResult is what a committed tick produced. Its slices, and the pointers inside them, are
-// reused by the next call to Tick, whether or not that call commits: a Tick that aborts has already
-// overwritten the Replies and emptied the event buffers of the result before it. Copy what must
-// outlive the next call.
-type TickResult struct {
-	Tick    TickNum
-	Changes ChangeSet
-	// Replies holds one Reply per input, in input order.
-	Replies []Reply
-	// Digest is the world's state digest after this tick.
-	Digest uint64
-}
+import "unsafe"
 
 // ChangeSet is the difference a committed tick made. It is exact: a row or singleton is listed
 // only if its value differs from its value when the tick started, and a command that was rejected
@@ -81,4 +55,45 @@ type TableChange struct {
 	// Urgent are the entities whose row a system marked with Write.Urgent this tick and that still
 	// have a row. A row can be urgent without having changed this tick.
 	Urgent []Entity
+}
+
+// Row is one row of a table: its entity and a pointer to its value, whose type is the table's
+// SchemaEntry.Type. The pointer is for reading only.
+type Row struct {
+	Entity Entity
+	Ptr    unsafe.Pointer
+}
+
+// SingletonChange is one singleton whose value changed during a tick.
+type SingletonChange struct {
+	Name  string
+	Entry *SchemaEntry
+	// Ptr points at the singleton's value, of type Entry.Type. It is for reading only.
+	Ptr unsafe.Pointer
+}
+
+// QueueChange is what a committed tick did to one queue. Applied to the queue as it was when the
+// tick started (drop Popped items from the front, then append the pushed ones) it gives the queue
+// as it is now. An item pushed and drained in the same tick is in neither count. Queue contents
+// are state for snapshots and the digest; they are never sent to clients.
+type QueueChange struct {
+	Name  string
+	Entry *SchemaEntry
+	// Popped is how many of the items queued when the tick started were consumed, from the front.
+	Popped int
+	// Pushed is how many items the tick added at the back that are still queued.
+	Pushed int
+
+	first unsafe.Pointer
+	size  uintptr
+}
+
+// At returns a pointer to pushed item i, whose type is Entry.Type, oldest first. It is for reading
+// only, and is valid until the next tick.
+func (c QueueChange) At(i int) unsafe.Pointer {
+	if i < 0 || i >= c.Pushed {
+		panic("world: QueueChange.At: index out of range")
+	}
+
+	return unsafe.Add(c.first, uintptr(i)*c.size)
 }

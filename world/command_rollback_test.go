@@ -141,13 +141,8 @@ func (s rvTapSystem) Run(world.Tick) {
 	s.Cmds.Each(func(world.Cmd[rvTap]) error { return nil })
 }
 
-// TestPanicSwallowedBySystemLeavesSavepointOpen: "A panic is not a rejection: it
-// aborts the tick", and a command that is not accepted "leaves no trace in state". When the
-// panic that unwinds through Cmds.Each is recovered by the system's own Run, the core never
-// learns of it: the tick commits with the command's writes in place and the reply "unhandled",
-// and tx.inEach and tx.inSavepoint stay set (commands.go, Each has no deferred cleanup). Both
-// flags belong to the shard, not to the system, so from then on every Each of every system panics
-// "Each called inside Each".
+// A system can recover a panic while Cmds.Each still has a savepoint open.
+// The failed command must leave no writes behind and later ticks must still run commands.
 func TestPanicSwallowedBySystemLeavesSavepointOpen(t *testing.T) {
 	t.Parallel()
 
@@ -246,10 +241,8 @@ func (s rvNilRejectSystem) Run(world.Tick) {
 	})
 }
 
-// TestTypedNilRejectionAbortsTheTick: "A returned error undoes all of it and becomes
-// the reply". A handler that returns a nil *RejectionError as an error makes replyError dereference
-// it (commands.go replyError: s.rejection.Message), so one command aborts the whole tick, every
-// other player's commands with it.
+// A typed nil *RejectionError has no message to read. It must still produce a
+// reply for this command and let the tick finish.
 func TestTypedNilRejectionAbortsTheTick(t *testing.T) {
 	t.Parallel()
 

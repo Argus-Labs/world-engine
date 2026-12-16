@@ -2,7 +2,6 @@ package world
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -11,242 +10,41 @@ import (
 	"unsafe"
 )
 
-var (
-	// ErrInvalidOutboxID reports text that is not an OutboxID.
-	ErrInvalidOutboxID = errors.New("world: invalid outbox ID")
-	// ErrOutboxFull is what Post.To returns when the outboxes already hold as many messages, or as
-	// many bytes, for the destination as Options.Outbox allows. Nothing is posted.
-	ErrOutboxFull = errors.New("world: the outbox holds all it may for this destination")
-	// ErrMessageTooLarge is what Post.To returns for a message larger than
-	// OutboxLimits.MessageBytes. Nothing is posted.
-	ErrMessageTooLarge = errors.New("world: the message is larger than the outbox allows")
-	// ErrInvalidLimits reports invalid OutboxLimits.
-	ErrInvalidLimits = errors.New("world: invalid outbox limits")
-)
-
-// OutboxLimits bounds what a world posts, destination by destination. A post that would pass a
-// limit is refused: Post.To returns ErrOutboxFull or ErrMessageTooLarge, posts nothing and takes
-// no ID, and the system goes on as it chooses. A post counts against its destination from the
-// moment it is made, so the tick's own posts count; a command that is rejected gives its posts'
-// share back, and an acknowledgement gives back its message's share when its tick commits.
+// Outbox declares a persisted message to other shards. Any system may hold Post[T] for it. A
+// posted message is state from the commit of the tick that posted it until the host acknowledges
+// it with an [OutboxAck]: it is in snapshots and the digest, and a [ChangeSet] lists it for the
+// host, which publishes it once the tick is durable.
 //
-// The limits decide what a tick computes, as the tick rate does: a world run again on the same
-// inputs under other limits, or with a Size that measures differently, can refuse a post the
-// first run made. A host keeps them fixed for a journal's life, and covers them by the config hash
-// it gives the journal.
+// What the outboxes may hold for one destination is bounded by Options.Outbox, when it sets
+// limits: see [OutboxLimits].
 //
-// The zero value limits nothing and costs nothing.
-type OutboxLimits struct {
-	// Messages is how many messages to one destination the outboxes may hold: posted, by the
-	// running tick or an earlier one, and not acknowledged. Zero means no limit.
-	Messages int
-	// Bytes is how many bytes of messages to one destination the outboxes may hold, as Size
-	// measures them. Zero means no limit.
-	Bytes int
-	// MessageBytes is the size, as Size measures it, of the largest message the world may post.
-	// Zero means no limit.
-	MessageBytes int
-	// Size measures messages as they will travel. Initialization calls it once, with the world's
-	// schema, for the function that measures each post, and each message a Load brings in. That
-	// function must give the same size for the same message whenever and wherever it is called:
-	// it sees nothing else. Bytes and MessageBytes need it.
-	Size OutboxSizer
+// Nothing but an acknowledgement removes a message. In particular a reset of the run does not:
+// an outbox always belongs to the world. A message is owed to
+// another shard, not to the run that posted it. If a reset dropped it, a host that crashed after
+// the reset was snapshotted and before the message was published would recover a world that no
+// longer knew the message existed.
+func Outbox[T any]() Part {
+	return outboxPart[T]{}
 }
 
-// OutboxSizer returns the function that measures a posted message for OutboxLimits, built for a
-// world's schema. The function is called on the goroutine that ticks the world.
-type OutboxSizer func(schema []SchemaEntry) (func(msg OutboxMessage) int, error)
+type outboxPart[T any] struct{}
 
-func (l *OutboxLimits) enabled() bool {
-	return l.Messages != 0 || l.Bytes != 0 || l.MessageBytes != 0
-}
+func (outboxPart[T]) part() {}
 
-// limiter keeps what the outboxes hold for each destination and refuses a post that would pass
-// a limit. A world whose OutboxLimits are zero has none.
-type limiter struct {
-	limits OutboxLimits
-	size   func(OutboxMessage) int
-	// use is what the outboxes hold for each destination that has messages: the committed ones and
-	// the running tick's posts.
-	use map[Address]*outUse
-	// log holds one entry per post of the running tick, in posting order, so log[i] is message
-	// (tick, i). A rollback or an abort gives the entries it cuts back to their destinations.
-	log []outPost
-}
-
-type outUse struct {
-	count, bytes int
-}
-
-type outPost struct {
-	to   Address
-	use  *outUse
-	size int
-}
-
-func newLimiter(limits OutboxLimits, schema []SchemaEntry) (*limiter, error) {
-	switch {
-	case limits.Messages < 0 || limits.Bytes < 0 || limits.MessageBytes < 0:
-		return nil, fmt.Errorf("%w: a limit is negative", ErrInvalidLimits)
-	case (limits.Bytes != 0 || limits.MessageBytes != 0) && limits.Size == nil:
-		return nil, fmt.Errorf("%w: Bytes and MessageBytes need Size", ErrInvalidLimits)
-	case !limits.enabled():
-		return nil, nil //nolint:nilnil // no limits, no limiter
+func (p outboxPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
+	entry, plan, err := declare[T](b, module, KindOutbox, nil)
+	if err != nil {
+		return err
 	}
 
-	l := &limiter{limits: limits, use: make(map[Address]*outUse)}
+	// An outbox always belongs to the world.
+	entry.PerWorld = true
 
-	if limits.Size != nil {
-		size, err := limits.Size(schema)
-		if err != nil {
-			return nil, fmt.Errorf("%w: Size: %w", ErrInvalidLimits, err)
-		}
+	box := newOutbox[T](entry, plan)
+	b.world.outboxes = append(b.world.outboxes, box)
+	b.world.outboxesByType[entry.Type] = box
 
-		if size == nil {
-			return nil, fmt.Errorf("%w: Size returned no function", ErrInvalidLimits)
-		}
-
-		l.size = size
-	}
-
-	return l, nil
-}
-
-// admit counts a post against its destination, or says which limit it would pass. msg.Body
-// points at the posted value.
-func (l *limiter) admit(msg OutboxMessage) (int, error) {
-	size := 0
-	if l.size != nil {
-		size = l.size(msg)
-	}
-
-	if most := l.limits.MessageBytes; most > 0 && size > most {
-		return 0, fmt.Errorf("%w: %s of %d bytes to %s, where %d may go", ErrMessageTooLarge, msg.Entry.Name, size,
-			msg.To, most)
-	}
-
-	use := l.use[msg.To]
-	if use == nil {
-		use = &outUse{}
-	}
-
-	if most := l.limits.Messages; most > 0 && use.count >= most {
-		return 0, fmt.Errorf("%w: %s holds %d messages, of %d", ErrOutboxFull, msg.To, use.count, most)
-	}
-
-	if most := l.limits.Bytes; most > 0 && use.bytes+size > most {
-		return 0, fmt.Errorf("%w: %s holds %d bytes, and %d more would pass %d", ErrOutboxFull, msg.To, use.bytes,
-			size, most)
-	}
-
-	if use.count == 0 {
-		l.use[msg.To] = use
-	}
-
-	use.count++
-	use.bytes += size
-	l.log = append(l.log, outPost{to: msg.To, use: use, size: size})
-
-	return size, nil
-}
-
-// truncate gives back the share of every post of the running tick from post n on.
-func (l *limiter) truncate(n int) {
-	for i := len(l.log) - 1; i >= n; i-- {
-		l.give(l.log[i].to, l.log[i].use, l.log[i].size)
-	}
-
-	clear(l.log[n:])
-	l.log = l.log[:n]
-}
-
-// commit keeps the running tick's posts: their shares stay counted.
-func (l *limiter) commit() {
-	clear(l.log)
-	l.log = l.log[:0]
-}
-
-// release gives back the share of an acknowledged message.
-func (l *limiter) release(to Address, size int) {
-	l.give(to, l.use[to], size)
-}
-
-func (l *limiter) give(to Address, use *outUse, size int) {
-	if use == nil {
-		return
-	}
-
-	use.count--
-	use.bytes -= size
-
-	// A destination with nothing in the outboxes costs nothing. The running tick's posts keep
-	// their destination's count above zero, so no entry of the log is left pointing at it.
-	if use.count == 0 && l.use[to] == use {
-		delete(l.use, to)
-	}
-}
-
-// recount measures every message the outboxes hold and counts it again, after a Load or a Restore
-// replaced them.
-func (l *limiter) recount(boxes []anyOutbox) {
-	clear(l.use)
-	l.commit()
-
-	for _, box := range boxes {
-		for i := range box.size() {
-			msg := box.message(i)
-
-			size := 0
-			if l.size != nil {
-				size = l.size(msg)
-			}
-
-			box.setSize(i, size)
-
-			use := l.use[msg.To]
-			if use == nil {
-				use = &outUse{}
-				l.use[msg.To] = use
-			}
-
-			use.count++
-			use.bytes += size
-		}
-	}
-}
-
-// Address names a shard a message can be posted to: "<project>.<shard>". It is the part of a
-// shard's [Identity] after "s:", so a message from the shard at an address arrives with the sender
-// [Address.Identity]. The core gives an address no other meaning and does not check it: how one is
-// reached is the host's business, and so is what to do with one that cannot be.
-type Address string
-
-// ShardAddress returns the address of the given shard of the given project.
-func ShardAddress(project, shard string) Address {
-	return Address(project + "." + shard)
-}
-
-// Identity returns the identity inputs from the shard at this address carry.
-func (a Address) Identity() Identity {
-	return Identity(shardPrefix + string(a))
-}
-
-// Split returns the project and the shard the address names, and whether it is of the form
-// "<project>.<shard>" with neither part empty.
-func (a Address) Split() (string, string, bool) {
-	project, shard, found := strings.Cut(string(a), ".")
-	if !found || project == "" || shard == "" || strings.Contains(shard, ".") {
-		return "", "", false
-	}
-
-	return project, shard, true
-}
-
-// Address returns the address of the shard id names and true when id is a shard identity, or ""
-// and false. A system uses it to post an answer back to the shard a command came from.
-func (id Identity) Address() (Address, bool) {
-	addr, ok := cutPrefix(id, shardPrefix)
-	return Address(addr), ok
+	return nil
 }
 
 // OutboxID identifies a posted message among everything its shard has ever posted: the tick that
@@ -372,6 +170,85 @@ func OutboxOf[T any](s *World) []Posted[T] {
 	}
 
 	return out
+}
+
+// Post posts messages to other shards through an outbox.
+//
+// A posted message is a promise the world keeps for the host: it becomes state when the tick
+// commits and stays state until the host acknowledges it with an [OutboxAck]. The host publishes
+// it only once the tick is durable, so a message never leaves a shard whose log could still lose
+// the tick that posted it, and after a crash the recovered shard still holds every message that
+// may not have gone out. Delivery is therefore at least once, and the receiver tells a repeat by
+// the message's ID.
+type Post[T any] struct {
+	box   *outbox[T]
+	tx    *txState
+	limit *limiter
+}
+
+// To posts v to the shard at addr. The message is posted only if the tick commits; a command that
+// returns an error takes back what it posted, and takes back the IDs with it, so the tick's
+// messages are still numbered without a gap.
+//
+// It returns an error, and posts nothing, when the post would pass Options.Outbox:
+// ErrMessageTooLarge for a message larger than one may be, ErrOutboxFull for a destination whose
+// messages already fill the outbox. The answer depends on the state and the limits alone, so a
+// replay gives the same one. A world without limits always posts.
+func (p Post[T]) To(addr Address, v T) error {
+	tx, box := p.tx, p.box
+	box.items = append(box.items, outboxItem[T]{id: OutboxID{Tick: tx.tick, Seq: tx.posted}, to: addr, body: v})
+
+	if p.limit != nil {
+		item := &box.items[len(box.items)-1]
+
+		msg := OutboxMessage{ID: item.id, To: addr, Entry: box.entry, Body: unsafe.Pointer(&item.body)}
+
+		size, err := p.limit.admit(msg)
+		if err != nil {
+			box.truncate(len(box.items) - 1)
+
+			return err
+		}
+
+		item.size = size
+	}
+
+	tx.posted++
+
+	return nil
+}
+
+func (Post[T]) bindField(b *systemBinder, field reflect.Value) error {
+	box, err := lookupOutbox[T](b.world)
+	if err != nil {
+		return err
+	}
+
+	if b.init {
+		return fmt.Errorf("%w: an Init system cannot hold Post[%s]", ErrInvalidSystem, box.entry.Type.String())
+	}
+
+	b.access.addPost(box.entry)
+	b.addOut(box)
+	field.Set(reflect.ValueOf(Post[T]{box: box, tx: b.world.tx, limit: b.world.limit}))
+
+	return nil
+}
+
+func lookupOutbox[T any](s *World) (*outbox[T], error) {
+	goType := reflect.TypeFor[T]()
+
+	raw, ok := s.outboxesByType[goType]
+	if !ok {
+		return nil, fmt.Errorf("%w: outbox %s", ErrUndeclaredType, goType.String())
+	}
+
+	box, ok := raw.(*outbox[T])
+	if !ok {
+		return nil, fmt.Errorf("%w: outbox %s type mismatch", ErrInvalidType, goType.String())
+	}
+
+	return box, nil
 }
 
 // anyOutbox is an outbox whose message type the caller does not know.
@@ -570,110 +447,6 @@ func (o *outbox[T]) message(i int) OutboxMessage {
 	return OutboxMessage{ID: item.id, To: item.to, Entry: o.entry, Body: unsafe.Pointer(&item.body)}
 }
 
-// outboxCheckpoint is a copy of one outbox's entries.
-type outboxCheckpoint interface {
-	restore(o anyOutbox)
-}
-
-type outboxCopy[T any] struct {
-	items []outboxItem[T]
-	acc   uint64
-}
-
-func (o *outbox[T]) checkpoint() outboxCheckpoint {
-	return &outboxCopy[T]{items: slices.Clone(o.items), acc: o.acc}
-}
-
-func (c *outboxCopy[T]) restore(raw anyOutbox) {
-	o, ok := raw.(*outbox[T])
-	if !ok {
-		panic("world: checkpoint does not match the world's outboxes")
-	}
-
-	o.clearItems()
-	o.items = append(o.items, c.items...)
-	o.len0, o.count, o.acc = len(o.items), len(o.items), c.acc
-}
-
-// Post posts messages to other shards through an outbox.
-//
-// A posted message is a promise the world keeps for the host: it becomes state when the tick
-// commits and stays state until the host acknowledges it with an [OutboxAck]. The host publishes
-// it only once the tick is durable, so a message never leaves a shard whose log could still lose
-// the tick that posted it, and after a crash the recovered shard still holds every message that
-// may not have gone out. Delivery is therefore at least once, and the receiver tells a repeat by
-// the message's ID.
-type Post[T any] struct {
-	box   *outbox[T]
-	tx    *txState
-	limit *limiter
-}
-
-// To posts v to the shard at addr. The message is posted only if the tick commits; a command that
-// returns an error takes back what it posted, and takes back the IDs with it, so the tick's
-// messages are still numbered without a gap.
-//
-// It returns an error, and posts nothing, when the post would pass Options.Outbox:
-// ErrMessageTooLarge for a message larger than one may be, ErrOutboxFull for a destination whose
-// messages already fill the outbox. The answer depends on the state and the limits alone, so a
-// replay gives the same one. A world without limits always posts.
-func (p Post[T]) To(addr Address, v T) error {
-	tx, box := p.tx, p.box
-	box.items = append(box.items, outboxItem[T]{id: OutboxID{Tick: tx.tick, Seq: tx.posted}, to: addr, body: v})
-
-	if p.limit != nil {
-		item := &box.items[len(box.items)-1]
-
-		msg := OutboxMessage{ID: item.id, To: addr, Entry: box.entry, Body: unsafe.Pointer(&item.body)}
-
-		size, err := p.limit.admit(msg)
-		if err != nil {
-			box.truncate(len(box.items) - 1)
-
-			return err
-		}
-
-		item.size = size
-	}
-
-	tx.posted++
-
-	return nil
-}
-
-func (Post[T]) bindField(b *systemBinder, field reflect.Value) error {
-	box, err := lookupOutbox[T](b.world)
-	if err != nil {
-		return err
-	}
-
-	if b.init {
-		return fmt.Errorf("%w: an Init system cannot hold Post[%s]", ErrInvalidSystem, box.entry.Type.String())
-	}
-
-	b.access.addPost(box.entry)
-	b.addOut(box)
-	field.Set(reflect.ValueOf(Post[T]{box: box, tx: b.world.tx, limit: b.world.limit}))
-
-	return nil
-}
-
-func lookupOutbox[T any](s *World) (*outbox[T], error) {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := s.outboxesByType[goType]
-	if !ok {
-		return nil, fmt.Errorf("%w: outbox %s", ErrUndeclaredType, goType.String())
-	}
-
-	box, ok := raw.(*outbox[T])
-	if !ok {
-		return nil, fmt.Errorf("%w: outbox %s type mismatch", ErrInvalidType, goType.String())
-	}
-
-	return box, nil
-}
-
 // ackTarget is where Tick delivers an OutboxAck. It only notes the ID: the entry is removed when
 // the tick commits, so an aborted tick removes nothing.
 type ackTarget struct {
@@ -742,151 +515,4 @@ func (s *World) abortOutboxes() {
 
 	s.acks = s.acks[:0]
 	s.tx.posted = 0
-}
-
-// OutboxView is read-only access to one outbox.
-type OutboxView struct {
-	box anyOutbox
-}
-
-// Entry returns the outbox's schema entry. Entry().Type is the message type.
-func (o OutboxView) Entry() *SchemaEntry {
-	return o.box.base().entry
-}
-
-// Len returns the number of messages posted and not yet acknowledged.
-func (o OutboxView) Len() int {
-	return o.box.size()
-}
-
-// Message returns message i, oldest first: the messages are in ID order.
-func (o OutboxView) Message(i int) OutboxMessage {
-	if i < 0 || i >= o.box.size() {
-		panic("world: OutboxView.Message: index out of range")
-	}
-
-	return o.box.message(i)
-}
-
-// OutboxSource is the part of a [StateSource] that holds outboxes. It is a separate interface so
-// that a source written before outboxes existed still loads into a world that has none. A world
-// that has an outbox loads only from a source that implements it: a source that could not say
-// what the outboxes hold would silently drop messages the world still owes.
-type OutboxSource interface {
-	// LoadOutbox appends the outbox's messages to into, in ID order. A source with no messages
-	// for the outbox appends nothing.
-	LoadOutbox(entry *SchemaEntry, into *OutboxLoader) error
-}
-
-// OutboxLoader receives one outbox's messages during Load, in ID order.
-type OutboxLoader struct {
-	box  anyOutbox
-	tick TickNum
-	last OutboxID
-	err  error
-}
-
-// Entry returns the schema entry of the outbox being loaded.
-func (l *OutboxLoader) Entry() *SchemaEntry {
-	return l.box.base().entry
-}
-
-// Append adds a message with the given ID and destination and returns a pointer to its zero body,
-// of type Entry().Type, for the caller to fill in. The pointer is valid until the next call on the
-// loader.
-func (l *OutboxLoader) Append(id OutboxID, to Address) unsafe.Pointer {
-	l.check(id)
-
-	return l.box.appendItem(id, to)
-}
-
-// AppendCopy adds a message whose body is copied from src, which must point at a value of type
-// Entry().Type.
-func (l *OutboxLoader) AppendCopy(id OutboxID, to Address, src unsafe.Pointer) {
-	l.check(id)
-	l.box.appendCopy(id, to, src)
-}
-
-// check notes the first ID that cannot be the next entry of a valid outbox. Load reports it.
-func (l *OutboxLoader) check(id OutboxID) {
-	name := l.box.base().entry.Name
-
-	switch {
-	case l.err != nil:
-	case id.Tick == 0 || id.Tick > l.tick:
-		l.err = fmt.Errorf("%w: outbox %s holds message %s, which no tick up to %d can have posted",
-			ErrInvalidState, name, id, l.tick)
-	case l.box.size() > 0 && id.Compare(l.last) <= 0:
-		l.err = fmt.Errorf("%w: outbox %s holds message %s after message %s", ErrInvalidState, name, id, l.last)
-	}
-
-	l.last = id
-}
-
-// loadOutboxes replaces what every outbox holds with what src holds for it.
-func (s *World) loadOutboxes(src StateSource) error {
-	if len(s.outboxes) == 0 {
-		return nil
-	}
-
-	from, ok := src.(OutboxSource)
-	if !ok {
-		return fmt.Errorf("%w: the world has outboxes and the source, a %T, is not an OutboxSource",
-			ErrInvalidState, src)
-	}
-
-	total := 0
-
-	for _, box := range s.outboxes {
-		box.clearItems()
-
-		loader := OutboxLoader{box: box, tick: src.Tick()}
-		if err := from.LoadOutbox(box.base().entry, &loader); err != nil {
-			return err
-		}
-
-		if loader.err != nil {
-			return loader.err
-		}
-
-		box.settle()
-
-		total += box.size()
-	}
-
-	if err := s.checkOutboxIDs(total); err != nil {
-		return err
-	}
-
-	if s.limit != nil {
-		s.limit.recount(s.outboxes)
-	}
-
-	return nil
-}
-
-// checkOutboxIDs reports an ID two outboxes both hold. An ID is the world's, not the outbox's: an
-// acknowledgement names a message by it alone.
-func (s *World) checkOutboxIDs(total int) error {
-	if len(s.outboxes) < 2 {
-		return nil
-	}
-
-	ids := make([]OutboxID, 0, total)
-
-	for _, box := range s.outboxes {
-		for i := range box.size() {
-			ids = append(ids, box.message(i).ID)
-		}
-	}
-
-	slices.SortFunc(ids, OutboxID.Compare)
-
-	for i := 1; i < len(ids); i++ {
-		if ids[i] == ids[i-1] {
-			return fmt.Errorf("%w: two outboxes hold a message with ID %s", ErrInvalidState, ids[i])
-		}
-	}
-
-	return nil
 }

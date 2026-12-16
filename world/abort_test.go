@@ -13,7 +13,7 @@ import (
 	"github.com/argus-labs/world-engine/world"
 )
 
-// Hand-written operations for the fuzz systems (see fuzz_test.go and model_test.go).
+// Hand-written operations for the same systems and model as FuzzShardVsModel.
 
 func fzSpawn() fzOp                                  { return fzOp{Kind: opSpawn} }
 func fzDestroy(e world.Entity) fzOp                  { return fzOp{Kind: opDestroy, E: e} }

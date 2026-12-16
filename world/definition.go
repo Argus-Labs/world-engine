@@ -5,9 +5,6 @@ import (
 	"slices"
 )
 
-// ErrWorldStarted means that serving would discard an in-memory simulation.
-var ErrWorldStarted = errors.New("world: cannot serve a world already started in memory")
-
 // Manifest is the input to New and worldtest.New. A single [ModuleDef]
 // supplies default settings. A generated [Definition] supplies the whole game.
 type Manifest interface {

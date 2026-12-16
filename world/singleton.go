@@ -3,15 +3,101 @@ package world
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"unsafe"
 )
 
-// SingletonChange is one singleton whose value changed during a tick.
-type SingletonChange struct {
-	Name  string
-	Entry *SchemaEntry
-	// Ptr points at the singleton's value, of type Entry.Type. It is for reading only.
-	Ptr unsafe.Pointer
+// Singleton declares a single value, zero when the world starts. It takes a Visibility and
+// PerWorld; by default a reset of the run zeroes it.
+func Singleton[T any](opts ...Option) Part {
+	return singletonPart[T]{opts: slices.Clone(opts)}
+}
+
+type singletonPart[T any] struct {
+	opts []Option
+}
+
+func (singletonPart[T]) part() {}
+
+func (p singletonPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
+	entry, plan, err := declare[T](b, module, KindSingleton, p.opts)
+	if err != nil {
+		return err
+	}
+
+	cell := newSingleton[T](entry, plan)
+	b.world.singletons = append(b.world.singletons, cell)
+	b.world.singletonsByType[entry.Type] = cell
+
+	return nil
+}
+
+// ReadSingleton is read-only access to a singleton.
+type ReadSingleton[T any] struct {
+	cell *singleton[T]
+}
+
+// Get returns a copy of the singleton's current value.
+func (r ReadSingleton[T]) Get() T {
+	return r.cell.val
+}
+
+func (ReadSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
+	cell, err := lookupSingleton[T](b.world)
+	if err != nil {
+		return err
+	}
+
+	b.access.addRead(cell.entry)
+	field.Set(reflect.ValueOf(ReadSingleton[T]{cell: cell}))
+
+	return nil
+}
+
+// WriteSingleton is read-write access to a singleton.
+type WriteSingleton[T any] struct {
+	ReadSingleton[T]
+}
+
+// Mut returns a pointer to the singleton's value, valid until the system returns. As with a table
+// row, the singleton is reported changed only if its value at commit differs from its value when
+// the tick started.
+func (w WriteSingleton[T]) Mut() *T {
+	return w.cell.mut()
+}
+
+// Set replaces the singleton's value.
+func (w WriteSingleton[T]) Set(v T) {
+	*w.cell.mut() = v
+}
+
+func (WriteSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
+	cell, err := lookupSingleton[T](b.world)
+	if err != nil {
+		return err
+	}
+
+	b.access.addWrite(cell.entry)
+	b.addWriteSingleton(cell)
+	field.Set(reflect.ValueOf(WriteSingleton[T]{ReadSingleton[T]{cell: cell}}))
+
+	return nil
+}
+
+func lookupSingleton[T any](s *World) (*singleton[T], error) {
+	goType := reflect.TypeFor[T]()
+
+	raw, ok := s.singletonsByType[goType]
+	if !ok {
+		return nil, fmt.Errorf("%w: singleton %s", ErrUndeclaredType, goType.String())
+	}
+
+	cell, ok := raw.(*singleton[T])
+	if !ok {
+		return nil, fmt.Errorf("%w: singleton %s type mismatch", ErrInvalidType, goType.String())
+	}
+
+	return cell, nil
 }
 
 // singletonBase is the part of a singleton that does not depend on its type.
@@ -159,72 +245,4 @@ func (s *singleton[T]) zero() {
 func (s *singleton[T]) copyFrom(src unsafe.Pointer) {
 	s.val = *(*T)(src)
 	s.hash = s.scratchHash()
-}
-
-// ReadSingleton is read-only access to a singleton.
-type ReadSingleton[T any] struct {
-	cell *singleton[T]
-}
-
-// Get returns a copy of the singleton's current value.
-func (r ReadSingleton[T]) Get() T {
-	return r.cell.val
-}
-
-func (ReadSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
-	cell, err := lookupSingleton[T](b.world)
-	if err != nil {
-		return err
-	}
-
-	b.access.addRead(cell.entry)
-	field.Set(reflect.ValueOf(ReadSingleton[T]{cell: cell}))
-
-	return nil
-}
-
-// WriteSingleton is read-write access to a singleton.
-type WriteSingleton[T any] struct {
-	ReadSingleton[T]
-}
-
-// Mut returns a pointer to the singleton's value, valid until the system returns. As with a table
-// row, the singleton is reported changed only if its value at commit differs from its value when
-// the tick started.
-func (w WriteSingleton[T]) Mut() *T {
-	return w.cell.mut()
-}
-
-// Set replaces the singleton's value.
-func (w WriteSingleton[T]) Set(v T) {
-	*w.cell.mut() = v
-}
-
-func (WriteSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
-	cell, err := lookupSingleton[T](b.world)
-	if err != nil {
-		return err
-	}
-
-	b.access.addWrite(cell.entry)
-	b.addWriteSingleton(cell)
-	field.Set(reflect.ValueOf(WriteSingleton[T]{ReadSingleton[T]{cell: cell}}))
-
-	return nil
-}
-
-func lookupSingleton[T any](s *World) (*singleton[T], error) {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := s.singletonsByType[goType]
-	if !ok {
-		return nil, fmt.Errorf("%w: singleton %s", ErrUndeclaredType, goType.String())
-	}
-
-	cell, ok := raw.(*singleton[T])
-	if !ok {
-		return nil, fmt.Errorf("%w: singleton %s type mismatch", ErrInvalidType, goType.String())
-	}
-
-	return cell, nil
 }

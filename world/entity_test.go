@@ -1,6 +1,7 @@
 package world_test
 
 import (
+	"math"
 	"slices"
 	"testing"
 
@@ -11,97 +12,40 @@ import (
 	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
-type rvJuggle struct {
-	Target world.Entity
-	Fail   bool
-}
-
-// rvJuggleSystem takes a row pointer before Each and keeps writing through it while commands
-// delete the row and set it again.
-type rvJuggleSystem struct {
-	Cmds world.Cmds[rvJuggle]
-	HP   world.Write[rvHP]
-}
-
-func (s rvJuggleSystem) Run(world.Tick) {
-	var held *rvHP
-
-	s.Cmds.Each(func(c world.Cmd[rvJuggle]) error {
-		if held == nil {
-			held = s.HP.Mut(c.Body.Target)
-		}
-
-		if c.Body.Fail {
-			held.V = 1000
-
-			s.HP.Delete(c.Body.Target)
-
-			held.V = 2000
-
-			return world.Reject("rv: no")
-		}
-
-		s.HP.Delete(c.Body.Target)
-
-		held.V = 3000 // a write to a deleted row
-		s.HP.Set(c.Body.Target, rvHP{V: 5})
-		held.V++ // the row is back in the same place: the pointer writes to it
-
-		return nil
-	})
-}
-
-// TestPointerSurvivesDeleteAndSetInOneTick: the fuzz model stops writing through a
-// pointer once its row was deleted. The implementation keeps a deleted row in place until commit,
-// so a pointer taken earlier still names the row after Delete and Set. Writes through it are
-// tracked, and a rejected command restores them.
-func TestPointerSurvivesDeleteAndSetInOneTick(t *testing.T) {
-	t.Parallel()
-
-	mod := world.Module(
-		"rv",
-		world.Component[rvHP](),
-		world.Command[rvJuggle](),
-		world.System(rvJuggleSystem{}),
+func TestGenerationalEntityIDsAndCascadeDestroy(t *testing.T) {
+	mod := world.Module("core",
+		world.Component[hpComp](world.Public),
+		world.Component[tagComp](world.Private),
 	)
-	s := rvShard(t, mod)
-	other := rvSpawn(t, s, "p:a", rvHP{V: 1})
-	e := rvSpawn(t, s, "p:a", rvHP{V: 2})
-	last := rvSpawn(t, s, "p:a", rvHP{V: 3})
 
-	res, err := s.Tick(rvInputs(
-		rvJuggle{Target: e, Fail: true},
-		rvJuggle{Target: e},
-		rvJuggle{Target: e, Fail: true},
-	)...)
-	require.NoError(t, err)
-	require.Equal(t,
-		[]world.ReplyCode{world.CodeRejected, world.CodeOK, world.CodeRejected},
-		rvCodes(res))
+	w := worldtest.New(t, mod)
+	alice := w.Player("alice")
+	e1 := w.Spawn(alice, hpComp{Current: 100, Max: 100}, tagComp{Label: "first"})
 
-	hp, ok := world.Get[rvHP](s, e)
-	require.True(t, ok)
-	assert.Equal(t, int64(6), hp.V)
+	assert.True(t, w.Alive(e1))
+	assert.Equal(t, alice, w.Owner(e1))
 
-	require.Len(t, res.Changes.Tables, 1)
-	change := res.Changes.Tables[0]
-	assert.Empty(t, change.Inserted)
-	assert.Empty(t, change.Deleted)
-	require.Len(t, change.Updated, 1)
-	assert.Equal(t, e, change.Updated[0].Entity)
-	assert.Equal(t, rvHP{V: 6}, *(*rvHP)(change.Updated[0].Ptr))
-	assert.Equal(t, []world.Entity{other, e, last}, s.View().Table(0).Entities(), "the row kept its place")
-	assert.Equal(t, s.Digest(), s.RecomputeDigest())
+	w.Destroy(e1)
+	assert.False(t, w.Alive(e1))
 
-	// The same state reached by a plain write has the same digest.
-	plain := rvShard(t, mod)
-	rvSpawn(t, plain, "p:a", rvHP{V: 1})
-	rvSpawn(t, plain, "p:a", rvHP{V: 6})
-	rvSpawn(t, plain, "p:a", rvHP{V: 3})
+	_, okHP := worldtest.Get[hpComp](w, e1)
+	_, okTag := worldtest.Get[tagComp](w, e1)
 
-	_, err = plain.Tick()
-	require.NoError(t, err)
-	assert.Equal(t, plain.Digest(), s.Digest())
+	assert.False(t, okHP)
+	assert.False(t, okTag)
+
+	// Next spawn reuses the slot with an incremented generation, so e1 never aliases e2.
+	e2 := w.Spawn(alice, hpComp{Current: 50, Max: 50})
+	assert.NotEqual(t, e1, e2)
+	assert.False(t, w.Alive(e1))
+	assert.True(t, w.Alive(e2))
+
+	_, okOld := worldtest.Get[hpComp](w, e1)
+	assert.False(t, okOld)
+
+	hp2, okNew := worldtest.Get[hpComp](w, e2)
+	require.True(t, okNew)
+	assert.Equal(t, int32(50), hp2.Current)
 }
 
 const (
@@ -268,4 +212,99 @@ func TestEntityGenerationInLowWord(t *testing.T) {
 
 	// Truncating to 32 bits keeps the generation, so two entities collide at once, not on reuse.
 	assert.Equal(t, uint32(first), uint32(second))
+}
+
+// TestGenerationRetire: a slot whose generation cannot grow is never used again, so an old ID
+// can never come back to life.
+func TestGenerationRetire(t *testing.T) {
+	t.Parallel()
+
+	src := validSource()
+	src.slots[2].Generation = math.MaxUint32
+	src.rows["ld.hpComp"] = []fakeRow{{ent(2, math.MaxUint32), hpComp{Current: 2}}}
+
+	shard, err := world.New(loadModule())
+	require.NoError(t, err)
+	require.NoError(t, shard.Load(src))
+
+	last := ent(2, math.MaxUint32)
+	require.True(t, shard.Alive(last))
+
+	shard.Destroy(last)
+
+	slot := shard.View().EntitySlot(2)
+	assert.True(t, slot.Retired)
+	assert.False(t, slot.Alive)
+	assert.Equal(t, uint32(math.MaxUint32), slot.Generation)
+	assert.Equal(t, []uint32{3, 1}, shard.View().FreeList(), "a retired slot is not on the free list")
+	assert.False(t, shard.Alive(last))
+	assert.Equal(t, shard.Digest(), shard.RecomputeDigest())
+
+	// The free slots are used, then new ones: slot 2 is skipped for good.
+	for _, want := range []world.Entity{ent(1, 2), ent(3, 5), ent(6, 1)} {
+		got, spawnErr := shard.Spawn("next")
+		require.NoError(t, spawnErr)
+		assert.Equal(t, want, got)
+	}
+
+	// A retired slot survives a round trip.
+	twin, err := world.New(loadModule())
+	require.NoError(t, err)
+	require.NoError(t, twin.Load(shard.View()))
+	assert.True(t, twin.View().EntitySlot(2).Retired)
+	assert.Equal(t, shard.Digest(), twin.Digest())
+}
+
+type deadWriteSystem struct {
+	HP    world.Write[hpComp]
+	World world.Entities
+}
+
+func (s deadWriteSystem) Run(world.Tick) {
+	for e := range s.HP.All() {
+		s.World.Destroy(e)
+		s.HP.Set(e, hpComp{Current: 1}) // dropped: e is no longer alive
+	}
+
+	s.HP.Set(world.Entity(0), hpComp{})    // the zero Entity is never alive
+	s.HP.Set(ent(500, 1), hpComp{})        // nor is one that never existed
+	s.HP.Delete(ent(500, 1))               // deleting nothing is fine
+	s.HP.Urgent(ent(500, 1))               // so is marking nothing
+	s.World.Destroy(ent(500, 1))           // and destroying nothing
+	_ = s.World.Owner(ent(500, 1))         // an owner of nothing is ""
+	_, _ = s.HP.Get(world.Entity(1 << 62)) // a wild index is just absent
+}
+
+// TestWritesToDeadEntitiesAreDropped: writing to an entity that is not alive does nothing, and is
+// counted so a host can report it.
+func TestWritesToDeadEntitiesAreDropped(t *testing.T) {
+	t.Parallel()
+
+	shard, err := world.New(world.Module("m", world.Component[hpComp](), world.System(deadWriteSystem{})))
+	require.NoError(t, err)
+
+	e, err := shard.Spawn("p", hpComp{Current: 5})
+	require.NoError(t, err)
+
+	res, err := shard.Tick()
+	require.NoError(t, err)
+
+	assert.Equal(t, uint64(3), shard.DroppedWrites())
+	assert.False(t, shard.Alive(e))
+	assert.Equal(t, []world.Entity{e}, res.Changes.Destroyed)
+	assert.Equal(t, []world.Entity{e}, changeOf(res, "m.hpComp").Deleted)
+	assert.Zero(t, shard.View().Table(0).Len())
+
+	// From outside a tick the caller is told.
+	require.ErrorIs(t, world.Set(shard, e, hpComp{}), world.ErrInvalidEntity)
+	require.ErrorIs(t, world.Set(shard, e, tagComp{}), world.ErrUnregisteredComponent)
+	require.ErrorIs(t, world.Delete[tagComp](shard, e), world.ErrUnregisteredComponent)
+	require.ErrorIs(t, world.SetSingleton(shard, counterSingleton{}), world.ErrUnregisteredSingleton)
+
+	_, err = shard.Spawn("p", tagComp{})
+	require.ErrorIs(t, err, world.ErrUnregisteredComponent)
+	assert.Equal(t, 1, shard.View().EntitySlots(), "a spawn with a bad component leaves no entity behind")
+
+	_, ok := world.GetSingleton[counterSingleton](shard)
+	assert.False(t, ok)
 }

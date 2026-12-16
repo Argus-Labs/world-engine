@@ -51,6 +51,14 @@ type Derived interface {
 	Built() bool
 }
 
+// Resource declares a derived resource: a value built from tables and kept between ticks, which
+// the world may tell to forget what it holds at any tick boundary, and when a command that built
+// it is rejected. newR is called once, when the world is built; R is usually a pointer type. See
+// [Derived] for what an implementation owes.
+func Resource[R Derived](newR func() R) Part {
+	return resourcePart[R]{newR: newR}
+}
+
 // resource is one registered derived resource.
 type resource struct {
 	name  string
@@ -100,14 +108,6 @@ func resourceName(t reflect.Type) string {
 	}
 
 	return t.Name()
-}
-
-// Resource declares a derived resource: a value built from tables and kept between ticks, which
-// the world may tell to forget what it holds at any tick boundary, and when a command that built
-// it is rejected. newR is called once, when the world is built; R is usually a pointer type. See
-// [Derived] for what an implementation owes.
-func Resource[R Derived](newR func() R) Part {
-	return resourcePart[R]{newR: newR}
 }
 
 // Res is a system's access to a derived resource. A module usually wraps it in a handle of its

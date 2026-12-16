@@ -7,6 +7,17 @@ import (
 	"github.com/argus-labs/world-engine/pkg/immutable"
 )
 
+// List is the only variable-length list a state or message type may hold.
+type List[T any] = immutable.Slice[T]
+
+// Map is the only lookup table a state or message type may hold. It iterates in key order.
+type Map[K immutable.Key, V any] = immutable.Map[K, V]
+
+// ListOf returns a List holding a copy of items.
+func ListOf[T any](items ...T) List[T] {
+	return immutable.SliceOf(items...)
+}
+
 // checkValueClosed reports the first field path of t that holds something a state or message type
 // may not hold. A value-closed type is built only from bool, integers, floats, strings, arrays,
 // structs, List and Map, so copying a value copies everything it means.

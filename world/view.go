@@ -320,215 +320,26 @@ func (q QueueView) Item(i int) unsafe.Pointer {
 	return unsafe.Add(first, uintptr(i)*q.q.base().plan.size)
 }
 
-// StateSource is a complete world state that Load can read: a decoded snapshot, or another world's
-// View. Load asks it for the entity store first, then for each registered table, singleton and
-// queue, and then, if the world has outboxes, for each of those through [OutboxSource].
-type StateSource interface {
-	Tick() TickNum
-	// InitPending reports whether the state is the one a reset tick left: the next tick runs the
-	// Init systems before anything else.
-	InitPending() bool
-	// SpawnSeq returns how many spawn numbers have been issued. It is at least every live
-	// EntitySlot's Seq.
-	SpawnSeq() uint64
-	EntitySlots() int
-	EntitySlot(i int) EntitySlot
-	// FreeList returns the free slot indexes in order, the next to be reused last.
-	FreeList() []uint32
-	// LoadTable appends the table's rows to into, in dense order. A source with no rows for the
-	// table appends nothing.
-	LoadTable(entry *SchemaEntry, into *TableLoader) error
-	// LoadSingleton fills in the singleton's value. A source with no value for it does nothing,
-	// which leaves the zero value.
-	LoadSingleton(entry *SchemaEntry, into *SingletonLoader) error
-	// LoadQueue appends the queue's items to into, front first. A source with no items for the
-	// queue appends nothing.
-	LoadQueue(entry *SchemaEntry, into *QueueLoader) error
+// OutboxView is read-only access to one outbox.
+type OutboxView struct {
+	box anyOutbox
 }
 
-// TableLoader receives one table's rows during Load.
-type TableLoader struct {
-	tbl  anyTable
-	ents *entityStore
-	err  error
+// Entry returns the outbox's schema entry. Entry().Type is the message type.
+func (o OutboxView) Entry() *SchemaEntry {
+	return o.box.base().entry
 }
 
-// Entry returns the schema entry of the table being loaded.
-func (l *TableLoader) Entry() *SchemaEntry {
-	return l.tbl.base().entry
+// Len returns the number of messages posted and not yet acknowledged.
+func (o OutboxView) Len() int {
+	return o.box.size()
 }
 
-// Append adds a row for e and returns a pointer to its zero value, of type Entry().Type, for the
-// caller to fill in. The pointer is valid until the next call on the loader.
-func (l *TableLoader) Append(e Entity) unsafe.Pointer {
-	if !l.accept(e) {
-		// A place to write that is thrown away; Load reports the error.
-		return l.tbl.base().scratchRow()
+// Message returns message i, oldest first: the messages are in ID order.
+func (o OutboxView) Message(i int) OutboxMessage {
+	if i < 0 || i >= o.box.size() {
+		panic("world: OutboxView.Message: index out of range")
 	}
 
-	return l.tbl.appendRow(e)
-}
-
-// AppendCopy adds a row for e copied from src, which must point at a value of type Entry().Type.
-func (l *TableLoader) AppendCopy(e Entity, src unsafe.Pointer) {
-	if l.accept(e) {
-		l.tbl.appendCopy(e, src)
-	}
-}
-
-func (l *TableLoader) accept(e Entity) bool {
-	base := l.tbl.base()
-
-	switch {
-	case l.err != nil:
-		return false
-	case !l.ents.alive(e):
-		l.err = fmt.Errorf("%w: table %s has a row for %s, which is not alive", ErrInvalidState, base.entry.Name, e)
-	case int(e.Index()) < len(base.slotToDense) && base.slotToDense[e.Index()] >= 0:
-		l.err = fmt.Errorf("%w: table %s has two rows for %s", ErrInvalidState, base.entry.Name, e)
-	}
-
-	return l.err == nil
-}
-
-// SingletonLoader receives one singleton's value during Load.
-type SingletonLoader struct {
-	cell anySingleton
-}
-
-// Entry returns the schema entry of the singleton being loaded.
-func (l *SingletonLoader) Entry() *SchemaEntry {
-	return l.cell.base().entry
-}
-
-// Ptr returns a pointer to the singleton's value, of type Entry().Type, for the caller to fill in.
-func (l *SingletonLoader) Ptr() unsafe.Pointer {
-	return l.cell.base().ptr
-}
-
-// Copy sets the singleton's value from src, which must point at a value of type Entry().Type.
-func (l *SingletonLoader) Copy(src unsafe.Pointer) {
-	l.cell.copyFrom(src)
-}
-
-// QueueLoader receives one queue's items during Load, front first.
-type QueueLoader struct {
-	q anyQueue
-}
-
-// Entry returns the schema entry of the queue being loaded.
-func (l *QueueLoader) Entry() *SchemaEntry {
-	return l.q.base().entry
-}
-
-// Append adds an item at the back and returns a pointer to its zero value, of type Entry().Type,
-// for the caller to fill in. The pointer is valid until the next call on the loader.
-func (l *QueueLoader) Append() unsafe.Pointer {
-	return l.q.appendItem()
-}
-
-// AppendCopy adds an item at the back copied from src, which must point at a value of type
-// Entry().Type.
-func (l *QueueLoader) AppendCopy(src unsafe.Pointer) {
-	l.q.appendCopy(src)
-}
-
-// Load replaces the world's whole state with src: tick number, entity store with its parent
-// links, every table in the source's dense order, every singleton, every queue and every outbox.
-// Afterwards the world behaves exactly as the world the state came from, and every derived
-// resource has been invalidated. If src is not a valid state, Load returns an error wrapping
-// ErrInvalidState and the world is unchanged. That holds for a nil source, for a source that
-// panics part way, for a view of this same world, bare or wrapped in another source, which cannot
-// be read while the world is being replaced, and for a source that is not an [OutboxSource] when
-// the world has outboxes.
-func (s *World) Load(src StateSource) (err error) {
-	if err := s.initialize(); err != nil {
-		return err
-	}
-
-	s.enter()
-	defer s.leave()
-
-	if src == nil {
-		return fmt.Errorf("%w: nil source", ErrInvalidState)
-	}
-
-	if own, ok := src.(StateView); ok && own.s == s {
-		return fmt.Errorf("%w: the source is a view of this world", ErrInvalidState)
-	}
-
-	undo := s.checkpoint()
-	s.loading = true
-
-	defer func() {
-		s.loading = false
-
-		if r := recover(); r != nil {
-			s.restore(undo)
-
-			err = fmt.Errorf("%w: the source panicked: %v", ErrInvalidState, r)
-		}
-	}()
-
-	if err = s.load(src); err != nil {
-		s.restore(undo)
-		return err
-	}
-
-	s.invalidateResources()
-
-	return nil
-}
-
-func (s *World) load(src StateSource) error {
-	if err := s.ents.load(src); err != nil {
-		return err
-	}
-
-	for _, tbl := range s.tables {
-		tbl.clearRows()
-
-		loader := TableLoader{tbl: tbl, ents: s.ents}
-		if err := src.LoadTable(tbl.base().entry, &loader); err != nil {
-			return err
-		}
-
-		if loader.err != nil {
-			return loader.err
-		}
-
-		base := tbl.base()
-		base.rehash()
-		base.len0, base.live0 = len(base.dense), base.live
-	}
-
-	for _, cell := range s.singletons {
-		cell.zero()
-
-		if err := src.LoadSingleton(cell.base().entry, &SingletonLoader{cell: cell}); err != nil {
-			return err
-		}
-
-		cell.base().hash = cell.base().scratchHash()
-	}
-
-	for _, q := range s.queues {
-		q.clearItems()
-
-		if err := src.LoadQueue(q.base().entry, &QueueLoader{q: q}); err != nil {
-			return err
-		}
-
-		q.settle()
-	}
-
-	if err := s.loadOutboxes(src); err != nil {
-		return err
-	}
-
-	s.tickNum = src.Tick()
-	s.initPending = src.InitPending()
-	s.digest = s.computeDigest()
-
-	return nil
+	return o.box.message(i)
 }

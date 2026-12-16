@@ -14,6 +14,52 @@ import (
 	"github.com/argus-labs/world-engine/world"
 )
 
+// TestCheckpointRestore: a checkpoint is a copy nothing later can reach. Restoring it puts the
+// shard back exactly, as often as asked.
+func TestCheckpointRestore(t *testing.T) {
+	t.Parallel()
+
+	h := newFzHarness(t, nil)
+	e := h.prefill(t, 20)
+
+	busy := func() {
+		_, err := h.run(t, h.d.build(busyTick(e, h.nextSpawns(4))), false)
+		require.NoError(t, err)
+	}
+
+	busy()
+
+	checkpoint := h.first.Checkpoint()
+	at := snapshotOf(t, h.first)
+	model := h.d.m.clone()
+
+	assert.Equal(t, h.first.TickNum(), checkpoint.Tick())
+	assert.Equal(t, h.first.Digest(), checkpoint.Digest())
+
+	for range 3 {
+		// Move on: another tick, and an edit from outside.
+		busy()
+		h.first.Destroy(e[9])
+
+		require.NotEqual(t, at, snapshotOf(t, h.first))
+
+		require.NoError(t, h.first.Restore(checkpoint))
+		require.Equal(t, at, snapshotOf(t, h.first))
+		require.Equal(t, checkpoint.Digest(), h.first.Digest())
+		require.Equal(t, checkpoint.Digest(), h.first.RecomputeDigest())
+
+		// Put the harness's second shard and model back at the same point.
+		require.NoError(t, h.second.Load(h.first.View()))
+
+		h.d.m = model.clone()
+		h.check(t)
+	}
+
+	// A checkpoint belongs to the shard it was taken from.
+	require.ErrorIs(t, h.second.Restore(checkpoint), world.ErrInvalidState)
+	require.ErrorIs(t, h.first.Restore(nil), world.ErrInvalidState)
+}
+
 type rvPos struct{ X, Y int32 }
 
 type rvBag struct {

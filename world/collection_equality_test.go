@@ -144,13 +144,8 @@ func (s rvNudgeSystem) Run(world.Tick) {
 	})
 }
 
-// TestChangeSetMissesWritesHiddenByUserEqual: "A row is changed if and only if its
-// value at commit differs from its value at tick start", and the ChangeSet is "Accurate". A type's
-// own Equal method is consulted for the ChangeSet (table.go commitShadowed, singleton.go commit)
-// while the digest follows the bits, so a write the method calls "equal" changes the state and the
-// digest and is in no ChangeSet. A replica that applies every ChangeSet then holds a state the
-// shard does not. (TestDirtyRuleIsBitwise pins this behaviour: it is deliberate, from the M1
-// brief's "prefer Equal". It contradicts plan 2.4 and 2.6.)
+// A game's Equal method can treat distinct values as equal. The ChangeSet must
+// still include the write so a replica can reproduce the committed state.
 func TestChangeSetMissesWritesHiddenByUserEqual(t *testing.T) {
 	t.Parallel()
 
@@ -219,11 +214,8 @@ func (s rvPokeSystem) Run(world.Tick) {
 	})
 }
 
-// TestPanicInUserEqualTearsTheCommit: Tick's contract is "If a system panics, Tick
-// returns an *AbortError ... and the shard is exactly as it was". A type's Equal method is game
-// code the core calls from commit, after s.tickNum was advanced and outside runSystem's recover
-// (world.go tick: s.tickNum = tick.Number; s.commit()). A panic there escapes Tick and leaves the
-// shard half committed: tick number advanced, digest stale, the tables before it committed.
+// Commit runs after the systems have returned. Calling a game's Equal method
+// here could let a panic escape Tick with only some tables committed.
 func TestPanicInUserEqualTearsTheCommit(t *testing.T) {
 	t.Parallel()
 
