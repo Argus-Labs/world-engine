@@ -25,10 +25,9 @@ import (
 const shutdownRollbackTimeout = 5 * time.Second
 
 type otelSetup struct {
-	logger    zerolog.Logger
-	linkLimit int
-	install   func()
-	shutdown  func(context.Context) error
+	logger   zerolog.Logger
+	install  func()
+	shutdown func(context.Context) error
 }
 
 // rollbackShutdown runs shutdown with a bounded timeout so partial-initialization rollback cannot
@@ -44,10 +43,6 @@ func rollbackShutdown(timeout time.Duration, shutdown func(context.Context) erro
 // globally until the caller invokes install(). Keeping global installation separate ensures a later
 // initialization failure (such as bad Sentry config) never leaves shut-down providers registered
 // process-wide. Once installed, the globals are process-wide, so a process owns one Telemetry.
-//
-// The resolved link limit mirrors what the tracer provider applies (OTEL_SPAN_LINK_COUNT_LIMIT,
-// default 128). When tracing is disabled (empty endpoint) no provider is constructed, but the limit
-// is still resolved from the same env source.
 func setupOpenTelemetry(ctx context.Context, cfg resolvedConfig) (otelSetup, error) {
 	var (
 		shutdownMu    sync.Mutex
@@ -84,18 +79,12 @@ func setupOpenTelemetry(ctx context.Context, cfg resolvedConfig) (otelSetup, err
 
 	logger := newLogger(cfg)
 
-	// Resolve span limits once (OTEL_SPAN_LINK_COUNT_LIMIT, default 128) and pass the same limits
-	// into the tracer provider.
-	spanLimits := trace.NewSpanLimits()
-	linkLimit := spanLimits.LinkCountLimit
-
 	// An empty endpoint disables its signal: that global provider stays the SDK default no-op.
 	if cfg.traces.Endpoint == "" && cfg.metrics.Endpoint == "" {
 		return otelSetup{
-			logger:    logger,
-			linkLimit: linkLimit,
-			install:   func() {},
-			shutdown:  shutdown,
+			logger:   logger,
+			install:  func() {},
+			shutdown: shutdown,
 		}, nil
 	}
 
@@ -107,7 +96,7 @@ func setupOpenTelemetry(ctx context.Context, cfg resolvedConfig) (otelSetup, err
 	var tracerProvider *trace.TracerProvider
 
 	if cfg.traces.Endpoint != "" {
-		tracerProvider, err = newTracerProvider(ctx, res, cfg, spanLimits)
+		tracerProvider, err = newTracerProvider(ctx, res, cfg)
 		if err != nil {
 			return otelSetup{}, rollback(err)
 		}
@@ -143,10 +132,9 @@ func setupOpenTelemetry(ctx context.Context, cfg resolvedConfig) (otelSetup, err
 	}
 
 	return otelSetup{
-		logger:    logger,
-		linkLimit: linkLimit,
-		install:   install,
-		shutdown:  shutdown,
+		logger:   logger,
+		install:  install,
+		shutdown: shutdown,
 	}, nil
 }
 
@@ -240,12 +228,11 @@ func newMeterProvider(
 	), nil
 }
 
-// newTracerProvider builds the SDK TracerProvider for the resolved config and span limits.
+// newTracerProvider builds the SDK TracerProvider for the resolved config.
 func newTracerProvider(
 	ctx context.Context,
 	res *resource.Resource,
 	cfg resolvedConfig,
-	spanLimits trace.SpanLimits,
 ) (*trace.TracerProvider, error) {
 	opts := buildEndpointOptions(
 		cfg.traces,
@@ -274,7 +261,7 @@ func newTracerProvider(
 		trace.WithBatcher(exporter),
 		trace.WithResource(res),
 		trace.WithSampler(sampler),
-		trace.WithRawSpanLimits(spanLimits),
+		trace.WithRawSpanLimits(trace.NewSpanLimits()),
 	), nil
 }
 

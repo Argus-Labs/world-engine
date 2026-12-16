@@ -3,6 +3,7 @@ package wiregen
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -219,32 +220,59 @@ func protoMessage(t *wire.Type, name, pkg string) (*ProtoMessage, error) {
 		jsonNames[key] = f.Name
 	}
 
-	nested := make(map[string]struct{}, len(b.wrappers)+len(mapEntries))
-	for w := range b.wrappers {
-		nested[w] = struct{}{}
-	}
-
-	for e := range mapEntries {
-		nested[e] = struct{}{}
-	}
-
-	msg.qualifyShadowed(nested)
+	msg.qualifyShadowed(nil)
 
 	return msg, nil
 }
 
-// qualifyShadowed spells a reference to a top-level message in full when a wrapper nested in the
-// same message has its name, because the bare name would then mean the wrapper.
-func (m *ProtoMessage) qualifyShadowed(wrappers map[string]struct{}) {
+// qualifyShadowed spells a reference to a top-level message in full when a nested wrapper or
+// synthesized map-entry message in the current or an enclosing message has its name, because the
+// bare name would then resolve to that nested type instead of the top-level message.
+func (m *ProtoMessage) qualifyShadowed(outer map[string]struct{}) {
+	scope := m.extendedShadowScope(outer)
+
 	for _, f := range m.Fields {
-		if _, shadowed := wrappers[f.Type.local]; shadowed && f.Type.Message != "" && !f.Type.wrapper {
+		if _, shadowed := scope[f.Type.local]; shadowed && f.Type.Message != "" && !f.Type.wrapper {
 			f.Type.local = "." + f.Type.Message
 		}
 	}
 
 	for _, nested := range m.Nested {
-		nested.qualifyShadowed(wrappers)
+		nested.qualifyShadowed(scope)
 	}
+}
+
+func (m *ProtoMessage) extendedShadowScope(outer map[string]struct{}) map[string]struct{} {
+	scope := outer
+	copied := false
+	ensureOwned := func() {
+		if copied {
+			return
+		}
+
+		scope = maps.Clone(outer)
+		if scope == nil {
+			scope = make(map[string]struct{})
+		}
+
+		copied = true
+	}
+
+	for _, nested := range m.Nested {
+		ensureOwned()
+
+		scope[nested.Name] = struct{}{}
+	}
+
+	for _, f := range m.Fields {
+		if f.Key != nil {
+			ensureOwned()
+
+			scope[camelCase(f.Name, true)+"Entry"] = struct{}{}
+		}
+	}
+
+	return scope
 }
 
 type protoBuilder struct {

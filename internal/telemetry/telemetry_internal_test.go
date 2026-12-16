@@ -20,43 +20,6 @@ import (
 	"google.golang.org/grpc"
 )
 
-// TestSpanLinkLimitResolvesFromEnv verifies the span link limit resolved during provider setup
-// mirrors OTEL_SPAN_LINK_COUNT_LIMIT (default 128), even when the exporter endpoint is empty.
-func TestSpanLinkLimitResolvesFromEnv(t *testing.T) {
-	tests := []struct {
-		name     string
-		envValue string
-		want     int
-	}{
-		{name: "empty falls back to default 128", envValue: "", want: 128},
-		{name: "below default", envValue: "64", want: 64},
-		{name: "above default", envValue: "256", want: 256},
-		{name: "invalid value falls back to default", envValue: "not-an-int", want: 128},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("OTEL_SPAN_LINK_COUNT_LIMIT", tt.envValue)
-			// Disable the real exporter so setupOpenTelemetry takes the empty-endpoint path, which
-			// still resolves the link limit from the same env source.
-			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-			t.Setenv("LOG_LEVEL", "info")
-			t.Setenv("LOG_FORMAT", "json")
-
-			envCfg, err := loadEnvConfig()
-			require.NoError(t, err)
-
-			cfg, err := resolveConfig(envCfg, Options{ServiceName: "test"})
-			require.NoError(t, err)
-
-			setup, err := setupOpenTelemetry(t.Context(), cfg)
-			require.NoError(t, err)
-			require.Equal(t, tt.want, setup.linkLimit)
-			require.NoError(t, setup.shutdown(t.Context()))
-		})
-	}
-}
-
 // fakeCollector is an OTLP gRPC metrics service that records the metrics it receives.
 type fakeCollector struct {
 	collmetricpb.UnimplementedMetricsServiceServer

@@ -12,6 +12,9 @@ import (
 type collState struct {
 	// items collects a list's elements, as a slice of the element type.
 	items reflect.Value
+	// scratch holds one lazily allocated element buffer reused across decoded elements
+	// (each list item, or oversized array elements past the end).
+	scratch reflect.Value
 	// count is how many elements an array has received.
 	count int
 }
@@ -167,28 +170,24 @@ func (c *coder) readList(r *Reader, st *collState) {
 		st.items = reflect.MakeSlice(reflect.SliceOf(c.elem.typ), 0, 0)
 	}
 
-	var tmp reflect.Value
-
 	c.readElems(r, func(r *Reader, packed bool) {
-		if !tmp.IsValid() {
-			tmp = c.elem.scratch()
+		if !st.scratch.IsValid() {
+			st.scratch = c.elem.scratch()
 		} else {
-			tmp.Elem().SetZero()
+			st.scratch.Elem().SetZero()
 		}
 
 		if packed {
-			c.elem.readPacked(r, tmp.UnsafePointer())
+			c.elem.readPacked(r, st.scratch.UnsafePointer())
 		} else {
-			c.elem.readElem(r, tmp.UnsafePointer())
+			c.elem.readElem(r, st.scratch.UnsafePointer())
 		}
 
-		st.items = reflect.Append(st.items, tmp.Elem())
+		st.items = reflect.Append(st.items, st.scratch.Elem())
 	})
 }
 
 func (c *coder) readArray(r *Reader, p unsafe.Pointer, st *collState) {
-	var extra reflect.Value
-
 	c.readElems(r, func(r *Reader, packed bool) {
 		// An element past the end is decoded into a single reused scratch value, to keep the
 		// reader moving; finish reports the count.
@@ -196,13 +195,13 @@ func (c *coder) readArray(r *Reader, p unsafe.Pointer, st *collState) {
 		if st.count < c.n {
 			slot = unsafe.Add(p, uintptr(st.count)*c.elem.size)
 		} else {
-			if !extra.IsValid() {
-				extra = c.elem.scratch()
+			if !st.scratch.IsValid() {
+				st.scratch = c.elem.scratch()
 			} else {
-				extra.Elem().SetZero()
+				st.scratch.Elem().SetZero()
 			}
 
-			slot = extra.UnsafePointer()
+			slot = st.scratch.UnsafePointer()
 		}
 
 		st.count++
