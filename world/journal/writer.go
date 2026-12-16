@@ -104,36 +104,48 @@ func (w *writer) loop(ctx context.Context) {
 			}
 		}
 
-		j.mu.Lock()
+		aborted := w.finishBatch(&b, err, snapErr)
 
 		if err != nil {
-			j.fail(err)
-		} else {
-			j.syncDone = max(j.syncDone, b.syncReq)
-			j.stats.Batches++
-		}
-
-		if b.snap.has {
-			w.finishSnapshot(b.snap, err, snapErr)
-		}
-
-		j.change.Broadcast()
-		j.mu.Unlock()
-
-		if err != nil {
-			j.report(j.Err())
+			if !aborted {
+				j.report(j.Err())
+			}
 
 			return
 		}
 
-		if snapErr != nil {
+		if snapErr != nil && !aborted {
 			j.report(snapErr)
 		}
 	}
 }
 
+func (w *writer) finishBatch(b *batch, err, snapErr error) bool {
+	j := w.j
+
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	aborted := j.abortWriter
+
+	if err != nil {
+		j.fail(err)
+	} else {
+		j.syncDone = max(j.syncDone, b.syncReq)
+		j.stats.Batches++
+	}
+
+	if b.snap.has {
+		w.finishSnapshot(b.snap, err, snapErr)
+	}
+
+	j.change.Broadcast()
+
+	return aborted
+}
+
 // take waits for work and takes it. It reports false when the journal is closing and nothing is
-// left to write.
+// left to write, or when Recover is rolling back the writer.
 func (w *writer) take() (batch, bool) {
 	j := w.j
 
@@ -143,7 +155,7 @@ func (w *writer) take() (batch, bool) {
 	// A commit record alone does not start a batch: it waits for the record of the next tick, so
 	// that a tick costs one write and one sync. A pending log at its limit is taken whatever it
 	// holds, and so is what is left when the journal closes.
-	for !j.wake && !j.snap.has && j.syncDone >= j.syncReq && len(j.pending) < j.opts.PendingBytes {
+	for !j.abortWriter && !j.wake && !j.snap.has && j.syncDone >= j.syncReq && len(j.pending) < j.opts.PendingBytes {
 		if j.closing {
 			if len(j.pending) == 0 {
 				return batch{}, false
@@ -153,6 +165,10 @@ func (w *writer) take() (batch, bool) {
 		}
 
 		j.work.Wait()
+	}
+
+	if j.abortWriter {
+		return batch{}, false
 	}
 
 	j.wake = false

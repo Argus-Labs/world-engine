@@ -164,6 +164,119 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 		require.NoError(t, j.Close(ctx))
 		require.ErrorIs(t, j.Close(ctx), journal.ErrClosed)
 	})
+
+	t.Run("retry Recover after post-start rerun failure with queued snapshot", func(t *testing.T) {
+		t.Parallel()
+
+		const every = 4
+
+		// Build a log whose tick 4 (a snapshot multiple) has a record without a commit record.
+		seed := newLab(t)
+		seedOpts := seed.options()
+		seedOpts.SnapshotEvery = every
+
+		baseStorage := journal.NewMemStorage()
+		jSeed, dSeed, _ := seed.start(t, baseStorage, seedOpts)
+
+		for range every {
+			_, err := dSeed.Tick()
+			require.NoError(t, err)
+		}
+
+		require.NoError(t, jSeed.Sync(ctx))
+
+		killed := baseStorage.Clone()
+
+		require.NoError(t, jSeed.Close(ctx))
+		require.Equal(t, world.TickNum(every), cutLastCommit(t, killed))
+		// Remove snapshot at tick 4 so recovery replays from tick 0 and reruns tick 4.
+		require.NoError(t, killed.RemoveSnapshot(ctx, every))
+
+		errBoom := errors.New("injected append failure during rerun")
+		storage := &rerunFailStorage{
+			MemStorage:     killed,
+			failOnAppend:   2, // 1st is start()'s segment header, 2nd is rerun()'s tick-4 record
+			enteredFail:    make(chan struct{}),
+			waitBeforeFail: make(chan struct{}),
+			failErr:        errBoom,
+		}
+
+		var (
+			reported errorLog
+			failing  atomic.Bool
+		)
+
+		failing.Store(true)
+
+		attempt1 := newLab(t)
+		opts := attempt1.options()
+		opts.SnapshotEvery = every
+		opts.IOTimeout = 2 * time.Second
+		opts.OnError = reported.add
+		opts.OnRecoveredTick = func(res world.TickResult) {
+			// OnRecoveredTick runs strictly after rerun() committed tick 4 and queued its
+			// snapshot (snapReq=1, snapDone=0). Release AppendSegment #2 to fail batch 1 now.
+			if res.Tick == every && failing.CompareAndSwap(true, false) {
+				<-storage.enteredFail
+				close(storage.waitBeforeFail)
+			}
+		}
+
+		j, err := journal.Open(storage, opts)
+		require.NoError(t, err)
+
+		_, err = j.Recover(attempt1.shard)
+		require.ErrorIs(t, err, errBoom)
+
+		// No spurious context.Canceled should have been reported during rollback.
+		for _, repErr := range reported.all() {
+			require.NotErrorIs(t, repErr, context.Canceled)
+		}
+
+		// Retrying Recover on a fresh shard must succeed promptly without deadlocking on stale
+		// snapReq/syncReq counters or reporting a stale Durable() watermark.
+		attempt2 := newLab(t)
+		rec, err := j.Recover(attempt2.shard)
+		require.NoError(t, err)
+		assert.Equal(t, world.TickNum(every), rec.Tick)
+		assert.Equal(t, world.TickNum(every), j.Durable())
+
+		driver, err := journal.NewDriver(j, attempt2.shard)
+		require.NoError(t, err)
+
+		_, err = driver.Tick()
+		require.NoError(t, err)
+		require.NoError(t, j.Sync(ctx))
+		assert.Equal(t, world.TickNum(every+1), driver.Durable())
+
+		require.NoError(t, driver.Close(ctx))
+	})
+}
+
+type rerunFailStorage struct {
+	*journal.MemStorage
+
+	failOnAppend   int32
+	appendCalls    atomic.Int32
+	enteredFail    chan struct{}
+	waitBeforeFail chan struct{}
+	failErr        error
+}
+
+func (s *rerunFailStorage) AppendSegment(ctx context.Context, id uint64, data []byte) error {
+	if s.appendCalls.Add(1) == s.failOnAppend {
+		close(s.enteredFail)
+
+		select {
+		case <-s.waitBeforeFail:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+
+		return s.failErr
+	}
+
+	return s.MemStorage.AppendSegment(ctx, id, data)
 }
 
 // TestRecoverConcurrentAuditHasNoDataRace verifies P0-3: calling Audit concurrently with Recover

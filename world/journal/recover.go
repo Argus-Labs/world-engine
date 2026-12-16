@@ -184,28 +184,46 @@ func (j *Journal) Recover(sim *world.World) (Recovery, error) {
 func (j *Journal) rollbackRecover() {
 	if j.started.Load() {
 		j.mu.Lock()
-		j.closing = true
+		j.abortWriter = true
+		j.pending = j.pending[:0]
+		j.cuts = j.cuts[:0]
+		j.checks = j.checks[:0]
+		j.wake = false
+
+		if j.snap.has {
+			j.recycle(j.snap.data[:0])
+			j.snap = snapshotJob{}
+		}
+
+		j.syncDone = j.syncReq
 		cancel := j.writerCancel
 		j.writerCancel = nil
 		done := j.done
-		j.work.Signal()
-		j.change.Broadcast()
-		j.mu.Unlock()
 
 		if cancel != nil {
 			cancel()
 		}
 
+		j.work.Signal()
+		j.change.Broadcast()
+		j.mu.Unlock()
+
 		<-done
 
 		j.mu.Lock()
-		j.closing = false
+		j.abortWriter = false
 		j.err = nil
 		j.pending = j.pending[:0]
+		j.pendingSeq = 0
 		j.cuts = j.cuts[:0]
 		j.checks = j.checks[:0]
 		j.wake = false
 		j.snap = snapshotJob{}
+		j.snapReq = 0
+		j.snapDone = 0
+		j.snapErr = nil
+		j.syncReq = 0
+		j.syncDone = 0
 		j.done = make(chan struct{})
 		j.started.Store(false)
 		j.mu.Unlock()
@@ -213,10 +231,17 @@ func (j *Journal) rollbackRecover() {
 
 	j.shard.Store(nil)
 	j.types = nil
+	j.seq = 0
+	j.synced.Store(0)
+	clear(j.bounds)
+	j.bounds = j.bounds[:0]
+	j.committed = 0
+	j.durable = 0
 	j.hasSnap = false
 	j.snapTick = 0
 	j.rotate = false
 	j.segBytes = 0
+	j.lastRecord = 0
 }
 
 func (j *Journal) recover(ctx context.Context, p *replayer, w *writer, rec *Recovery) error {

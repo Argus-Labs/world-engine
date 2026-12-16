@@ -83,12 +83,13 @@ type Journal struct {
 	// spare holds snapshot buffers the writer is done with.
 	spare [][]byte
 	// syncReq counts the calls to Sync, and syncDone is the count the writer has satisfied.
-	syncReq  uint64
-	syncDone uint64
-	err      error
-	closing  bool
-	closed   bool
-	stats    Stats
+	syncReq     uint64
+	syncDone    uint64
+	err         error
+	abortWriter bool
+	closing     bool
+	closed      bool
+	stats       Stats
 }
 
 // boundary says that a tick is durable once seq log entries are synced.
@@ -167,7 +168,6 @@ func (j *Journal) Append(rec TickRecord) error {
 
 		b, unbounded = j.types.appendInput(b, &rec.Inputs[i])
 		if len(b)-start > limit {
-			j.pending = b[:before]
 			j.mu.Unlock()
 
 			return fmt.Errorf("%w: record of tick %d is %d bytes (limit %d)",
@@ -178,7 +178,6 @@ func (j *Journal) Append(rec TickRecord) error {
 	}
 
 	if len(b)-start > limit {
-		j.pending = b[:before]
 		j.mu.Unlock()
 
 		return fmt.Errorf("%w: record of tick %d is %d bytes (limit %d)",
