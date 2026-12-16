@@ -14,7 +14,6 @@ import (
 	"github.com/argus-labs/world-engine/world"
 
 	"github.com/argus-labs/world-engine/cli/internal/dnslabel"
-	"github.com/argus-labs/world-engine/cli/internal/logger"
 )
 
 func LoadFile(path string) (Config, error) {
@@ -37,7 +36,7 @@ func Load(r io.Reader) (Config, error) {
 
 	dec := toml.NewDecoder(r)
 
-	// Decode and capture metadata so we could detect unknown/unused keys if desired.
+	// Decode and capture metadata so we can warn about unknown/unused keys.
 	md, err := dec.Decode(&cfg)
 	if err != nil {
 		return cfg, fmt.Errorf("decode toml: %w", err)
@@ -49,7 +48,7 @@ func Load(r io.Reader) (Config, error) {
 			keys = append(keys, k.String())
 		}
 
-		logger.Slog().Warn("ignored unknown config keys", "keys", strings.Join(keys, ", "))
+		fmt.Fprintf(os.Stderr, "warning: %s ignored unknown keys: %s\n", FileName, strings.Join(keys, ", "))
 	}
 
 	if err := validate(&cfg); err != nil {

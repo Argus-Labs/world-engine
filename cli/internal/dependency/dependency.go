@@ -58,12 +58,24 @@ type Status struct {
 }
 
 func (d Dependency) Check(ctx context.Context) error {
-	checkCtx, cancel := context.WithTimeout(ctx, checkTimeout)
+	return d.checkWithTimeout(ctx, checkTimeout)
+}
+
+func (d Dependency) checkWithTimeout(ctx context.Context, timeout time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	if err := d.CmdFactory(checkCtx).Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+
+		if checkCtx.Err() != nil {
+			return fmt.Errorf("dependency check for %q timed out: %w", d.Name, checkCtx.Err())
 		}
 
 		return fmt.Errorf("dependency check for %q failed: %w", d.Name, err)
@@ -79,20 +91,35 @@ func Check(ctx context.Context, deps ...Dependency) error {
 			return err
 		}
 
-		errs = append(errs, dep.Check(ctx))
+		err := dep.Check(ctx)
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		errs = append(errs, err)
 	}
 
 	return errors.Join(errs...)
 }
 
 // CheckAll checks every dependency and returns per-dependency status alongside the joined error.
+// If ctx is canceled or its deadline expires, CheckAll stops immediately and returns the statuses
+// collected so far along with ctx.Err().
 func CheckAll(ctx context.Context, deps ...Dependency) ([]Status, error) {
 	statuses := make([]Status, 0, len(deps))
 
 	var errs error
 
 	for _, dep := range deps {
+		if err := ctx.Err(); err != nil {
+			return statuses, err
+		}
+
 		err := dep.Check(ctx)
+		if err != nil && ctx.Err() != nil {
+			return statuses, ctx.Err()
+		}
+
 		statuses = append(statuses, Status{
 			Dependency: dep,
 			Installed:  err == nil,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
@@ -30,7 +31,14 @@ func (c *DoctorCmd) Run(ctx context.Context) error {
 		deps = append(deps, dependency.Docker, dependency.DockerDaemon)
 	}
 
+	return runDoctor(ctx, os.Stdout, c.JSON, deps...)
+}
+
+func runDoctor(ctx context.Context, out io.Writer, jsonOut bool, deps ...dependency.Dependency) error {
 	statuses, err := dependency.CheckAll(ctx, deps...)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 
 	results := make([]dependencyResult, len(statuses))
 	for i, s := range statuses {
@@ -42,16 +50,16 @@ func (c *DoctorCmd) Run(ctx context.Context) error {
 		results[i] = result
 	}
 
-	if c.JSON {
-		if writeErr := json.NewEncoder(os.Stdout).Encode(results); writeErr != nil {
+	if jsonOut {
+		if writeErr := json.NewEncoder(out).Encode(results); writeErr != nil {
 			return writeErr
 		}
 	} else {
 		for _, r := range results {
 			if r.OK {
-				fmt.Fprintln(os.Stdout, "ok  ", r.Name)
+				fmt.Fprintln(out, "ok  ", r.Name)
 			} else {
-				fmt.Fprintln(os.Stdout, "fail", r.Name, "\n"+r.Hint)
+				fmt.Fprintln(out, "fail", r.Name, "\n"+r.Hint)
 			}
 		}
 	}

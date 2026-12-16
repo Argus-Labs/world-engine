@@ -275,3 +275,20 @@ func TestRunLogSelectionWithEdge_CancelsPickerOnEdgeFailure(t *testing.T) {
 	assert.Contains(t, err.Error(), "edge proxy stopped")
 	assert.NotErrorIs(t, err, context.Canceled)
 }
+
+func TestRunLogSelectionWithEdge_PreservesAlreadyReadyEdgeFailure(t *testing.T) {
+	t.Parallel()
+
+	boom := errors.New("edge exited immediately")
+
+	for range 100 {
+		edgeErr := make(chan error, 1)
+		edgeErr <- boom
+
+		err := runLogSelectionWithEdge(t.Context(), edgeErr, func(context.Context) error {
+			return nil
+		})
+		require.ErrorIs(t, err, boom)
+		assert.Contains(t, err.Error(), "edge proxy stopped")
+	}
+}

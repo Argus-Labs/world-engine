@@ -2,16 +2,44 @@ package worldtoml_test
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
 
 	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
+
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+
+	orig := os.Stderr
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+
+	os.Stderr = w //nolint:reassign // capture stderr warning output
+
+	defer func() {
+		os.Stderr = orig //nolint:reassign // restore stderr
+		_ = r.Close()
+	}()
+
+	func() {
+		defer func() { _ = w.Close() }()
+
+		fn()
+	}()
+
+	buf, err := io.ReadAll(r)
+	require.NoError(t, err)
+
+	return string(buf)
+}
 
 func TestLoad_ParsesSampleConfig(t *testing.T) {
 	t.Parallel()
@@ -60,9 +88,8 @@ func TestLoad_ParsesSampleConfig(t *testing.T) {
 	require.Equal(t, "shards/example/", cfg.Shards[2].Path)
 }
 
+// Not parallel: captures [os.Stderr] to assert unknown keys warn without -v.
 func TestLoad_UnknownKeys_Ignored(t *testing.T) {
-	t.Parallel()
-
 	const sampleWithUnknown = `
     organization = "argus"
     project = "example"
@@ -71,12 +98,33 @@ func TestLoad_UnknownKeys_Ignored(t *testing.T) {
     id = "s1"
     `
 
-	cfg, err := worldtoml.Load(strings.NewReader(sampleWithUnknown))
+	var (
+		cfg worldtoml.Config
+		err error
+	)
+
+	stderr := captureStderr(t, func() {
+		cfg, err = worldtoml.Load(strings.NewReader(sampleWithUnknown))
+	})
 	require.NoError(t, err)
 	require.Equal(t, "argus", cfg.Organization)
 	require.Equal(t, "example", cfg.Project)
 	require.Len(t, cfg.Shards, 1)
 	require.Equal(t, "s1", cfg.Shards[0].ID)
+	assert.Contains(t, stderr, "warning: world.toml ignored unknown keys: unknown")
+
+	const sampleClean = `
+    organization = "argus"
+    project = "example"
+    [[shards]]
+    id = "s1"
+    `
+
+	cleanStderr := captureStderr(t, func() {
+		_, err = worldtoml.Load(strings.NewReader(sampleClean))
+	})
+	require.NoError(t, err)
+	assert.Empty(t, cleanStderr)
 }
 
 func TestLoad_MissingOrganization_ReturnsError(t *testing.T) {

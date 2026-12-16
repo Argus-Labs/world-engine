@@ -170,12 +170,25 @@ func runLogSelectionWithEdge(
 	close(pickerDone)
 	wg.Wait()
 
+	var (
+		edgeFailure error
+		received    bool
+	)
+
 	select {
-	case failure := <-edgeFailureCh:
-		if failure != nil {
-			err = clierr.JoinFailures(err, fmt.Errorf("edge proxy stopped: %w", failure))
-		}
+	case edgeFailure, received = <-edgeFailureCh:
 	default:
+	}
+
+	if !received {
+		select {
+		case edgeFailure = <-edgeErr:
+		default:
+		}
+	}
+
+	if edgeFailure != nil {
+		err = clierr.JoinFailures(err, fmt.Errorf("edge proxy stopped: %w", edgeFailure))
 	}
 
 	return err

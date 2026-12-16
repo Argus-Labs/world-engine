@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,6 +44,21 @@ func TestCheck(t *testing.T) {
 
 		dep := Dependency{Name: "true-cmd", CmdFactory: cmdFactory("true")}
 		require.ErrorIs(t, dep.Check(ctx), context.Canceled)
+	})
+
+	t.Run("returns DeadlineExceeded on internal check timeout", func(t *testing.T) {
+		t.Parallel()
+
+		dep := Dependency{
+			Name: "slow-cmd",
+			CmdFactory: func(ctx context.Context) *exec.Cmd {
+				return exec.CommandContext(ctx, "sleep", "10")
+			},
+		}
+
+		err := dep.checkWithTimeout(t.Context(), 50*time.Millisecond)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Contains(t, err.Error(), `dependency check for "slow-cmd" timed out`)
 	})
 }
 
@@ -141,4 +157,101 @@ func TestCheckAll(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckAll_StopsOnContextCancellation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pre-canceled", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		called := 0
+		deps := []Dependency{
+			{
+				Name: "first",
+				CmdFactory: func(c context.Context) *exec.Cmd {
+					called++
+					return exec.CommandContext(c, "true")
+				},
+			},
+			{
+				Name: "second",
+				CmdFactory: func(c context.Context) *exec.Cmd {
+					called++
+					return exec.CommandContext(c, "true")
+				},
+			},
+		}
+
+		statuses, err := CheckAll(ctx, deps...)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Empty(t, statuses)
+		assert.Zero(t, called)
+	})
+
+	t.Run("canceled mid-check stops remaining checks and surfaces cancellation", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		thirdCalled := false
+		deps := []Dependency{
+			{Name: "missing", CmdFactory: cmdFactory("false")},
+			{
+				Name: "interrupted",
+				CmdFactory: func(c context.Context) *exec.Cmd {
+					cancel()
+					return exec.CommandContext(c, "sleep", "10")
+				},
+			},
+			{
+				Name: "never-run",
+				CmdFactory: func(c context.Context) *exec.Cmd {
+					thirdCalled = true
+					return exec.CommandContext(c, "true")
+				},
+			},
+		}
+
+		statuses, err := CheckAll(ctx, deps...)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Len(t, statuses, 1)
+		assert.Equal(t, "missing", statuses[0].Name)
+		assert.False(t, statuses[0].Installed)
+		assert.False(t, thirdCalled)
+	})
+}
+
+func TestCheck_CanceledMidRunSurfacesCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	thirdCalled := false
+	deps := []Dependency{
+		{Name: "missing", CmdFactory: cmdFactory("false")},
+		{
+			Name: "interrupted",
+			CmdFactory: func(c context.Context) *exec.Cmd {
+				cancel()
+				return exec.CommandContext(c, "sleep", "10")
+			},
+		},
+		{
+			Name: "never-run",
+			CmdFactory: func(c context.Context) *exec.Cmd {
+				thirdCalled = true
+				return exec.CommandContext(c, "true")
+			},
+		},
+	}
+
+	err := Check(ctx, deps...)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.False(t, thirdCalled)
 }
