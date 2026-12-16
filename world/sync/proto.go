@@ -1,4 +1,4 @@
-package replica
+package sync
 
 import (
 	"unsafe"

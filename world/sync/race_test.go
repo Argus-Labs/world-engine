@@ -1,6 +1,6 @@
 //go:build race
 
-package replica_test
+package sync_test
 
 // raceEnabled reports a -race build. The race detector changes escape analysis, so values that
 // stay on the stack in a normal build are heap-allocated, and allocation counts stop meaning

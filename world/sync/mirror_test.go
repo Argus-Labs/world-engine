@@ -1,4 +1,4 @@
-package replica_test
+package sync_test
 
 import (
 	"maps"
@@ -12,8 +12,8 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -74,10 +74,10 @@ func pubDeletes(w *testWorld, entities ...world.Entity) *worldv2.TableDeletes {
 }
 
 // readyMirror returns a mirror that holds an empty baseline of tick 10.
-func readyMirror(t *testing.T, w *testWorld) *replica.Mirror {
+func readyMirror(t *testing.T, w *testWorld) *sync.Mirror {
 	t.Helper()
 
-	m := replica.NewMirror(w.catalog)
+	m := sync.NewMirror(w.catalog)
 	require.NoError(t, m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{Tick: 10}))))
 	require.True(t, m.Ready())
 
@@ -126,10 +126,10 @@ func TestMirrorAppliesSectionsInFieldOrder(t *testing.T) {
 
 			var scoreAtEvent, rowAtEvent []any
 
-			m.OnEvent(func(replica.Event) {
-				score, _ := replica.GetSingleton[Score](m)
+			m.OnEvent(func(sync.Event) {
+				score, _ := sync.GetSingleton[Score](m)
 				scoreAtEvent = append(scoreAtEvent, score)
-				rowAtEvent = append(rowAtEvent, replica.Has[Pub](m, e1))
+				rowAtEvent = append(rowAtEvent, sync.Has[Pub](m, e1))
 			})
 
 			// ServerMessage.tick is field 3, length-delimited.
@@ -139,11 +139,11 @@ func TestMirrorAppliesSectionsInFieldOrder(t *testing.T) {
 
 			// The delete of e1 is applied after its upsert, wherever it stood on the wire; the
 			// event saw the upserted row and the new singleton.
-			assert.False(t, replica.Has[Pub](m, e1))
+			assert.False(t, sync.Has[Pub](m, e1))
 			assert.Equal(t, []any{Score{N: 3}}, scoreAtEvent)
 			assert.Equal(t, []any{true}, rowAtEvent)
 
-			row, ok := replica.Get[Pub](m, e2)
+			row, ok := sync.Get[Pub](m, e2)
 			require.True(t, ok)
 			assert.Equal(t, Pub{N: 2}, row)
 			assert.Equal(t, world.TickNum(11), m.Tick())
@@ -156,38 +156,38 @@ func TestMirrorTypedReads(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
-	m := replica.NewMirror(w.catalog)
+	m := sync.NewMirror(w.catalog)
 
 	require.NoError(t, m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{
 		Tick:   4,
 		Tables: []*worldv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e1: {N: 1}, e2: {N: 2}, e3: {N: 3}})},
 	}))))
 
-	assert.Equal(t, 3, replica.Len[Pub](m))
-	assert.Zero(t, replica.Len[Own](m))
-	assert.Zero(t, replica.Len[Shout](m), "an event type is not a table")
-	assert.True(t, replica.Has[Pub](m, e3))
-	assert.False(t, replica.Has[Pub](m, world.Entity(3<<32|6)), "another generation is another entity")
+	assert.Equal(t, 3, sync.Len[Pub](m))
+	assert.Zero(t, sync.Len[Own](m))
+	assert.Zero(t, sync.Len[Shout](m), "an event type is not a table")
+	assert.True(t, sync.Has[Pub](m, e3))
+	assert.False(t, sync.Has[Pub](m, world.Entity(3<<32|6)), "another generation is another entity")
 
-	_, ok := replica.Get[Shout](m, e1)
+	_, ok := sync.Get[Shout](m, e1)
 	assert.False(t, ok)
 
-	_, ok = replica.GetSingleton[Pub](m)
+	_, ok = sync.GetSingleton[Pub](m)
 	assert.False(t, ok, "a table is not a singleton")
 
-	score, ok := replica.GetSingleton[Score](m)
+	score, ok := sync.GetSingleton[Score](m)
 	assert.True(t, ok)
 	assert.Equal(t, Score{}, score, "a singleton nothing has set is zero")
 
-	got := maps.Collect(replica.All[Pub](m))
+	got := maps.Collect(sync.All[Pub](m))
 
 	assert.Equal(t, map[world.Entity]Pub{e1: {N: 1}, e2: {N: 2}, e3: {N: 3}}, got)
 
-	for range replica.All[Pub](m) {
+	for range sync.All[Pub](m) {
 		break // stopping early is fine
 	}
 
-	for range replica.All[Shout](m) {
+	for range sync.All[Shout](m) {
 		t.Fatal("an event type has no rows")
 	}
 
@@ -196,9 +196,9 @@ func TestMirrorTypedReads(t *testing.T) {
 		Tick:    5,
 		Deletes: []*worldv2.TableDeletes{pubDeletes(w, e1, world.Entity(9<<32|1))},
 	}))))
-	assert.Equal(t, 2, replica.Len[Pub](m))
+	assert.Equal(t, 2, sync.Len[Pub](m))
 
-	row, ok := replica.Get[Pub](m, e3)
+	row, ok := sync.Get[Pub](m, e3)
 	require.True(t, ok)
 	assert.Equal(t, Pub{N: 3}, row)
 }
@@ -255,28 +255,28 @@ func TestMirrorRefusesMalformedFramesWhole(t *testing.T) {
 			t.Parallel()
 
 			m := readyMirror(t, w)
-			before := replicatest.Held(m, w.catalog)
+			before := synctest.Held(m, w.catalog)
 
-			require.ErrorIs(t, m.Apply(marshal(t, frameMsg(frame))), replica.ErrMalformed)
+			require.ErrorIs(t, m.Apply(marshal(t, frameMsg(frame))), sync.ErrMalformed)
 
 			// Nothing of the frame was applied, not even the table that was well formed.
-			assert.Empty(t, replicatest.Diff(w.catalog, before, replicatest.Held(m, w.catalog)))
+			assert.Empty(t, synctest.Diff(w.catalog, before, synctest.Held(m, w.catalog)))
 			assert.Equal(t, world.TickNum(10), m.Tick())
 		})
 	}
 
 	m := readyMirror(t, w)
-	require.ErrorIs(t, m.Apply([]byte{0x1a, 0x05, 0x01}), replica.ErrMalformed, "bytes that are not a message")
+	require.ErrorIs(t, m.Apply([]byte{0x1a, 0x05, 0x01}), sync.ErrMalformed, "bytes that are not a message")
 
 	// The same checks hold for a baseline.
 	require.ErrorIs(t,
 		m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{Tick: 12, Tables: []*worldv2.TableUpserts{short}}))),
-		replica.ErrMalformed)
+		sync.ErrMalformed)
 	require.ErrorIs(t,
 		m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{Tick: 12, Singletons: []*worldv2.SingletonUpsert{
 			{TypeId: typeID[Score](w), Value: []byte{0xff}},
 		}}))),
-		replica.ErrMalformed)
+		sync.ErrMalformed)
 	assert.True(t, m.Ready())
 	assert.Equal(t, world.TickNum(10), m.Tick())
 }
@@ -301,7 +301,7 @@ func TestMirrorSkipsWhatItDoesNotKnow(t *testing.T) {
 		Replies:    []*worldv2.Reply{{Seq: 1, Code: 77}},
 	}))))
 
-	assert.True(t, replica.Has[Pub](m, e1))
+	assert.True(t, sync.Has[Pub](m, e1))
 	assert.Empty(t, m.Events())
 	require.Len(t, m.Replies(), 1)
 	assert.False(t, m.Replies()[0].OK(), "a reply code the client does not know is a failure")
@@ -317,15 +317,15 @@ func TestMirrorTickOrder(t *testing.T) {
 
 	w := newWorld(t)
 
-	fresh := replica.NewMirror(w.catalog)
-	require.ErrorIs(t, fresh.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 1}))), replica.ErrNoBaseline)
+	fresh := sync.NewMirror(w.catalog)
+	require.ErrorIs(t, fresh.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 1}))), sync.ErrNoBaseline)
 
 	m := readyMirror(t, w)
 
 	// A frame the baseline already covers, and a frame sent twice, are refused.
-	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 10}))), replica.ErrStaleFrame)
+	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 10}))), sync.ErrStaleFrame)
 	require.NoError(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 11}))))
-	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 11}))), replica.ErrStaleFrame)
+	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 11}))), sync.ErrStaleFrame)
 	assert.Zero(t, m.Gaps())
 
 	// The format lets a server skip a tick, so a hole is applied and counted, not refused.
@@ -359,24 +359,24 @@ func TestMirrorBaselineParts(t *testing.T) {
 		Tables: []*worldv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e2: {N: 2}})},
 	}))))
 	assert.False(t, m.Ready())
-	assert.False(t, replica.Has[Pub](m, e1))
+	assert.False(t, sync.Has[Pub](m, e1))
 
-	score, _ := replica.GetSingleton[Score](m)
+	score, _ := sync.GetSingleton[Score](m)
 	assert.Equal(t, Score{}, score)
 
 	// Until the last part, a tick frame has nothing whole to apply to.
-	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 31}))), replica.ErrNoBaseline)
+	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 31}))), sync.ErrNoBaseline)
 	require.ErrorIs(t,
 		m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{Tick: 31}))),
-		replica.ErrMalformed, "the parts of one baseline have one tick")
+		sync.ErrMalformed, "the parts of one baseline have one tick")
 
 	require.NoError(t, m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{
 		Tick:   30,
 		Tables: []*worldv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e3: {N: 3}})},
 	}))))
 	assert.True(t, m.Ready())
-	assert.True(t, replica.Has[Pub](m, e2), "a later part adds to an earlier one")
-	assert.True(t, replica.Has[Pub](m, e3))
+	assert.True(t, sync.Has[Pub](m, e2), "a later part adds to an earlier one")
+	assert.True(t, sync.Has[Pub](m, e3))
 	assert.Equal(t, world.TickNum(30), m.Tick())
 }
 
@@ -409,9 +409,9 @@ func TestMirrorHello(t *testing.T) {
 
 	// Any status but OK is a refusal, a status this build does not know included.
 	old := &worldv2.ServerHello{Status: worldv2.HelloStatus_HELLO_STATUS_UPDATE_REQUIRED, Message: "old"}
-	require.ErrorIs(t, m.Apply(hello(old)), replica.ErrRefused)
-	require.ErrorIs(t, m.Apply(hello(&worldv2.ServerHello{Status: 99})), replica.ErrRefused)
-	require.ErrorIs(t, m.Apply(hello(&worldv2.ServerHello{})), replica.ErrRefused)
+	require.ErrorIs(t, m.Apply(hello(old)), sync.ErrRefused)
+	require.ErrorIs(t, m.Apply(hello(&worldv2.ServerHello{Status: 99})), sync.ErrRefused)
+	require.ErrorIs(t, m.Apply(hello(&worldv2.ServerHello{})), sync.ErrRefused)
 	assert.True(t, m.Ready())
 
 	// Another stream epoch: ticks and entity IDs of the old one mean nothing now.
@@ -433,7 +433,7 @@ func TestMirrorKeepsTheGoodbye(t *testing.T) {
 	}))))
 	require.Len(t, m.Replies(), 1)
 
-	before := replicatest.Held(m, w.catalog)
+	before := synctest.Held(m, w.catalog)
 
 	_, said := m.Goodbye()
 	assert.False(t, said)
@@ -447,7 +447,7 @@ func TestMirrorKeepsTheGoodbye(t *testing.T) {
 	got, said := m.Goodbye()
 	require.True(t, said)
 	assert.True(t, proto.Equal(goodbye, got))
-	assert.Empty(t, replicatest.Diff(w.catalog, before, replicatest.Held(m, w.catalog)), "a goodbye changed the state")
+	assert.Empty(t, synctest.Diff(w.catalog, before, synctest.Held(m, w.catalog)), "a goodbye changed the state")
 	assert.True(t, m.Ready())
 	// It brings nothing to read: a caller that reads after every Apply does not see the frame's
 	// reply a second time.
@@ -487,7 +487,7 @@ func TestMirrorHelloBeginsASession(t *testing.T) {
 
 	// A client that has just started asks for a sequence space of its own: it holds no token, and
 	// its hello names none.
-	first := replica.NewMirror(w.catalog).Hello()
+	first := sync.NewMirror(w.catalog).Hello()
 	hash := w.catalog.SchemaHash()
 
 	assert.Equal(t, w.catalog.Epoch(), first.GetProtocolEpoch())
@@ -531,7 +531,7 @@ func TestMirrorHelloBeginsASession(t *testing.T) {
 	assert.Equal(t, []byte("token-2"), m.ReconnectToken())
 
 	// A refusal changes nothing, the token included.
-	require.ErrorIs(t, m.Apply(hello(&worldv2.ServerHello{ReconnectToken: []byte("token-3")})), replica.ErrRefused)
+	require.ErrorIs(t, m.Apply(hello(&worldv2.ServerHello{ReconnectToken: []byte("token-3")})), sync.ErrRefused)
 	assert.Equal(t, []byte("token-2"), m.ReconnectToken())
 
 	// A shard from before the token sends none, and the client's next hello says so.
@@ -596,7 +596,7 @@ func TestMirrorSequenceSpaceKept(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			m := replica.NewMirror(w.catalog)
+			m := sync.NewMirror(w.catalog)
 
 			assert.False(t, m.SequenceSpaceKept(), "before any hello")
 
@@ -614,7 +614,7 @@ func TestMirrorSequenceSpaceKept(t *testing.T) {
 
 			require.ErrorIs(t, m.Apply(marshal(t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
 				Hello: &worldv2.ServerHello{StreamEpoch: 99, ReconnectToken: []byte("other")},
-			}})), replica.ErrRefused)
+			}})), sync.ErrRefused)
 			assert.Equal(t, before, m.SequenceSpaceKept())
 		})
 	}

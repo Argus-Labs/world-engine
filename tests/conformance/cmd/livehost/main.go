@@ -9,7 +9,7 @@
 //	restart                          stops the host and boots it again on the same journal, as a
 //	                                 shard that restarted: ready port=<port> stream_epoch=<n> ...
 //	mirror <identity>                opens a session as the identity, which ends any other
-//	                                 session it has, applies it to a Go replica.Mirror up to the
+//	                                 session it has, applies it to a Go sync.Mirror up to the
 //	                                 end of the baseline and closes it: mirror tick=<n> state=<json>
 //	attack <identity> <entity> <n>   sends one Attack as the identity and waits for its reply, in
 //	                                 the tick frame: attacked code=<reply code> tick=<n>
@@ -42,9 +42,9 @@ import (
 	"github.com/argus-labs/world-engine/tests/conformance"
 	"github.com/argus-labs/world-engine/tests/conformance/shatter/combat"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -255,7 +255,7 @@ func (l *live) serve(out io.Writer, fields []string) error {
 // probeSession is a session of the program's own, applied to a mirror.
 type probeSession struct {
 	stream *session.ClientSession
-	mirror *replica.Mirror
+	mirror *sync.Mirror
 	close  func()
 }
 
@@ -263,7 +263,7 @@ type probeSession struct {
 func (l *live) open(ctx context.Context, identity string) (*probeSession, error) {
 	httpClient, closeIdle := session.NewH2CClient()
 	ctx, cancel := context.WithCancel(ctx)
-	mirror := replica.NewMirror(l.host.Catalog())
+	mirror := sync.NewMirror(l.host.Catalog())
 
 	stream, err := session.NewClient(httpClient, "http://"+l.host.Addr().String()).
 		Open(ctx, mirror.Hello(), session.DevPlayer(identity))

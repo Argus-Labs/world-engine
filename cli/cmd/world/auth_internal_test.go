@@ -19,8 +19,8 @@ import (
 
 	"github.com/argus-labs/world-engine/templates/basic/server/game"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -43,7 +43,7 @@ func TestDevSignsInWithProjectAuth(t *testing.T) {
 	catalog, err := game.WireCatalog(w.Schema())
 	require.NoError(t, err)
 
-	mirror := replica.NewMirror(catalog)
+	mirror := sync.NewMirror(catalog)
 
 	httpClient, closeIdle := session.NewH2CClient()
 	defer closeIdle()
@@ -80,7 +80,7 @@ func TestDevSignsInWithProjectAuth(t *testing.T) {
 
 	require.True(t, mirror.Replies()[0].OK())
 	require.Equal(t, []game.PlayerDeath{{Nickname: cmd.Target, Killer: world.PlayerIdentity("lee")}},
-		replica.EventsOf[game.PlayerDeath](mirror))
+		sync.EventsOf[game.PlayerDeath](mirror))
 	require.NoError(t, stream.Close())
 	shard.stop(ctx, t)
 }

@@ -25,9 +25,9 @@ import (
 	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/journal"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -620,7 +620,7 @@ func TestKillAndRestart(t *testing.T) {
 	require.Equal(t, one.history, third.host.History())
 
 	for i, l := range streams {
-		diff := replicatest.Diff(catalog, ref.recovered[i], l.held())
+		diff := synctest.Diff(catalog, ref.recovered[i], l.held())
 		require.Empty(t, diff, "player %d at tick %d", i, last)
 	}
 

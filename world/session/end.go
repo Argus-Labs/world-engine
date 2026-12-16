@@ -7,7 +7,7 @@ import (
 	"connectrpc.com/connect"
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/world/replica"
+	"github.com/argus-labs/world-engine/world/sync"
 )
 
 // StreamEnd is what the end of a session's stream means for a client that wants its session back:
@@ -142,14 +142,14 @@ func EndOfGoodbye(reason worldv2.GoodbyeReason) StreamEnd {
 
 // EndOf says what err means for a client that wants its session back. err is the error a
 // session's stream ended with, from [Client.Open] or [ClientSession.Receive], or the error
-// [replica.Mirror.Apply] returned for the shard's hello: a stream whose hello refused the session
+// [sync.Mirror.Apply] returned for the shard's hello: a stream whose hello refused the session
 // ends with a bare [io.EOF] afterwards, which says nothing, so a client that applies its stream to
 // a mirror asks about the mirror's error when there is one.
 //
 // A stream the shard said goodbye on ended for the goodbye's reason, whatever came after it: the
 // status the shard ended the stream with, or a reset that got to the client first.
 func EndOf(err error) StreamEnd {
-	if errors.Is(err, replica.ErrRefused) {
+	if errors.Is(err, sync.ErrRefused) {
 		return EndFailed
 	}
 

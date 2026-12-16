@@ -25,9 +25,9 @@ import (
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -53,13 +53,13 @@ type caller struct {
 	index   int
 	catalog *wire.Catalog
 	// mirror is kept across the client's sessions: its next hello is the mirror's.
-	mirror *replica.Mirror
+	mirror *worldsync.Mirror
 
 	attackID, boomID uint32
 
 	mu sync.Mutex
 	// replies holds the replies the session that is open has had, by sequence number.
-	replies map[uint64][]replica.Reply
+	replies map[uint64][]worldsync.Reply
 	// token and kept are what the open session's hello said.
 	token []byte
 	kept  bool
@@ -80,7 +80,7 @@ func newCaller(t *testing.T, index int, catalog *wire.Catalog) *caller {
 	attack, ok := catalog.ByName("combat.AttackPlayerCommand")
 	require.True(t, ok)
 
-	c := &caller{t: t, index: index, catalog: catalog, mirror: replica.NewMirror(catalog), attackID: attack.ID}
+	c := &caller{t: t, index: index, catalog: catalog, mirror: worldsync.NewMirror(catalog), attackID: attack.ID}
 
 	if boom, has := catalog.ByName("trouble.Boom"); has {
 		c.boomID = boom.ID
@@ -102,7 +102,7 @@ func (c *caller) connect(url string) *caller {
 
 	c.mu.Lock()
 	hello := c.mirror.Hello()
-	c.replies, c.hello, c.ready, c.err = map[uint64][]replica.Reply{}, false, false, nil
+	c.replies, c.hello, c.ready, c.err = map[uint64][]worldsync.Reply{}, false, false, nil
 	c.mu.Unlock()
 
 	sess, err := session.NewClient(httpClient, url).Open(ctx, hello, header)
@@ -228,10 +228,10 @@ func (c *caller) boom(seq uint64) {
 
 // reply waits for the open session's reply to a command and returns it. A session is sent each
 // reply once.
-func (c *caller) reply(seq uint64) replica.Reply {
+func (c *caller) reply(seq uint64) worldsync.Reply {
 	c.t.Helper()
 
-	var got []replica.Reply
+	var got []worldsync.Reply
 
 	require.Eventually(c.t, func() bool {
 		c.mu.Lock()

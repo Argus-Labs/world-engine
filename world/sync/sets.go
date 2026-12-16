@@ -1,4 +1,4 @@
-package replica
+package sync
 
 import (
 	"github.com/argus-labs/world-engine/world"

@@ -166,7 +166,7 @@ func TestFrameCodecInteroperates(t *testing.T) {
 }
 
 // TestFrameCodecRawClient: a Go client that uses Message for both directions gets the server's
-// bytes untouched, which is what a replica.Mirror takes.
+// bytes untouched, which is what a sync.Mirror takes.
 func TestFrameCodecRawClient(t *testing.T) {
 	t.Parallel()
 

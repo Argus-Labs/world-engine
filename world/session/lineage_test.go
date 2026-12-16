@@ -7,8 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -101,7 +101,7 @@ func TestSessionServesOnlyItsLocksLine(t *testing.T) {
 	// A client of the sibling, at the same epoch, is refused, and told why.
 	sibling := h.open("carol", clientOptions{hash: hashOf(locks.collect)})
 	err := sibling.ended()
-	require.ErrorIs(t, err, replica.ErrRefused)
+	require.ErrorIs(t, err, sync.ErrRefused)
 	require.ErrorContains(t, err, "UPDATE_REQUIRED")
 	require.ErrorContains(t, err, "sibling")
 
@@ -112,14 +112,14 @@ func TestSessionServesOnlyItsLocksLine(t *testing.T) {
 	for _, hash := range []*[]byte{&empty, &short} {
 		c := h.open("dave", clientOptions{hash: hash})
 		err := c.ended()
-		require.ErrorIs(t, err, replica.ErrRefused)
+		require.ErrorIs(t, err, sync.ErrRefused)
 		require.ErrorContains(t, err, "no schema hash")
 	}
 
 	// A client of an earlier epoch is told to update.
 	earlier := h.catalog.Epoch() - 1
 	err = h.open("erin", clientOptions{epoch: &earlier}).ended()
-	require.ErrorIs(t, err, replica.ErrRefused)
+	require.ErrorIs(t, err, sync.ErrRefused)
 	require.ErrorContains(t, err, "update the client")
 
 	assert.Equal(t, uint64(4), h.srv.Stats().Refused)
@@ -139,14 +139,14 @@ func TestSessionRefusesAClientAheadOfIt(t *testing.T) {
 	for _, lock := range []*wire.Lock{locks.bank, locks.collect} {
 		c := h.open("alice", clientOptions{hash: hashOf(lock)})
 		err := c.ended()
-		require.ErrorIs(t, err, replica.ErrRefused)
+		require.ErrorIs(t, err, sync.ErrRefused)
 		require.ErrorContains(t, err, "newer revision")
 	}
 
 	// A client of the epoch after the shard's is newer for certain.
 	next := h.catalog.Epoch() + 1
 	err := h.open("bob", clientOptions{epoch: &next}).ended()
-	require.ErrorIs(t, err, replica.ErrRefused)
+	require.ErrorIs(t, err, sync.ErrRefused)
 	require.ErrorContains(t, err, "update the shard")
 
 	// The shard's own client is served.

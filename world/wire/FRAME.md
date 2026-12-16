@@ -46,7 +46,7 @@ it belongs to the transport and is not defined here.
   equal lengths.
 - **A `type_id` of another kind than its section** (a component's ID in `events`, say) cannot
   come from a correct shard, because IDs are never reused. A client skips it like an ID it does
-  not know. `replica.Mirror`, the Go test oracle that holds its shard's whole catalog, refuses it
+  not know. `sync.Mirror`, the Go test oracle that holds its shard's whole catalog, refuses it
   as malformed instead, so that a shard that writes one is caught in the shard's own tests.
 - **Protocol errors close the stream.** A message that is not valid protobuf, a payload of a
   known type that does not decode, and a message that breaks a rule on this page (each such rule

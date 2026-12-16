@@ -35,7 +35,7 @@ tasks:
       runInCI: true
   test-race:
     description: 'Check concurrent sessions, replication, journals, shard links and the local runner'
-    command: 'go test -race -count 1 -timeout 20m ./world ./world/session ./world/server ./world/replica ./world/intershard ./world/journal ./cli/internal/local'
+    command: 'go test -race -count 1 -timeout 20m ./world ./world/session ./world/server ./world/sync ./world/intershard ./world/journal ./cli/internal/local'
     options:
       runInCI: true
   test-soak:
@@ -64,7 +64,13 @@ tasks:
     script: |
       set -e
       go run ./cli/cmd/world gen --check --released origin/main ./tests/fixtures/kitchen ./tests/fixtures/kitchen/pantry
-      go run ./cli/cmd/world gen --check --released origin/main ./world/replica/testdata/loadtest
+      # Follow the load-test lock through the package move until main has the new path.
+      loadtest=world/sync/testdata/loadtest
+      released=origin/main:$loadtest/world.lock
+      if ! git cat-file -e "$released" 2>/dev/null; then
+        released=origin/main:world/replica/testdata/loadtest/world.lock
+      fi
+      go run ./cli/cmd/world gen --check --released "$released" "./$loadtest"
       go run ./cli/cmd/world gen --check --released origin/main ./tests/fixtures/combat
       go run ./cli/cmd/world gen --check --released origin/main ./tests/conformance/shapes ./tests/conformance/shapes/depot
       go run ./cli/cmd/world gen --check --released origin/main ./tests/conformance/shatter/combat

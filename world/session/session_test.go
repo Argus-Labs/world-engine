@@ -16,8 +16,8 @@ import (
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/session"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -66,18 +66,18 @@ func TestSessionHandshakeBaselineAndFrames(t *testing.T) {
 	alice.with(func() {
 		assert.Zero(t, alice.mirror.Gaps(), "a session gets a frame for every tick")
 
-		clock, _ := replica.GetSingleton[Clock](alice.mirror)
+		clock, _ := worldsync.GetSingleton[Clock](alice.mirror)
 		assert.Equal(t, uint64(alice.mirror.Tick()), clock.Ticks)
 
-		applied, _ := replica.GetSingleton[Applied](alice.mirror)
+		applied, _ := worldsync.GetSingleton[Applied](alice.mirror)
 		runs, _ := applied.Runs.Get(42)
 		assert.Equal(t, uint32(1), runs)
-		assert.Equal(t, 1, replica.Len[Note](alice.mirror), "the owner sees its own row")
+		assert.Equal(t, 1, worldsync.Len[Note](alice.mirror), "the owner sees its own row")
 	})
 
 	bob.with(func() {
 		assert.Empty(t, bob.replies, "a reply goes to its sender only")
-		assert.Zero(t, replica.Len[Note](bob.mirror), "an Owner row goes to its owner only")
+		assert.Zero(t, worldsync.Len[Note](bob.mirror), "an Owner row goes to its owner only")
 	})
 }
 
@@ -90,7 +90,7 @@ func TestSessionRefusesAnotherProtocolEpoch(t *testing.T) {
 	old := h.catalog.Epoch() + 1
 
 	c := h.open("alice", clientOptions{epoch: &old})
-	require.ErrorIs(t, c.ended(), replica.ErrRefused)
+	require.ErrorIs(t, c.ended(), worldsync.ErrRefused)
 	assert.Equal(t, uint64(1), h.srv.Stats().Refused)
 	assert.Zero(t, h.srv.Sessions())
 }

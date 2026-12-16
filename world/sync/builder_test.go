@@ -1,4 +1,4 @@
-package replica_test
+package sync_test
 
 import (
 	"bytes"
@@ -10,7 +10,7 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
+	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -27,14 +27,14 @@ const (
 )
 
 // tickFrame decodes the frame the builder made for a client, with the stock protobuf decoder.
-func (w *testWorld) tickFrame(frames []replica.Frame, c *client) *worldv2.TickFrame {
+func (w *testWorld) tickFrame(frames []sync.Frame, c *client) *worldv2.TickFrame {
 	w.t.Helper()
 
 	return frameFor(w.t, w, frames, c.id)
 }
 
 // frameFor decodes the frame the builder made for a session.
-func frameFor(t testing.TB, w *testWorld, frames []replica.Frame, id replica.SessionID) *worldv2.TickFrame {
+func frameFor(t testing.TB, w *testWorld, frames []sync.Frame, id sync.SessionID) *worldv2.TickFrame {
 	t.Helper()
 
 	for _, frame := range frames {
@@ -118,7 +118,7 @@ func TestBaselineThenTheNextTick(t *testing.T) {
 	assert.Equal(t, world.TickNum(2), a.mirror.Tick())
 	w.requireExact(a)
 
-	row, ok := replica.Get[Pub](a.mirror, freeRoot)
+	row, ok := sync.Get[Pub](a.mirror, freeRoot)
 	require.True(t, ok)
 	assert.Equal(t, Pub{N: 7, Tag: "pub"}, row)
 
@@ -154,8 +154,8 @@ func TestOwnerRowsFollowTheIdentity(t *testing.T) {
 	a, b := w.connect(alice, nil), w.connect(bob, nil)
 
 	// Alice holds the Owner rows of her root and of its child; Bob holds none.
-	assert.Equal(t, 2, replica.Len[Own](a.mirror))
-	assert.Equal(t, 0, replica.Len[Own](b.mirror))
+	assert.Equal(t, 2, sync.Len[Own](a.mirror))
+	assert.Equal(t, 0, sync.Len[Own](b.mirror))
 
 	frames := w.step(w.do(bob,
 		Op{Kind: opSetOwn, Entity: aliceKid, N: 5},
@@ -223,7 +223,7 @@ func TestPrivateStateNeverLeaves(t *testing.T) {
 
 	w.deliver(frames, a)
 
-	score, ok := replica.GetSingleton[Score](a.mirror)
+	score, ok := sync.GetSingleton[Score](a.mirror)
 	require.True(t, ok)
 	assert.Equal(t, Score{N: 3}, score)
 }
@@ -247,17 +247,17 @@ func TestEventRouting(t *testing.T) {
 	// An event with neither option reaches everyone, and so does one about an entity when the
 	// viewers see the whole shard.
 	for _, c := range []*client{a, b} {
-		assert.Equal(t, []Shout{{N: 1}}, replica.EventsOf[Shout](c.mirror))
-		assert.Equal(t, []Seen{{Entity: freeRoot, N: 2}}, replica.EventsOf[Seen](c.mirror))
+		assert.Equal(t, []Shout{{N: 1}}, sync.EventsOf[Shout](c.mirror))
+		assert.Equal(t, []Seen{{Entity: freeRoot, N: 2}}, sync.EventsOf[Seen](c.mirror))
 	}
 
 	// An event with To reaches that identity alone, also when it names an entity.
-	assert.Empty(t, replica.EventsOf[Whisper](a.mirror))
-	assert.Equal(t, []Whisper{{To: string(bob), Mark: toMark(string(bob)), N: 3}}, replica.EventsOf[Whisper](b.mirror))
+	assert.Empty(t, sync.EventsOf[Whisper](a.mirror))
+	assert.Equal(t, []Whisper{{To: string(bob), Mark: toMark(string(bob)), N: 3}}, sync.EventsOf[Whisper](b.mirror))
 	assert.Equal(t,
 		[]Note{{To: string(alice), Entity: freeRoot, Mark: toMark(string(alice)), N: 4}},
-		replica.EventsOf[Note](a.mirror))
-	assert.Empty(t, replica.EventsOf[Note](b.mirror))
+		sync.EventsOf[Note](a.mirror))
+	assert.Empty(t, sync.EventsOf[Note](b.mirror))
 
 	// Event.Value boxes an event for code that has no Go type for it.
 	require.Len(t, b.mirror.Events(), 3)
@@ -272,9 +272,9 @@ func TestAnEventIsHandledBeforeItsEntityIsDeleted(t *testing.T) {
 
 	var during []bool
 
-	a.mirror.OnEvent(func(ev replica.Event) {
+	a.mirror.OnEvent(func(ev sync.Event) {
 		if seen, ok := ev.Value().(Seen); ok {
-			during = append(during, replica.Has[Pub](a.mirror, seen.Entity))
+			during = append(during, sync.Has[Pub](a.mirror, seen.Entity))
 		}
 	})
 
@@ -283,7 +283,7 @@ func TestAnEventIsHandledBeforeItsEntityIsDeleted(t *testing.T) {
 	w.deliver(frames, a)
 
 	assert.Equal(t, []bool{true}, during, "the event's handler still found the entity's row")
-	assert.False(t, replica.Has[Pub](a.mirror, freeRoot), "and the row is gone once the frame is applied")
+	assert.False(t, sync.Has[Pub](a.mirror, freeRoot), "and the row is gone once the frame is applied")
 }
 
 func TestAnEventAboutAnEntityNoClientEverSaw(t *testing.T) {
@@ -307,10 +307,10 @@ func TestAnEventAboutAnEntityNoClientEverSaw(t *testing.T) {
 
 	w.deliver(frames, a)
 
-	events := replica.EventsOf[Seen](a.mirror)
+	events := sync.EventsOf[Seen](a.mirror)
 	require.Len(t, events, 1)
 	assert.Equal(t, int64(9), events[0].N)
-	assert.False(t, replica.Has[Pub](a.mirror, events[0].Entity))
+	assert.False(t, sync.Has[Pub](a.mirror, events[0].Entity))
 	w.requireExact(a)
 }
 
@@ -335,7 +335,7 @@ func TestARepliesTravelWithItsEffects(t *testing.T) {
 	assert.Empty(t, w.tickFrame(frames, b).GetReplies(), "a reply goes to its sender only")
 
 	w.deliver(frames, a, b)
-	assert.Equal(t, []replica.Reply{
+	assert.Equal(t, []sync.Reply{
 		{Seq: accepted.Seq, Code: worldv2.ReplyCode_REPLY_CODE_OK},
 		{Seq: rejected.Seq, Code: worldv2.ReplyCode_REPLY_CODE_REJECTED, Message: "no:p:a"},
 	}, a.mirror.Replies())
@@ -352,13 +352,13 @@ func TestATransportReplyGoesToItsSession(t *testing.T) {
 	// The transport refused a command before any tick saw it.
 	require.NoError(t, w.builder.Reply(second.id, 7, worldv2.ReplyCode_REPLY_CODE_MALFORMED, "bad"))
 	require.ErrorIs(t,
-		w.builder.Reply(9999, 7, worldv2.ReplyCode_REPLY_CODE_MALFORMED, ""), replica.ErrUnknownSession)
+		w.builder.Reply(9999, 7, worldv2.ReplyCode_REPLY_CODE_MALFORMED, ""), sync.ErrUnknownSession)
 
 	frames := w.step()
 	w.deliver(frames, first, second)
 	assert.Empty(t, first.mirror.Replies())
 	assert.Equal(t,
-		[]replica.Reply{{Seq: 7, Code: worldv2.ReplyCode_REPLY_CODE_MALFORMED, Message: "bad"}},
+		[]sync.Reply{{Seq: 7, Code: worldv2.ReplyCode_REPLY_CODE_MALFORMED, Message: "bad"}},
 		second.mirror.Replies())
 
 	// It is sent once.
@@ -380,7 +380,7 @@ func TestTwoSessionsOfOneIdentity(t *testing.T) {
 	// Both of Alice's sessions get her row, her event and her reply.
 	for _, c := range []*client{first, second} {
 		w.requireExact(c)
-		assert.Len(t, replica.EventsOf[Whisper](c.mirror), 1)
+		assert.Len(t, sync.EventsOf[Whisper](c.mirror), 1)
 		assert.Len(t, c.mirror.Replies(), 1)
 	}
 
@@ -397,7 +397,7 @@ func TestAnIdentityReplacedAtOneBoundary(t *testing.T) {
 	// Alice leaves and Bob joins between the same two ticks. Nothing of Alice's may reach Bob.
 	require.NoError(t, w.builder.Disconnect(a.id))
 	b := w.connect(bob, nil)
-	assert.Zero(t, replica.Len[Own](b.mirror))
+	assert.Zero(t, sync.Len[Own](b.mirror))
 
 	frames := w.step(w.do(alice,
 		Op{Kind: opSetOwn, Entity: aliceRoot, N: 11},
@@ -414,7 +414,7 @@ func TestAnIdentityReplacedAtOneBoundary(t *testing.T) {
 	// Alice comes back and holds her rows as they are now.
 	back := w.connect(alice, nil)
 	w.requireExact(back)
-	assert.Equal(t, 1, replica.Len[Own](back.mirror))
+	assert.Equal(t, 1, sync.Len[Own](back.mirror))
 }
 
 func TestReset(t *testing.T) {
@@ -444,19 +444,19 @@ func TestReset(t *testing.T) {
 
 	w.deliver(frames, a)
 	assert.True(t, a.mirror.WasReset())
-	assert.Zero(t, replica.Len[Pub](a.mirror))
-	assert.Zero(t, replica.Len[Own](a.mirror))
+	assert.Zero(t, sync.Len[Pub](a.mirror))
+	assert.Zero(t, sync.Len[Own](a.mirror))
 	w.requireExact(a)
 
-	season, _ := replica.GetSingleton[Season](a.mirror)
+	season, _ := sync.GetSingleton[Season](a.mirror)
 	assert.Equal(t, Season{N: 5}, season)
 
 	// The next tick runs the Init systems: the same entity IDs come back as new entities.
 	frames = w.step()
 	w.deliver(frames, a)
 	assert.False(t, a.mirror.WasReset())
-	assert.Equal(t, 4, replica.Len[Pub](a.mirror))
-	assert.Equal(t, 2, replica.Len[Own](a.mirror))
+	assert.Equal(t, 4, sync.Len[Pub](a.mirror))
+	assert.Equal(t, 2, sync.Len[Own](a.mirror))
 	w.requireExact(a)
 }
 
@@ -471,10 +471,10 @@ func TestCallsMustComeBetweenTicks(t *testing.T) {
 	result := w.tick()
 
 	_, err := w.builder.Connect(bob, nil)
-	require.ErrorIs(t, err, replica.ErrBuildPending)
+	require.ErrorIs(t, err, sync.ErrBuildPending)
 
 	_, err = w.builder.Baseline(a.id)
-	require.ErrorIs(t, err, replica.ErrBuildPending)
+	require.ErrorIs(t, err, sync.ErrBuildPending)
 
 	frames, err := w.builder.Build(result)
 	require.NoError(t, err)
@@ -482,12 +482,12 @@ func TestCallsMustComeBetweenTicks(t *testing.T) {
 
 	// The same tick twice, and a tick out of order, are refused.
 	_, err = w.builder.Build(result)
-	require.ErrorIs(t, err, replica.ErrTickOrder)
+	require.ErrorIs(t, err, sync.ErrTickOrder)
 
 	w.tick()
 
 	_, err = w.builder.Build(w.tick())
-	require.ErrorIs(t, err, replica.ErrTickOrder)
+	require.ErrorIs(t, err, sync.ErrTickOrder)
 
 	// Resync and a fresh baseline put the session right again.
 	w.builder.Resync()
@@ -509,7 +509,7 @@ func TestBuildAfterConnectInOneBoundaryIsRefused(t *testing.T) {
 	assert.Equal(t, world.TickNum(1), a.mirror.Tick())
 
 	_, err := w.builder.Build(result)
-	require.ErrorIs(t, err, replica.ErrTickOrder)
+	require.ErrorIs(t, err, sync.ErrTickOrder)
 }
 
 func TestSessionErrors(t *testing.T) {
@@ -520,16 +520,16 @@ func TestSessionErrors(t *testing.T) {
 	// An entity with no owner has the empty identity as its owner: a session that held it would
 	// be sent every unowned Owner row.
 	_, err := w.builder.Connect("", nil)
-	require.ErrorIs(t, err, replica.ErrNoIdentity)
+	require.ErrorIs(t, err, sync.ErrNoIdentity)
 
 	_, err = w.builder.Baseline(12)
-	require.ErrorIs(t, err, replica.ErrUnknownSession)
-	require.ErrorIs(t, w.builder.Disconnect(12), replica.ErrUnknownSession)
+	require.ErrorIs(t, err, sync.ErrUnknownSession)
+	require.ErrorIs(t, w.builder.Disconnect(12), sync.ErrUnknownSession)
 
 	a := w.connect(alice, nil)
 	assert.Equal(t, 1, w.builder.Sessions())
 	require.NoError(t, w.builder.Disconnect(a.id))
-	require.ErrorIs(t, w.builder.Disconnect(a.id), replica.ErrUnknownSession)
+	require.ErrorIs(t, w.builder.Disconnect(a.id), sync.ErrUnknownSession)
 	assert.Zero(t, w.builder.Sessions())
 }
 
@@ -619,7 +619,7 @@ func TestAZeroRowKeepsItsPlace(t *testing.T) {
 func TestABaselineInParts(t *testing.T) {
 	t.Parallel()
 
-	w := newWorld(t, replica.WithBaselineBytes(40))
+	w := newWorld(t, sync.WithBaselineBytes(40))
 
 	for range 3 {
 		w.tick(w.do(alice,
@@ -642,7 +642,7 @@ func TestABaselineInParts(t *testing.T) {
 	other := w.connect(bob, nil)
 	w.requireExact(other)
 
-	mirror := replica.NewMirror(w.catalog)
+	mirror := sync.NewMirror(w.catalog)
 
 	for i, part := range parts {
 		var msg worldv2.ServerMessage
@@ -675,6 +675,6 @@ func TestBuilderNeedsTheShardsCatalog(t *testing.T) {
 	))
 	require.NoError(t, err)
 
-	_, err = replica.NewBuilder(other, w.catalog)
-	require.ErrorIs(t, err, replica.ErrNotBound)
+	_, err = sync.NewBuilder(other, w.catalog)
+	require.ErrorIs(t, err, sync.ErrNotBound)
 }

@@ -1,4 +1,4 @@
-// Package loadtest generates synthetic row updates for replica tests.
+// Package loadtest generates synthetic row updates for state sync tests.
 package loadtest
 
 import "github.com/argus-labs/world-engine/world"

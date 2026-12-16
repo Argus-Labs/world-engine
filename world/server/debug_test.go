@@ -16,9 +16,9 @@ import (
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -402,7 +402,7 @@ func TestPauseAndStepMakeTheLastTickDurable(t *testing.T) {
 
 // requireMirrorHolds checks that every public row of a state response is in what a mirror holds,
 // byte for byte, and returns how many rows that was.
-func requireMirrorHolds(t *testing.T, got *worldv2.GetStateResponse, held replicatest.State) int {
+func requireMirrorHolds(t *testing.T, got *worldv2.GetStateResponse, held synctest.State) int {
 	t.Helper()
 
 	public := 0
@@ -413,7 +413,7 @@ func requireMirrorHolds(t *testing.T, got *worldv2.GetStateResponse, held replic
 		}
 
 		for _, row := range table.GetRows() {
-			key := replicatest.Key{Type: table.GetTypeId(), Entity: world.Entity(row.GetEntity())}
+			key := synctest.Key{Type: table.GetTypeId(), Entity: world.Entity(row.GetEntity())}
 			require.Equal(t, held.Rows[key], row.GetPayload(), "%s of entity %d", table.GetName(), row.GetEntity())
 
 			public++

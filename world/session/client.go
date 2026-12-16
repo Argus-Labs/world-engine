@@ -12,11 +12,11 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
-	"github.com/argus-labs/world-engine/world/replica"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
 )
 
 // Client opens sessions on a shard from a Go program: a test, a tool, a bot. It hands the server's
-// messages over as the bytes they arrived as, which is what a replica.Mirror applies.
+// messages over as the bytes they arrived as, which is what a worldsync.Mirror applies.
 //
 // A program that wants the generated message types instead uses
 // worldv2connect.NewSessionServiceClient: both speak the same protocol.
@@ -61,14 +61,14 @@ func Bearer(token string) http.Header {
 // The session ends when ctx does.
 //
 // The hello says which sequence space the caller's command numbers are counted in, and the
-// caller is the one who knows. [replica.Mirror.Hello] writes the hello of a client that follows
+// caller is the one who knows. [worldsync.Mirror.Hello] writes the hello of a client that follows
 // FRAME.md: the stream epoch and the reconnect token of the last hello the mirror applied, or the
 // token field with no bytes in it for a mirror that has seen none, which makes the shard start a
 // sequence space for it. A hello built by hand without the token field (a nil ReconnectToken) is
 // taken the same way.
 //
 // The caller learns from the mirror whether the shard went on in its space
-// ([replica.Mirror.SequenceSpaceKept]), whether the shard is the process the caller was told the
+// ([worldsync.Mirror.SequenceSpaceKept]), whether the shard is the process the caller was told the
 // token by or one that started again since: if it did, the caller sends its unanswered commands
 // again under their numbers, and if not it gives them up and counts from 1.
 //
@@ -188,7 +188,7 @@ func (s *ClientSession) Receive() ([]byte, error) {
 	}
 
 	if s.goodbye.Load() == nil {
-		if goodbye, ok := replica.GoodbyeIn(msg.Data); ok {
+		if goodbye, ok := worldsync.GoodbyeIn(msg.Data); ok {
 			s.answer(goodbye)
 		}
 	}

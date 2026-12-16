@@ -73,7 +73,7 @@ Start with [world](world) for modules, systems and ticks. Use
 | --- | --- |
 | Configure or embed a game server | [server](world/server) |
 | Connect players and handle session events | [session](world/session) |
-| Apply client state updates | [replica](world/replica) |
+| Apply client state updates | [sync](world/sync) |
 | Send messages between shards | [intershard](world/intershard) |
 | Simulate 2D bodies and collisions | [physics](world/physics) |
 | Record and replay ticks | [journal](world/journal) |

@@ -17,8 +17,8 @@ import (
 
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/journal"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -129,7 +129,7 @@ type Options struct {
 	UnsyncedEffects bool
 	// Interest creates a visibility filter for each session. Read the current world only
 	// inside Visible, on the tick loop. Nil makes the entire shard visible.
-	Interest func(*world.World) replica.Interest
+	Interest func(*world.World) sync.Interest
 
 	// Sessions tunes the session service: its capacity, lag policy, command rate limit, dedupe window and
 	// message size limit. The host fills in the rest.

@@ -1,4 +1,4 @@
-package replica_test
+package sync_test
 
 import (
 	"fmt"
@@ -10,7 +10,7 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
+	"github.com/argus-labs/world-engine/world/sync"
 )
 
 // BenchmarkBuild times Builder.Build, and nothing else, on the workload load describes: the timer
@@ -26,7 +26,7 @@ import (
 //
 // Run it with a number of ticks 20 divides, so that every kind of tick has its share:
 //
-//	taskset -c 0-5 go test -run '^$' -bench BenchmarkBuild -benchtime 4000x -count 5 ./world/replica
+//	taskset -c 0-5 go test -run '^$' -bench BenchmarkBuild -benchtime 4000x -count 5 ./world/sync
 //
 // Tier R is 2,000 entities and 16 clients, Tier S is 200 mobs and 4 clients. 20Hz sends every
 // table every tick; Matched sends positions every fourth tick.
@@ -185,7 +185,7 @@ func BenchmarkMirror(b *testing.B) {
 				messages = append(messages, frames[0].AppendTo(nil))
 			}
 
-			mirror := replica.NewMirror(l.catalog)
+			mirror := sync.NewMirror(l.catalog)
 
 			b.ReportAllocs()
 

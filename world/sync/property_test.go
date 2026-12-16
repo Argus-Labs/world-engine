@@ -1,4 +1,4 @@
-package replica_test
+package sync_test
 
 import (
 	"fmt"
@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 )
 
 // TestMirrorEqualsVisibleState is the mirror property. Random commands run against a shard with
@@ -62,7 +62,7 @@ func newProperty(t *testing.T, seed uint64) *property {
 	t.Helper()
 
 	// A small part size makes most baselines span several messages.
-	w := newWorld(t, replica.WithBaselineBytes(96))
+	w := newWorld(t, sync.WithBaselineBytes(96))
 
 	return &property{testWorld: w, rng: rand.New(rand.NewPCG(seed, 0x5eed)), history: newSyncHistory(w)}
 }
@@ -146,19 +146,19 @@ func (p *property) tick() {
 
 	p.history.record()
 
-	urgent := map[replicatest.Key]struct{}{}
+	urgent := map[synctest.Key]struct{}{}
 
 	for _, ch := range result.Changes.Tables {
 		entry, _ := p.catalog.ByType(ch.Entry.Type)
 		for _, e := range ch.Urgent {
-			urgent[replicatest.Key{Type: entry.ID, Entity: e}] = struct{}{}
+			urgent[synctest.Key{Type: entry.ID, Entity: e}] = struct{}{}
 		}
 	}
 
 	rootsAfter := p.roots()
 
 	for _, c := range p.clients {
-		after := replica.AllEntities()
+		after := sync.AllEntities()
 		if c.interest != nil {
 			after = c.interest.compute()
 		}
@@ -172,7 +172,7 @@ func (p *property) tick() {
 
 		c.before = after
 		if result.Changes.Reset {
-			c.before = replica.EntitySet{}
+			c.before = sync.EntitySet{}
 		}
 	}
 }

@@ -15,7 +15,7 @@ import (
 var errStopped = errors.New("host: the tick loop has stopped")
 
 // loop is the state of the tick loop. Its goroutine owns the shard, the journal's driver, the
-// replica builder and the links: nothing else touches them while it runs.
+// sync builder and the links: nothing else touches them while it runs.
 type loop struct {
 	// requests are functions other goroutines want run between ticks, on the loop's goroutine:
 	// the debug service's.

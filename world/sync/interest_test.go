@@ -1,4 +1,4 @@
-package replica_test
+package sync_test
 
 import (
 	"testing"
@@ -7,17 +7,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 )
 
 // listInterest is an interest the test sets by hand. The builder asks it after each tick, so what
 // a test puts in before a tick is what the session sees once that tick is built.
 type listInterest struct {
-	set replica.EntitySet
+	set sync.EntitySet
 }
 
-func (l *listInterest) Visible(world.Identity) replica.EntitySet { return l.set }
+func (l *listInterest) Visible(world.Identity) sync.EntitySet { return l.set }
 
 func (l *listInterest) show(roots ...world.Entity) {
 	l.set.Clear()
@@ -30,8 +30,8 @@ func (l *listInterest) show(roots ...world.Entity) {
 // watcher is a client whose interest is a listInterest.
 type watcher struct {
 	w      *testWorld
-	id     replica.SessionID
-	mirror *replica.Mirror
+	id     sync.SessionID
+	mirror *sync.Mirror
 	list   *listInterest
 }
 
@@ -47,7 +47,7 @@ func newWatcher(w *testWorld, identity world.Identity, roots ...world.Entity) *w
 	parts, err := w.builder.Baseline(id)
 	require.NoError(w.t, err)
 
-	mirror := replica.NewMirror(w.catalog)
+	mirror := sync.NewMirror(w.catalog)
 	for _, part := range parts {
 		require.NoError(w.t, mirror.Apply(part))
 	}
@@ -56,7 +56,7 @@ func newWatcher(w *testWorld, identity world.Identity, roots ...world.Entity) *w
 }
 
 // apply gives the watcher its frame and checks its mirror against what its interest holds.
-func (x *watcher) apply(frames []replica.Frame, identity world.Identity) {
+func (x *watcher) apply(frames []sync.Frame, identity world.Identity) {
 	x.w.t.Helper()
 
 	for _, frame := range frames {
@@ -65,9 +65,9 @@ func (x *watcher) apply(frames []replica.Frame, identity world.Identity) {
 		}
 	}
 
-	want := replicatest.Visible(x.w.shard, x.w.catalog, identity, x.list.set)
+	want := synctest.Visible(x.w.shard, x.w.catalog, identity, x.list.set)
 	// Slow is SyncEvery: hold it to the value last sent, which these tests never let drift.
-	require.Empty(x.w.t, replicatest.Diff(x.w.catalog, want, replicatest.Held(x.mirror, x.w.catalog)))
+	require.Empty(x.w.t, synctest.Diff(x.w.catalog, want, synctest.Held(x.mirror, x.w.catalog)))
 }
 
 func TestInterestDecidesPublicRowsOnly(t *testing.T) {
@@ -78,11 +78,11 @@ func TestInterestDecidesPublicRowsOnly(t *testing.T) {
 
 	// The session sees the unowned root and, with it, its child. It does not see Alice's own
 	// entities' Public rows, and it still holds their Owner rows: those follow the identity.
-	assert.True(t, replica.Has[Pub](x.mirror, freeRoot))
-	assert.True(t, replica.Has[Pub](x.mirror, freeChild))
-	assert.False(t, replica.Has[Pub](x.mirror, aliceRoot))
-	assert.True(t, replica.Has[Own](x.mirror, aliceRoot))
-	assert.True(t, replica.Has[Own](x.mirror, aliceKid))
+	assert.True(t, sync.Has[Pub](x.mirror, freeRoot))
+	assert.True(t, sync.Has[Pub](x.mirror, freeChild))
+	assert.False(t, sync.Has[Pub](x.mirror, aliceRoot))
+	assert.True(t, sync.Has[Own](x.mirror, aliceRoot))
+	assert.True(t, sync.Has[Own](x.mirror, aliceKid))
 
 	frames := w.step(w.do(alice,
 		Op{Kind: opSetPub, Entity: freeChild, N: 5},
@@ -91,11 +91,11 @@ func TestInterestDecidesPublicRowsOnly(t *testing.T) {
 	))
 	x.apply(frames, alice)
 
-	row, _ := replica.Get[Pub](x.mirror, freeChild)
+	row, _ := sync.Get[Pub](x.mirror, freeChild)
 	assert.Equal(t, int64(5), row.N)
-	assert.False(t, replica.Has[Pub](x.mirror, aliceKid))
+	assert.False(t, sync.Has[Pub](x.mirror, aliceKid))
 
-	own, _ := replica.Get[Own](x.mirror, aliceKid)
+	own, _ := sync.Get[Own](x.mirror, aliceKid)
 	assert.Equal(t, int64(5), own.N)
 }
 
@@ -117,8 +117,8 @@ func TestViewersSplitAndRejoin(t *testing.T) {
 	b.apply(frames, bob)
 	assert.Len(t, a.mirror.Replies(), 1)
 	assert.Empty(t, b.mirror.Replies())
-	assert.Empty(t, replica.EventsOf[Whisper](a.mirror))
-	assert.Len(t, replica.EventsOf[Whisper](b.mirror), 1)
+	assert.Empty(t, sync.EventsOf[Whisper](a.mirror))
+	assert.Len(t, sync.EventsOf[Whisper](b.mirror), 1)
 
 	// Same highest index, different membership. Bob must lose the root
 	// without overwriting Alice's frame, even if they shared the last one.
@@ -146,7 +146,7 @@ func TestViewersSplitAndRejoin(t *testing.T) {
 	b.apply(frames, bob)
 
 	for _, x := range []*watcher{a, b} {
-		assert.Equal(t, []Seen{{Entity: freeChild, N: 9}}, replica.EventsOf[Seen](x.mirror))
+		assert.Equal(t, []Seen{{Entity: freeChild, N: 9}}, sync.EventsOf[Seen](x.mirror))
 	}
 }
 
@@ -203,14 +203,14 @@ func TestEnteringASyncEveryRowSendsTheValueClientsHold(t *testing.T) {
 	frames = w.step()
 	assert.Equal(t, map[world.Entity]Slow{freeRoot: {X: 1}}, upserted[Slow](w, frameFor(t, w, frames, x.id)))
 
-	held, _ := replica.Get[Slow](all.mirror, freeRoot)
+	held, _ := sync.Get[Slow](all.mirror, freeRoot)
 	assert.Equal(t, Slow{X: 1}, held)
 
 	// Tick 4 flushes the new value to both.
 	w.step()
 
 	frames = w.step()
-	for _, id := range []replica.SessionID{all.id, x.id} {
+	for _, id := range []sync.SessionID{all.id, x.id} {
 		assert.Equal(t, map[world.Entity]Slow{freeRoot: slow(6)}, upserted[Slow](w, frameFor(t, w, frames, id)))
 	}
 }
@@ -237,20 +237,20 @@ func TestEventsAboutAnEntityFollowInterest(t *testing.T) {
 
 	for _, x := range []*watcher{sees, blind, leaves} {
 		require.NoError(t, x.mirror.Apply(frameBytes(t, frames, x.id)))
-		assert.Equal(t, []Shout{{N: 2}}, replica.EventsOf[Shout](x.mirror), "an event about nothing reaches everyone")
+		assert.Equal(t, []Shout{{N: 2}}, sync.EventsOf[Shout](x.mirror), "an event about nothing reaches everyone")
 	}
 
 	// The event about an entity that lived inside the tick has no root to go by: a session with
 	// an interest of its own does not get it.
-	assert.Equal(t, []Seen{{Entity: freeChild, N: 1}}, replica.EventsOf[Seen](sees.mirror))
-	assert.Empty(t, replica.EventsOf[Seen](blind.mirror))
-	assert.Equal(t, []Seen{{Entity: freeChild, N: 1}}, replica.EventsOf[Seen](leaves.mirror))
+	assert.Equal(t, []Seen{{Entity: freeChild, N: 1}}, sync.EventsOf[Seen](sees.mirror))
+	assert.Empty(t, sync.EventsOf[Seen](blind.mirror))
+	assert.Equal(t, []Seen{{Entity: freeChild, N: 1}}, sync.EventsOf[Seen](leaves.mirror))
 
 	// An event about an entity destroyed in the tick reaches the sessions that saw it.
 	frames = w.step(w.do(alice, Op{Kind: opSeen, Entity: freeChild, N: 4}, Op{Kind: opDestroy, Entity: freeRoot}))
 	require.NoError(t, sees.mirror.Apply(frameBytes(t, frames, sees.id)))
-	assert.Equal(t, []Seen{{Entity: freeChild, N: 4}}, replica.EventsOf[Seen](sees.mirror))
-	assert.False(t, replica.Has[Pub](sees.mirror, freeChild))
+	assert.Equal(t, []Seen{{Entity: freeChild, N: 4}}, sync.EventsOf[Seen](sees.mirror))
+	assert.False(t, sync.Has[Pub](sees.mirror, freeChild))
 }
 
 func TestACustomInterestMayHoldEverything(t *testing.T) {
@@ -258,37 +258,37 @@ func TestACustomInterestMayHoldEverything(t *testing.T) {
 
 	w := newWorld(t)
 
-	list := &listInterest{set: replica.AllEntities()}
+	list := &listInterest{set: sync.AllEntities()}
 	id, err := w.builder.Connect(bob, list)
 	require.NoError(t, err)
 
 	parts, err := w.builder.Baseline(id)
 	require.NoError(t, err)
 
-	mirror := replica.NewMirror(w.catalog)
+	mirror := sync.NewMirror(w.catalog)
 	for _, part := range parts {
 		require.NoError(t, mirror.Apply(part))
 	}
 
-	assert.Equal(t, 4, replica.Len[Pub](mirror))
+	assert.Equal(t, 4, sync.Len[Pub](mirror))
 
 	frames := w.step(w.do(alice, Op{Kind: opSpawn, Who: string(bob), Out: 1}, Op{Kind: opSetPub, Reg: 1, N: 3}))
 	require.NoError(t, mirror.Apply(frameBytes(t, frames, id)))
-	assert.Equal(t, 5, replica.Len[Pub](mirror))
+	assert.Equal(t, 5, sync.Len[Pub](mirror))
 
 	// From everything to nothing: every row leaves.
-	list.set = replica.EntitySet{}
+	list.set = sync.EntitySet{}
 
 	frames = w.step()
 	require.NoError(t, mirror.Apply(frameBytes(t, frames, id)))
-	assert.Zero(t, replica.Len[Pub](mirror))
-	assert.Zero(t, replica.Len[Slow](mirror))
+	assert.Zero(t, sync.Len[Pub](mirror))
+	assert.Zero(t, sync.Len[Slow](mirror))
 }
 
 func TestEntitySet(t *testing.T) {
 	t.Parallel()
 
-	var set replica.EntitySet
+	var set sync.EntitySet
 
 	assert.False(t, set.Has(e1))
 	assert.False(t, set.IsAll())
@@ -311,12 +311,12 @@ func TestEntitySet(t *testing.T) {
 	set.Clear()
 	assert.False(t, set.Has(e1))
 
-	all := replica.AllEntities()
+	all := sync.AllEntities()
 	assert.True(t, all.IsAll())
 	assert.True(t, all.Has(e2))
 	assert.False(t, all.Has(0), "the zero Entity is no entity")
 
-	everything := replica.Everything{}.Visible("p:x")
+	everything := sync.Everything{}.Visible("p:x")
 	assert.True(t, everything.IsAll())
 }
 
@@ -330,7 +330,7 @@ func TestInterestDoesNotOutliveAReset(t *testing.T) {
 	// what the session held.
 	frames := w.step(w.do(alice, Op{Kind: opReset}))
 	require.NoError(t, x.mirror.Apply(frameBytes(t, frames, x.id)))
-	assert.Zero(t, replica.Len[Pub](x.mirror))
+	assert.Zero(t, sync.Len[Pub](x.mirror))
 
 	// The next tick's Init systems spawn an entity with the same ID. It is another entity, and
 	// this time the session's interest does not hold it: what the session saw of the old one gives
@@ -339,11 +339,11 @@ func TestInterestDoesNotOutliveAReset(t *testing.T) {
 
 	frames = w.step(w.do(alice, Op{Kind: opSeen, Entity: freeRoot, N: 1}))
 	require.NoError(t, x.mirror.Apply(frameBytes(t, frames, x.id)))
-	assert.Empty(t, replica.EventsOf[Seen](x.mirror))
-	assert.Zero(t, replica.Len[Pub](x.mirror))
+	assert.Empty(t, sync.EventsOf[Seen](x.mirror))
+	assert.Zero(t, sync.Len[Pub](x.mirror))
 }
 
-func frameBytes(t testing.TB, frames []replica.Frame, id replica.SessionID) []byte {
+func frameBytes(t testing.TB, frames []sync.Frame, id sync.SessionID) []byte {
 	t.Helper()
 
 	for _, frame := range frames {

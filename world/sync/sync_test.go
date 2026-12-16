@@ -1,4 +1,4 @@
-package replica_test
+package sync_test
 
 import (
 	"strings"
@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 )
 
 // Slow is declared SyncEvery(4): it flushes on ticks 4, 8, 12 and so on. OwnSlow is SyncEvery(3).
@@ -51,7 +51,7 @@ func (r *syncRun) run(ops ...Op) (map[world.Entity]Slow, []world.Entity) {
 func (r *syncRun) held(e world.Entity) Slow {
 	r.t.Helper()
 
-	row, ok := replica.Get[Slow](r.a.mirror, e)
+	row, ok := sync.Get[Slow](r.a.mirror, e)
 	require.True(r.t, ok)
 
 	return row
@@ -130,7 +130,7 @@ func TestSyncEveryInsertDeleteReinsertBetweenFlushes(t *testing.T) {
 	ups, dels = r.run(Op{Kind: opDelSlow, Entity: freeChild})
 	assert.Empty(t, ups)
 	assert.Equal(t, []world.Entity{freeChild}, dels, "tick 6: delete")
-	assert.False(t, replica.Has[Slow](r.a.mirror, freeChild))
+	assert.False(t, sync.Has[Slow](r.a.mirror, freeChild))
 
 	ups, dels = r.run(Op{Kind: opSetSlow, Entity: freeChild, N: 2})
 	assert.Equal(t, map[world.Entity]Slow{freeChild: slow(2)}, ups, "tick 7: insert again")
@@ -278,7 +278,7 @@ func TestSyncEveryLateJoinerHoldsWhatTheOthersHold(t *testing.T) {
 
 		// A session that joins now is given the value the others hold, not the newer committed one.
 		late := r.connect(bob, nil)
-		row, ok := replica.Get[Slow](late.mirror, freeRoot)
+		row, ok := sync.Get[Slow](late.mirror, freeRoot)
 		require.True(t, ok)
 		assert.Equal(t, slow(4), row)
 		assert.Equal(t, r.held(freeRoot), row)
@@ -360,7 +360,7 @@ func TestSyncEveryKeepsRowsOfAnyLength(t *testing.T) {
 	w.requireExact(c)
 
 	var e world.Entity
-	for held := range replica.All[OwnSlow](c.mirror) {
+	for held := range sync.All[OwnSlow](c.mirror) {
 		e = held
 	}
 
@@ -385,9 +385,9 @@ func TestSyncEveryKeepsRowsOfAnyLength(t *testing.T) {
 	// A second session of the long identity joins before the long row's next flush: its baseline
 	// carries what the first one holds, rows of every length among them.
 	late := w.connect(long, nil)
-	assert.Equal(t, replicatest.Held(c.mirror, w.catalog), replicatest.Held(late.mirror, w.catalog))
+	assert.Equal(t, synctest.Held(c.mirror, w.catalog), synctest.Held(late.mirror, w.catalog))
 
-	row, ok := replica.Get[OwnSlow](late.mirror, e)
+	row, ok := sync.Get[OwnSlow](late.mirror, e)
 	require.True(t, ok)
 	assert.Equal(t, int64(1), row.N)
 
@@ -423,7 +423,7 @@ func TestOwnerUpdatesAcrossReconnects(t *testing.T) {
 	w := newWorld(t)
 	first, other, second := w.connect(alice, nil), w.connect(bob, nil), w.connect(alice, nil)
 
-	update := func(n int64) []replica.Frame {
+	update := func(n int64) []sync.Frame {
 		return w.step(w.do(alice,
 			Op{Kind: opSetOwn, Entity: aliceRoot, N: n},
 			Op{Kind: opSetOwnSlow, Entity: aliceRoot, N: n},
@@ -433,7 +433,7 @@ func TestOwnerUpdatesAcrossReconnects(t *testing.T) {
 	w.deliver(update(10), first, other, second)
 	require.NoError(t, w.builder.Disconnect(first.id))
 	w.deliver(update(20), other, second)
-	row, ok := replica.Get[Own](second.mirror, aliceRoot)
+	row, ok := sync.Get[Own](second.mirror, aliceRoot)
 	require.True(t, ok)
 	assert.Equal(t, int64(20), row.N)
 	require.NoError(t, w.builder.Disconnect(second.id))
@@ -445,11 +445,11 @@ func TestOwnerUpdatesAcrossReconnects(t *testing.T) {
 	w.requireExact(other)
 
 	back := w.connect(alice, nil)
-	row, ok = replica.Get[Own](back.mirror, aliceRoot)
+	row, ok = sync.Get[Own](back.mirror, aliceRoot)
 	require.True(t, ok)
 	assert.Equal(t, int64(40), row.N)
 
-	slowRow, ok := replica.Get[OwnSlow](back.mirror, aliceRoot)
+	slowRow, ok := sync.Get[OwnSlow](back.mirror, aliceRoot)
 	require.True(t, ok)
 	assert.Equal(t, int64(30), slowRow.N)
 

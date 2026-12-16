@@ -21,10 +21,10 @@ import (
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -241,7 +241,7 @@ type player struct {
 	// told records the frame tick of each command reply.
 	told map[uint64]world.TickNum
 	// samples is what the player's mirrors held at sampled ticks.
-	samples map[world.TickNum][]replicatest.State
+	samples map[world.TickNum][]synctest.State
 	// epochs are the stream epochs the player's sessions were told, in order, without repeats.
 	epochs []uint64
 	// token is the reconnect token the player's sessions were last told, and tokenEpoch the stream
@@ -282,7 +282,7 @@ func newPlayer(tb testing.TB, index int, url string, catalog *wire.Catalog) *pla
 		attackID: entry.ID, attack: codec,
 		pending: map[uint64]sent{}, replies: map[uint64]int{}, codes: make(map[worldv2.ReplyCode]int),
 		told:    map[uint64]world.TickNum{},
-		samples: map[world.TickNum][]replicatest.State{},
+		samples: map[world.TickNum][]synctest.State{},
 	}
 
 	return p
@@ -299,7 +299,7 @@ type stream struct {
 	hold sync.Mutex
 
 	mu     sync.Mutex
-	mirror *replica.Mirror
+	mirror *worldsync.Mirror
 	err    error
 	// frames counts the tick frames this session has applied.
 	frames int
@@ -308,7 +308,7 @@ type stream struct {
 }
 
 // open opens a session for the player. Its messages are applied to mirror, or to a new one.
-func (p *player) open(mirror *replica.Mirror) (*stream, error) {
+func (p *player) open(mirror *worldsync.Mirror) (*stream, error) {
 	tr := &http.Transport{Protocols: new(http.Protocols)}
 	tr.Protocols.SetUnencryptedHTTP2(true)
 
@@ -335,7 +335,7 @@ func (p *player) open(mirror *replica.Mirror) (*stream, error) {
 	p.mu.Unlock()
 
 	if mirror == nil {
-		mirror = replica.NewMirror(p.catalog)
+		mirror = worldsync.NewMirror(p.catalog)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -451,7 +451,7 @@ func (l *stream) apply(msg []byte) error {
 	}
 
 	if tick := l.mirror.Tick(); moved && l.mirror.Ready() && p.sampleEvery > 0 && tick%p.sampleEvery == 0 {
-		p.samples[tick] = append(p.samples[tick], replicatest.Held(l.mirror, p.catalog))
+		p.samples[tick] = append(p.samples[tick], synctest.Held(l.mirror, p.catalog))
 	}
 
 	return nil
@@ -487,11 +487,11 @@ func (l *stream) live() bool {
 }
 
 // held returns what the session's mirror holds.
-func (l *stream) held() replicatest.State {
+func (l *stream) held() synctest.State {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return replicatest.Held(l.mirror, l.p.catalog)
+	return synctest.Held(l.mirror, l.p.catalog)
 }
 
 func (l *stream) open() bool {

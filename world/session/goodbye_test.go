@@ -17,8 +17,8 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/sync"
 )
 
 // The reasons of a goodbye, as the tests name them.
@@ -925,7 +925,7 @@ func TestGoodbyeIn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, ok := replica.GoodbyeIn(tc.msg)
+			got, ok := sync.GoodbyeIn(tc.msg)
 			require.Equal(t, tc.want, ok)
 
 			if ok {

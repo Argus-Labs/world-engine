@@ -1,4 +1,4 @@
-package replica_test
+package sync_test
 
 import (
 	"bytes"
@@ -16,8 +16,8 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -66,12 +66,12 @@ func seedScript(seed uint64, n int) []byte {
 }
 
 // TestWriteFuzzSeeds writes the checked-in seed corpus of FuzzPrivacy. It runs only when asked:
-// REPLICA_WRITE_SEEDS=1 go test -run TestWriteFuzzSeeds ./world/replica.
+// SYNC_WRITE_SEEDS=1 go test -run TestWriteFuzzSeeds ./world/sync.
 func TestWriteFuzzSeeds(t *testing.T) {
 	t.Parallel()
 
-	if os.Getenv("REPLICA_WRITE_SEEDS") == "" {
-		t.Skip("set REPLICA_WRITE_SEEDS=1 to rewrite testdata/fuzz/FuzzPrivacy")
+	if os.Getenv("SYNC_WRITE_SEEDS") == "" {
+		t.Skip("set SYNC_WRITE_SEEDS=1 to rewrite testdata/fuzz/FuzzPrivacy")
 	}
 
 	dir := filepath.Join("testdata", "fuzz", "FuzzPrivacy")
@@ -134,7 +134,7 @@ type privacy struct {
 	// owner maps every entity alive before or after the tick in hand to its owner.
 	owner map[world.Entity]world.Identity
 	// refused holds, per session, the seq numbers of the replies the transport queued for it.
-	refused map[replica.SessionID][]uint64
+	refused map[sync.SessionID][]uint64
 	sent    uint64
 }
 
@@ -147,10 +147,10 @@ func seqBase(identity world.Identity) uint64 {
 func runPrivacy(t *testing.T, data []byte) {
 	t.Helper()
 
-	w := newWorld(t, replica.WithBaselineBytes(128))
+	w := newWorld(t, sync.WithBaselineBytes(128))
 	p := &privacy{
 		testWorld: w, in: script{data: data}, history: newSyncHistory(w),
-		refused: map[replica.SessionID][]uint64{},
+		refused: map[sync.SessionID][]uint64{},
 	}
 
 	for _, id := range owners {
@@ -196,7 +196,7 @@ func (p *privacy) churn() {
 func (p *privacy) join(identity world.Identity, salt int) {
 	p.t.Helper()
 
-	c := &client{identity: identity, mirror: replica.NewMirror(p.catalog), before: replica.AllEntities()}
+	c := &client{identity: identity, mirror: sync.NewMirror(p.catalog), before: sync.AllEntities()}
 
 	var err error
 
@@ -205,7 +205,7 @@ func (p *privacy) join(identity world.Identity, salt int) {
 		c.id, err = p.builder.Connect(identity, c.interest)
 		c.before = c.interest.compute()
 	} else {
-		c.id, err = p.builder.Connect(identity, replica.Everything{})
+		c.id, err = p.builder.Connect(identity, sync.Everything{})
 	}
 
 	require.NoError(p.t, err)
@@ -282,12 +282,12 @@ func (p *privacy) tick() {
 
 	p.history.record()
 
-	urgent := map[replicatest.Key]struct{}{}
+	urgent := map[synctest.Key]struct{}{}
 
 	for _, ch := range result.Changes.Tables {
 		entry, _ := p.catalog.ByType(ch.Entry.Type)
 		for _, e := range ch.Urgent {
-			urgent[replicatest.Key{Type: entry.ID, Entity: e}] = struct{}{}
+			urgent[synctest.Key{Type: entry.ID, Entity: e}] = struct{}{}
 		}
 	}
 
@@ -301,7 +301,7 @@ func (p *privacy) tick() {
 		require.NoError(p.t, c.mirror.Apply(msg))
 		require.Zero(p.t, c.mirror.Gaps())
 
-		after := replica.AllEntities()
+		after := sync.AllEntities()
 		if c.interest != nil {
 			after = c.interest.compute()
 		}
@@ -311,7 +311,7 @@ func (p *privacy) tick() {
 
 		c.before = after
 		if result.Changes.Reset {
-			c.before = replica.EntitySet{}
+			c.before = sync.EntitySet{}
 		}
 
 		delete(p.refused, c.id)

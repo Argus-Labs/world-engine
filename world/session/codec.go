@@ -11,7 +11,7 @@ import (
 )
 
 // Message is one message of a session stream that is already in its wire encoding: a
-// ServerMessage a replica.Builder produced, or a ClientMessage a Go client built.
+// ServerMessage a sync.Builder produced, or a ClientMessage a Go client built.
 //
 // The frames of a tick are bytes when the builder hands them over, most of them shared by every
 // session. Sending them as a generated message would mean decoding each one in order to encode it

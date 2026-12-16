@@ -12,9 +12,9 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/sync"
 )
 
 // TestSlowDrainLeavesTheJournalItsBudget: a client that stops reading holds its session's last
@@ -195,7 +195,7 @@ func openSilent(t *testing.T, r *running, name string) *silentSession {
 	stream := worldv2connect.NewSessionServiceClient(httpClient, r.url).Open(ctx)
 	stream.RequestHeader().Set(session.DevPlayerIDHeader, name)
 
-	hello := replica.NewMirror(r.host.Catalog()).Hello()
+	hello := sync.NewMirror(r.host.Catalog()).Hello()
 	require.NoError(t, stream.Send(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}}))
 
 	c := &silentSession{name: name, goodbye: make(chan *worldv2.Goodbye, 1)}

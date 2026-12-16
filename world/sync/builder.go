@@ -1,4 +1,4 @@
-package replica
+package sync
 
 import (
 	"errors"
@@ -12,19 +12,19 @@ import (
 var (
 	// ErrNoIdentity is returned by Connect for the empty identity. An entity with no owner has the
 	// empty identity as its owner, so a session that held it would be sent every unowned Owner row.
-	ErrNoIdentity = errors.New("replica: a session needs an identity")
+	ErrNoIdentity = errors.New("sync: a session needs an identity")
 	// ErrUnknownSession reports a SessionID that is not connected.
-	ErrUnknownSession = errors.New("replica: unknown session")
+	ErrUnknownSession = errors.New("sync: unknown session")
 	// ErrBuildPending reports a call that must happen between ticks, made after the shard ticked
 	// and before that tick was given to Build. A baseline taken then would already hold the tick
 	// whose frame comes next.
-	ErrBuildPending = errors.New("replica: the shard has ticked since the last Build")
+	ErrBuildPending = errors.New("sync: the shard has ticked since the last Build")
 	// ErrTickOrder is returned by Build when the result is not the tick after the last one the
 	// builder saw, or not the shard's latest. The builder's picture of what clients hold is then
 	// wrong: call Resync and send every session a new baseline.
-	ErrTickOrder = errors.New("replica: Build needs each committed tick once, in order, before the next one runs")
+	ErrTickOrder = errors.New("sync: Build needs each committed tick once, in order, before the next one runs")
 	// ErrNotBound reports a shard type the catalog has no codec for.
-	ErrNotBound = errors.New("replica: the catalog was not bound to this shard")
+	ErrNotBound = errors.New("sync: the catalog was not bound to this shard")
 )
 
 // DefaultBaselineBytes is the size a baseline part is cut at unless WithBaselineBytes says

@@ -20,7 +20,7 @@ import (
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -89,7 +89,7 @@ type Options struct {
 	Catalog *wire.Catalog
 	// Builder builds the baselines and frames the sessions are sent. The server calls it only
 	// from the methods the tick loop calls.
-	Builder *replica.Builder
+	Builder *worldsync.Builder
 	// Authenticator names the sender of every request.
 	Authenticator Authenticator
 	// StreamEpoch is the stream epoch sessions are told in the ServerHello.
@@ -121,7 +121,7 @@ type Options struct {
 	Notices bool
 	// Interest returns the interest of an identity's sessions. Nil means every session sees the
 	// whole shard.
-	Interest func(id world.Identity) replica.Interest
+	Interest func(id world.Identity) worldsync.Interest
 
 	// MaxSessions caps distinct connected identities. Zero leaves the shard
 	// uncapped. A new stream for a connected identity replaces its old one

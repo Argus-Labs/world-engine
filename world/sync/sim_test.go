@@ -1,4 +1,4 @@
-package replica_test
+package sync_test
 
 import (
 	"fmt"
@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
-	"github.com/argus-labs/world-engine/world/replica/testdata/loadtest"
+	"github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
+	"github.com/argus-labs/world-engine/world/sync/testdata/loadtest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -21,8 +21,8 @@ type load struct {
 	tb      testing.TB
 	shard   *world.World
 	catalog *wire.Catalog
-	builder *replica.Builder
-	ids     []replica.SessionID
+	builder *sync.Builder
+	ids     []sync.SessionID
 	inputs  []world.Input
 }
 
@@ -48,13 +48,13 @@ func newLoad(tb testing.TB, count, players int, matched bool) *load {
 		require.NoError(tb, err)
 	}
 
-	builder, err := replica.NewBuilder(shard, catalog)
+	builder, err := sync.NewBuilder(shard, catalog)
 	require.NoError(tb, err)
 	l := &load{tb: tb, shard: shard, catalog: catalog, builder: builder}
 
 	for i := range players {
 		viewer := world.PlayerIdentity(fmt.Sprintf("viewer%d", i))
-		id, err := builder.Connect(viewer, replica.Everything{})
+		id, err := builder.Connect(viewer, sync.Everything{})
 		require.NoError(tb, err)
 
 		l.ids = append(l.ids, id)
@@ -77,10 +77,10 @@ func (l *load) step() world.TickResult {
 	return result
 }
 
-func (l *load) requireMirror(viewer world.Identity, m *replica.Mirror) {
+func (l *load) requireMirror(viewer world.Identity, m *sync.Mirror) {
 	l.tb.Helper()
-	want := replicatest.Visible(l.shard, l.catalog, viewer, replica.AllEntities())
-	require.Empty(l.tb, replicatest.Diff(l.catalog, want, replicatest.Held(m, l.catalog)), "viewer %s", viewer)
+	want := synctest.Visible(l.shard, l.catalog, viewer, sync.AllEntities())
+	require.Empty(l.tb, synctest.Diff(l.catalog, want, synctest.Held(m, l.catalog)), "viewer %s", viewer)
 }
 
 // TestLoadIsReplicated: the workload the benchmarks time reaches every client whole, in both of
@@ -95,13 +95,13 @@ func TestLoadIsReplicated(t *testing.T) {
 			const mobs, players = 120, 4
 
 			l := newLoad(t, mobs, players, matched)
-			mirrors := make([]*replica.Mirror, players)
+			mirrors := make([]*sync.Mirror, players)
 
 			for p, id := range l.ids {
 				parts, err := l.builder.Baseline(id)
 				require.NoError(t, err)
 
-				mirrors[p] = replica.NewMirror(l.catalog)
+				mirrors[p] = sync.NewMirror(l.catalog)
 				for _, part := range parts {
 					require.NoError(t, mirrors[p].Apply(part))
 				}
@@ -116,8 +116,8 @@ func TestLoadIsReplicated(t *testing.T) {
 				for p, id := range l.ids {
 					require.NoError(t, mirrors[p].Apply(frameBytes(t, frames, id)))
 					require.Len(t, mirrors[p].Replies(), 1)
-					require.Len(t, replica.EventsOf[loadtest.Moved](mirrors[p]), players)
-					require.Equal(t, mobs, replica.Len[loadtest.Point](mirrors[p]), "all grid points")
+					require.Len(t, sync.EventsOf[loadtest.Moved](mirrors[p]), players)
+					require.Equal(t, mobs, sync.Len[loadtest.Point](mirrors[p]), "all grid points")
 
 					if result.Tick%4 == 0 {
 						l.requireMirror(l.inputs[p].Sender, mirrors[p])

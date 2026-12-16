@@ -1,4 +1,4 @@
-// Package replica replicates a shard's state to its clients. A Builder turns each tick's
+// Package sync keeps clients up to date with a shard's state. A Builder turns each tick's
 // ChangeSet into one frame per session, according to each table's visibility and each session's
 // interest, and a Mirror is the Go client that applies those frames. The bytes are the messages of
 // proto/worldengine/world/v2/frame.proto; world/wire/FRAME.md says what a client
@@ -11,7 +11,7 @@
 //
 //	result, err := shard.Tick(inputs...)
 //	frames, err := builder.Build(result) // one frame per session; write or copy them now
-//	id, err := builder.Connect(identity, replica.Everything{})
+//	id, err := builder.Connect(identity, sync.Everything{})
 //	parts, err := builder.Baseline(id)   // the new session's first messages
 //
 // A session connected after tick N gets a baseline of tick N and then the frames of N+1, N+2 and
@@ -57,4 +57,4 @@
 // before and after the tick can share that filtered public part too.
 // Building a tick's frames allocates nothing once the builder's buffers have grown to the size of
 // the shard's ticks, provided the catalog's codecs are generated ones.
-package replica
+package sync
