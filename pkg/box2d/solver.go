@@ -942,64 +942,6 @@ func (w *World) solve(ctx *stepContext) {
 		w.taskCount++
 	}
 
-	// Report hit events
-	{
-		assert(len(w.contactHitEvents) == 0)
-
-		threshold := w.hitEventThreshold
-		for i := range GraphColorCount {
-			color := &w.constraintGraph.colors[i]
-
-			contactCount := len(color.contactSims)
-			for j := range contactCount {
-				contactSim := &color.contactSims[j]
-				if contactSim.simFlags&simEnableHitEvent == 0 {
-					continue
-				}
-
-				var event ContactHitEvent
-
-				event.ApproachSpeed = threshold
-
-				hit := false
-
-				pointCount := contactSim.manifold.PointCount
-				for k := range pointCount {
-					mp := &contactSim.manifold.Points[k]
-					approachSpeed := -mp.NormalVelocity
-
-					// Need to check total impulse because the point may be
-					// speculative and not colliding.
-					if approachSpeed > event.ApproachSpeed && mp.TotalNormalImpulse > 0.0 {
-						event.ApproachSpeed = approachSpeed
-						event.Point = mp.ClipPoint
-						hit = true
-					}
-				}
-
-				if hit {
-					event.Normal = contactSim.manifold.Normal
-
-					shapeA := &w.shapes[contactSim.shapeIDA]
-					shapeB := &w.shapes[contactSim.shapeIDB]
-
-					event.ShapeIDA = ShapeID{index1: int32(shapeA.id + 1), world0: w.worldID, generation: shapeA.generation}
-					event.ShapeIDB = ShapeID{index1: int32(shapeB.id + 1), world0: w.worldID, generation: shapeB.generation}
-
-					c := &w.contacts[contactSim.contactID]
-					event.ContactID = ContactID{
-						index1:     int32(c.contactID + 1),
-						world0:     w.worldID,
-						padding:    0,
-						generation: c.generation,
-					}
-
-					w.contactHitEvents = append(w.contactHitEvents, event)
-				}
-			}
-		}
-	}
-
 	// Refit the broad-phase: enlarge proxies and build the move array in
 	// deterministic body-sim order. This has to happen before bullets are
 	// processed.

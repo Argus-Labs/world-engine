@@ -593,7 +593,6 @@ func ShapeDistance(input *DistanceInput, cache *SimplexCache, simplexes []Simple
 	// upstream: guarded by #ifndef NDEBUG (see above).
 	if debugAsserts && simplexes != nil && simplexIndex < len(simplexes) {
 		simplexes[simplexIndex] = simplex
-		simplexIndex++
 	}
 
 	// Prepare output
@@ -609,7 +608,6 @@ func ShapeDistance(input *DistanceInput, cache *SimplexCache, simplexes []Simple
 	output.PointA = TransformPoint(input.TransformA, localPointA)
 	output.PointB = TransformPoint(input.TransformA, localPointB)
 	output.Iterations = iteration
-	output.SimplexCount = simplexIndex
 
 	// Cache the simplex
 	*cache = makeSimplexCache(&simplex)

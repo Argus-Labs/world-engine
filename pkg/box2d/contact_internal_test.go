@@ -183,7 +183,7 @@ func TestUpdateBroadPhasePairsCreatesContact(t *testing.T) {
 	tassert.Equal(t, 0, sim.manifold.PointCount)
 
 	// Default mixing: friction sqrt, restitution max. Compute the expectation
-	// through float64 variables so it rounds exactly like the world callback
+	// through float64 variables so it rounds identically to contact creation
 	// (untyped constant folding is exact and would differ).
 	frictionA, frictionB := shapeDef.Material.Friction, shapeDef.Material.Friction
 	tassert.InDelta(t, math.Sqrt(frictionA*frictionB), sim.friction, 0.0)
@@ -498,7 +498,6 @@ func TestUpdateContactTouchingMixingAndSeparation(t *testing.T) {
 	shapeDefB := DefaultShapeDef()
 	shapeDefB.Material.Friction = 0.9
 	shapeDefB.Material.Restitution = 0.7
-	shapeDefB.EnableHitEvents = true
 
 	_, shapeIDA := addDynamicCircle(w, 0.0, 0.0, &shapeDefA)
 	bodyIDB, shapeIDB := addDynamicCircle(w, 0.5, 0.0, &shapeDefB)
@@ -521,13 +520,10 @@ func TestUpdateContactTouchingMixingAndSeparation(t *testing.T) {
 	tassert.False(t, sim.manifold.Points[0].Persisted)
 
 	// Default mixing: friction sqrt(fA*fB), restitution max(rA, rB). Use
-	// float64 variables so the expectation rounds exactly like the callback.
+	// float64 variables so the expectation rounds identically to updateContact.
 	frictionA, frictionB := shapeDefA.Material.Friction, shapeDefB.Material.Friction
 	tassert.InDelta(t, math.Sqrt(frictionA*frictionB), sim.friction, 0.0)
 	tassert.InDelta(t, shapeDefB.Material.Restitution, sim.restitution, 0.0)
-
-	// Hit events enabled on shape B while touching.
-	tassert.NotEqual(t, uint32(0), sim.simFlags&simEnableHitEvent)
 
 	// Warm-start impulse matching: a second update persists the point.
 	sim.manifold.Points[0].NormalImpulse = 1.5
@@ -546,7 +542,6 @@ func TestUpdateContactTouchingMixingAndSeparation(t *testing.T) {
 
 	require.False(t, touching)
 	tassert.Equal(t, uint32(0), sim.simFlags&simTouchingFlag)
-	tassert.Equal(t, uint32(0), sim.simFlags&simEnableHitEvent)
 	tassert.Equal(t, 0, sim.manifold.PointCount)
 }
 

@@ -55,16 +55,6 @@ func TestWorldDestroyInvalidatesID(t *testing.T) {
 	tassert.False(t, w.inUse)
 }
 
-func TestWorldSettersAndGetters(t *testing.T) {
-	def := DefaultWorldDef()
-
-	w := NewWorld(&def)
-	defer w.Destroy()
-
-	w.SetGravity(Vec2{X: 1.0, Y: 2.0})
-	tassert.Equal(t, Vec2{X: 1.0, Y: 2.0}, w.gravity)
-}
-
 func TestWorldIDValidationRejectsGarbage(t *testing.T) {
 	def := DefaultWorldDef()
 

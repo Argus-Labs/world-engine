@@ -49,9 +49,8 @@ type ManifoldPoint struct {
 	// restitution impulse.
 	TotalNormalImpulse float64
 
-	// NormalVelocity is the relative normal velocity pre-solve. Used for hit
-	// events. If the normal impulse is zero then there was no hit. Negative
-	// means shapes are approaching.
+	// NormalVelocity is the relative normal velocity pre-solve. Negative means
+	// shapes are approaching.
 	NormalVelocity float64
 
 	// ID uniquely identifies a contact point between two shapes.

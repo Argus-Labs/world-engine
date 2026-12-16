@@ -56,10 +56,7 @@
 
 package box2d
 
-import (
-	"math"
-	"sync/atomic"
-)
+import "sync/atomic"
 
 // worldTokenCount is the number of distinct world owner tokens. The world0
 // field of every id is a uint16 and WorldID stores index1 == token+1, so a
@@ -156,8 +153,6 @@ type World struct {
 	contactEndEvents   [2][]ContactEndTouchEvent
 	endEventArrayIndex int
 
-	contactHitEvents []ContactHitEvent
-
 	// Per-worker solver scratch (upstream b2TaskContext array), one slot per
 	// worker; len == workerCount. Worker 0 is the Step goroutine and the
 	// serial path uses only slot 0 (see solver.go).
@@ -187,7 +182,6 @@ type World struct {
 	splitIslandID int
 
 	gravity                Vec2
-	hitEventThreshold      float64
 	restitutionThreshold   float64
 	maxLinearSpeed         float64
 	contactSpeed           float64
@@ -195,16 +189,10 @@ type World struct {
 	contactDampingRatio    float64
 	contactRecycleDistance float64
 
-	frictionCallback    FrictionCallback
-	restitutionCallback RestitutionCallback
-
 	generation uint16
 
 	preSolveFcn     PreSolveFcn
 	preSolveContext any
-
-	customFilterFcn     CustomFilterFcn
-	customFilterContext any
 
 	// Remember type step used for reporting forces and torques.
 	// Inverse sub-step.
@@ -214,10 +202,9 @@ type World struct {
 
 	worldID uint16
 
-	enableSleep            bool
-	locked                 bool
-	enableWarmStarting     bool
-	enableContactSoftening bool
+	enableSleep        bool
+	locked             bool
+	enableWarmStarting bool
 
 	// stepPanicked is set when a panic (or runtime.Goexit) unwound Step
 	// mid-flight, abandoning a half-integrated simulation state. Step and
@@ -251,22 +238,6 @@ type World struct {
 	// cache-line reason (mid-struct scratch cost 12%/step in a previous
 	// layout pass).
 	stepCtx stepContext
-}
-
-// defaultFrictionCallback mirrors b2DefaultFrictionCallback.
-func defaultFrictionCallback(frictionA float64, materialA uint64, frictionB float64, materialB uint64) float64 {
-	_ = materialA
-	_ = materialB
-
-	return math.Sqrt(frictionA * frictionB)
-}
-
-// defaultRestitutionCallback mirrors b2DefaultRestitutionCallback.
-func defaultRestitutionCallback(restitutionA float64, materialA uint64, restitutionB float64, materialB uint64) float64 {
-	_ = materialA
-	_ = materialB
-
-	return maxFloat(restitutionA, restitutionB)
 }
 
 // NewWorld creates a world for rigid body simulation. A world contains
@@ -340,14 +311,12 @@ func NewWorld(def *WorldDef) *World {
 	w.contactBeginEvents = make([]ContactBeginTouchEvent, 0, 4)
 	w.contactEndEvents[0] = make([]ContactEndTouchEvent, 0, 4)
 	w.contactEndEvents[1] = make([]ContactEndTouchEvent, 0, 4)
-	w.contactHitEvents = make([]ContactHitEvent, 0, 4)
 	w.endEventArrayIndex = 0
 
 	w.stepIndex = 0
 	w.splitIslandID = NullIndex
 	w.taskCount = 0
 	w.gravity = def.Gravity
-	w.hitEventThreshold = def.HitEventThreshold
 	w.restitutionThreshold = def.RestitutionThreshold
 	w.maxLinearSpeed = def.MaximumLinearSpeed
 	w.contactSpeed = def.ContactSpeed
@@ -355,22 +324,9 @@ func NewWorld(def *WorldDef) *World {
 	w.contactDampingRatio = def.ContactDampingRatio
 	w.contactRecycleDistance = ContactRecycleDistance
 
-	if def.FrictionCallback == nil {
-		w.frictionCallback = defaultFrictionCallback
-	} else {
-		w.frictionCallback = def.FrictionCallback
-	}
-
-	if def.RestitutionCallback == nil {
-		w.restitutionCallback = defaultRestitutionCallback
-	} else {
-		w.restitutionCallback = def.RestitutionCallback
-	}
-
 	w.enableSleep = def.EnableSleep
 	w.locked = false
 	w.enableWarmStarting = true
-	w.enableContactSoftening = def.EnableContactSoftening
 	w.enableContinuous = def.EnableContinuous
 
 	// Effective worker count: WorkerCount taken as given (0 means 1), already
@@ -444,7 +400,6 @@ func (w *World) Destroy() {
 	w.contactBeginEvents = nil
 	w.contactEndEvents[0] = nil
 	w.contactEndEvents[1] = nil
-	w.contactHitEvents = nil
 
 	chainCapacity := len(w.chainShapes)
 	for i := range chainCapacity {
@@ -705,60 +660,11 @@ func (w *World) Counters() Counters {
 	return s
 }
 
-// SetFrictionCallback sets the friction callback. Passing nil restores the
-// default mixing rule sqrt(frictionA * frictionB)
-// (upstream b2World_SetFrictionCallback).
-func (w *World) SetFrictionCallback(callback FrictionCallback) {
-	assert(!w.locked)
-
-	if w.locked {
-		return
-	}
-
-	if callback != nil {
-		w.frictionCallback = callback
-	} else {
-		w.frictionCallback = defaultFrictionCallback
-	}
-}
-
-// SetRestitutionCallback sets the restitution callback. Passing nil restores
-// the default mixing rule max(restitutionA, restitutionB)
-// (upstream b2World_SetRestitutionCallback).
-func (w *World) SetRestitutionCallback(callback RestitutionCallback) {
-	assert(!w.locked)
-
-	if w.locked {
-		return
-	}
-
-	if callback != nil {
-		w.restitutionCallback = callback
-	} else {
-		w.restitutionCallback = defaultRestitutionCallback
-	}
-}
-
-// SetCustomFilterCallback sets the custom filter callback. This is optional
-// (upstream b2World_SetCustomFilterCallback).
-func (w *World) SetCustomFilterCallback(fcn CustomFilterFcn, ctx any) {
-	w.customFilterFcn = fcn
-	w.customFilterContext = ctx
-}
-
 // SetPreSolveCallback sets the pre-solve callback. This is optional
 // (upstream b2World_SetPreSolveCallback).
 func (w *World) SetPreSolveCallback(fcn PreSolveFcn, ctx any) {
 	w.preSolveFcn = fcn
 	w.preSolveContext = ctx
-}
-
-// SetGravity sets the gravity vector for the entire world. Box2D has no
-// up-vector. This is usually in m/s^2 (upstream b2World_SetGravity).
-//
-// Note: this does not wake sleeping bodies.
-func (w *World) SetGravity(gravity Vec2) {
-	w.gravity = gravity
 }
 
 // validateConnectivity mirrors b2ValidateConnectivity. Validation is compiled

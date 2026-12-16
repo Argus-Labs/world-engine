@@ -435,7 +435,6 @@ func (w *World) Step(timeStep float64, subStepCount int) {
 	w.bodyMoveEvents = w.bodyMoveEvents[:0]
 	w.sensorBeginEvents = w.sensorBeginEvents[:0]
 	w.contactBeginEvents = w.contactBeginEvents[:0]
-	w.contactHitEvents = w.contactHitEvents[:0]
 
 	if timeStep == 0.0 {
 		// Swap end event array buffers
@@ -448,7 +447,7 @@ func (w *World) Step(timeStep float64, subStepCount int) {
 
 	w.locked = true
 
-	// A panic out of a user callback (pre-solve, custom filter) — or an
+	// A panic out of a user callback (pre-solve) — or an
 	// engine assert under the box2d_asserts build — unwinds past the unlock
 	// at the end of this function, abandoning a half-integrated step. Poison
 	// the world so the next Step fails loudly (the check at the top) instead
@@ -575,6 +574,5 @@ func (w *World) ContactEvents() ContactEvents {
 	return ContactEvents{
 		BeginEvents: w.contactBeginEvents,
 		EndEvents:   w.contactEndEvents[endEventArrayIndex],
-		HitEvents:   w.contactHitEvents,
 	}
 }

@@ -28,8 +28,7 @@
 //   - b2DynamicTree_GetByteCount is not ported: it reports C sizeof() values
 //     that have no meaning without unsafe.
 //   - The B2_TREE_HEURISTIC == 1 branch (b2PartitionSAH and the bin/plane
-//     helpers) is compiled out upstream and is not ported. The leafBoxes and
-//     binIndices fields exist for parity and stay nil.
+//     helpers) is compiled out upstream and is not ported.
 
 package box2d
 
@@ -110,16 +109,8 @@ type DynamicTree struct {
 	// leafIndices are the leaf indices used during a rebuild.
 	leafIndices []int
 
-	// leafBoxes are the leaf bounding boxes used by the SAH rebuild
-	// heuristic. Unused: upstream compiles that heuristic out.
-	leafBoxes []AABB
-
 	// leafCenters are the leaf bounding box centers used during a rebuild.
 	leafCenters []Vec2
-
-	// binIndices are the bins used by the SAH rebuild heuristic. Unused:
-	// upstream compiles that heuristic out.
-	binIndices []int
 
 	// rebuildCapacity is the allocated space for rebuilding.
 	rebuildCapacity int
@@ -222,9 +213,7 @@ func NewDynamicTree() DynamicTree {
 	tree.proxyCount = 0
 
 	tree.leafIndices = nil
-	tree.leafBoxes = nil
 	tree.leafCenters = nil
-	tree.binIndices = nil
 	tree.rebuildCapacity = 0
 
 	return tree

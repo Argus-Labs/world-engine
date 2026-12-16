@@ -32,12 +32,6 @@
 // materialized as time. Revisit SoA only together with real SIMD lane
 // kernels, where the layout is required rather than speculative (PR #928).
 //
-// Other deviations from upstream:
-//   - world.enableContactSoftening (experimental, default off) has no effect:
-//     upstream only implements it in the SIMD prepare path
-//     (b2PrepareContactsTask); the scalar overflow prepare path ported here
-//     never had it.
-//
 // contact separation for sub-stepping (upstream comment):
 //	s = s0 + dot(cB + rB - cA - rA, normal)
 //	normal is held constant

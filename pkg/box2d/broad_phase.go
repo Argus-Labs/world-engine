@@ -345,20 +345,6 @@ func pairQueryCallback(proxyID int, userData uint64, context any) bool {
 		return true
 	}
 
-	// Custom user filter
-	if shapeA.enableCustomFiltering || shapeB.enableCustomFiltering {
-		customFilterFcn := queryContext.world.customFilterFcn
-		if customFilterFcn != nil {
-			idA := ShapeID{index1: int32(shapeIDA + 1), world0: w.worldID, generation: shapeA.generation}
-			idB := ShapeID{index1: int32(shapeIDB + 1), world0: w.worldID, generation: shapeB.generation}
-
-			shouldCollide := customFilterFcn(idA, idB, queryContext.world.customFilterContext)
-			if !shouldCollide {
-				return true
-			}
-		}
-	}
-
 	// Deviation from upstream: the atomic pair-index bump allocation and the
 	// heap fallback collapse to an append into the calling worker's private
 	// pair slice. The new pair is prepended to the move result's list like
@@ -551,34 +537,11 @@ func (w *World) updateBroadPhasePairs() {
 	w.validateSolverSets()
 }
 
-// testOverlap reports whether the fat AABBs of two proxies overlap (upstream
-// b2BroadPhase_TestOverlap).
-func (bp *broadPhase) testOverlap(proxyKeyA, proxyKeyB int) bool {
-	typeIndexA := proxyKeyType(proxyKeyA)
-	proxyIDA := proxyKeyID(proxyKeyA)
-	typeIndexB := proxyKeyType(proxyKeyB)
-	proxyIDB := proxyKeyID(proxyKeyB)
-
-	aabbA := bp.trees[typeIndexA].GetAABB(proxyIDA)
-	aabbB := bp.trees[typeIndexB].GetAABB(proxyIDB)
-
-	return AABBOverlaps(aabbA, aabbB)
-}
-
 // rebuildTrees rebuilds the dynamic and kinematic trees (upstream
 // b2BroadPhase_RebuildTrees).
 func (bp *broadPhase) rebuildTrees() {
 	bp.trees[DynamicBody].Rebuild(false)
 	bp.trees[KinematicBody].Rebuild(false)
-}
-
-// getShapeIndex returns the shape index stored in a proxy (upstream
-// b2BroadPhase_GetShapeIndex).
-func (bp *broadPhase) getShapeIndex(proxyKey int) int {
-	typeIndex := proxyKeyType(proxyKey)
-	proxyID := proxyKeyID(proxyKey)
-
-	return int(bp.trees[typeIndex].GetUserData(proxyID))
 }
 
 // validate checks the dynamic and kinematic trees (upstream

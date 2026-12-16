@@ -443,7 +443,7 @@ func TestGetSweepTransform(t *testing.T) {
 
 		xf := box2d.GetSweepTransform(&sweep, 1.0)
 		// q2 rotates localCenter (0.5, 0) to approximately (0, 0.5).
-		require.InDelta(t, 0.0, box2d.RelativeAngle(sweep.Q2, xf.Q), 1e-6)
+		require.InDelta(t, 0.0, box2d.RotGetAngle(box2d.InvMulRot(sweep.Q2, xf.Q)), 1e-6)
 		require.InDelta(t, 3.0, xf.P.X, 1e-6)
 		require.InDelta(t, 4.5, xf.P.Y, 1e-6)
 	})
@@ -457,32 +457,6 @@ func TestGetSweepTransform(t *testing.T) {
 		const cos45 = 0.7071067811865476
 		require.InDelta(t, 2.0-cos45*0.5, xf.P.X, 1e-6)
 		require.InDelta(t, 3.0-cos45*0.5, xf.P.Y, 1e-6)
-	})
-}
-
-func TestPointInPolygon(t *testing.T) {
-	t.Parallel()
-
-	square := box2d.MakeSquare(0.5)
-	rounded := box2d.MakeBox(0.5, 0.5)
-	rounded.Radius = 0.1
-
-	t.Run("sharp box", func(t *testing.T) {
-		t.Parallel()
-		require.True(t, box2d.PointInPolygon(&square, box2d.Vec2{X: 0, Y: 0}))
-		require.True(t, box2d.PointInPolygon(&square, box2d.Vec2{X: 0.49, Y: 0.49}))
-		// Exactly on the edge: distance zero.
-		require.True(t, box2d.PointInPolygon(&square, box2d.Vec2{X: 0.5, Y: 0}))
-		require.False(t, box2d.PointInPolygon(&square, box2d.Vec2{X: 0.51, Y: 0}))
-		require.False(t, box2d.PointInPolygon(&square, box2d.Vec2{X: 0, Y: 2}))
-	})
-
-	t.Run("rounded box", func(t *testing.T) {
-		t.Parallel()
-		require.True(t, box2d.PointInPolygon(&rounded, box2d.Vec2{X: 0, Y: 0}))
-		// Inside the radius band around the core hull.
-		require.True(t, box2d.PointInPolygon(&rounded, box2d.Vec2{X: 0.55, Y: 0}))
-		require.False(t, box2d.PointInPolygon(&rounded, box2d.Vec2{X: 0.65, Y: 0}))
 	})
 }
 

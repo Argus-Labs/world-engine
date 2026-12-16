@@ -330,8 +330,7 @@ func TestPyramid(t *testing.T) {
 	}
 }
 
-// TestContactEvents checks begin/end touch events and hit events across a
-// bounce.
+// TestContactEvents checks begin/end touch events across a bounce.
 func TestContactEvents(t *testing.T) {
 	w := newTestWorld(t)
 
@@ -352,12 +351,10 @@ func TestContactEvents(t *testing.T) {
 	sd.Density = 1.0
 	sd.Material.Restitution = 0.8
 	sd.EnableContactEvents = true
-	sd.EnableHitEvents = true
 	ballShape := w.CreateCircleShape(ball, &sd, &circle)
 
 	sawBegin := false
 	sawEnd := false
-	sawHit := false
 
 	for range 300 {
 		w.Step(stepDT, stepSubSteps)
@@ -377,23 +374,13 @@ func TestContactEvents(t *testing.T) {
 			require.Contains(t, ids, ballShape)
 		}
 
-		for _, e := range events.HitEvents {
-			sawHit = true
-
-			require.Greater(t, e.ApproachSpeed, box2d.DefaultWorldDef().HitEventThreshold)
-			ids := []box2d.ShapeID{e.ShapeIDA, e.ShapeIDB}
-			require.Contains(t, ids, groundShape)
-			require.Contains(t, ids, ballShape)
-		}
-
-		if sawBegin && sawEnd && sawHit {
+		if sawBegin && sawEnd {
 			break
 		}
 	}
 
 	require.True(t, sawBegin, "begin touch event")
 	require.True(t, sawEnd, "end touch event (bounce separation)")
-	require.True(t, sawHit, "hit event (impact speed above threshold)")
 }
 
 // TestBodyMoveEvents checks that every moving body reports a move event and
@@ -874,45 +861,6 @@ func TestPreSolveToggleReEnablesContactWhileResting(t *testing.T) {
 	// upward movement rather than a final resting height.
 	require.Greater(t, w.BodyPosition(body).Y, restingPreSolveBoxY+4.0*box2d.LinearSlop,
 		"the re-enabled contact must push the overlapping box up")
-}
-
-// TestPreSolveDisabledContactRefreshesMaterialCallbacks checks that the
-// material-mixing callbacks advance every step while the resting pair stays
-// disabled. The test checks per-step increments because contact creation
-// also invokes material mixing.
-func TestPreSolveDisabledContactRefreshesMaterialCallbacks(t *testing.T) {
-	t.Parallel()
-
-	w, body := restingPreSolveScene(t)
-
-	frictionCalls := 0
-	restitutionCalls := 0
-
-	w.SetFrictionCallback(func(_ float64, _ uint64, _ float64, _ uint64) float64 {
-		frictionCalls++
-		return 0.0
-	})
-	w.SetRestitutionCallback(func(_ float64, _ uint64, _ float64, _ uint64) float64 {
-		restitutionCalls++
-		return 0.0
-	})
-	w.SetPreSolveCallback(func(_, _ box2d.ShapeID, _, _ box2d.Vec2, _ any) bool {
-		return false
-	}, nil)
-
-	const steps = 10
-	for range steps {
-		prevFriction, prevRestitution := frictionCalls, restitutionCalls
-
-		w.Step(stepDT, stepSubSteps)
-		require.Greater(t, frictionCalls, prevFriction,
-			"the friction callback must advance every step while the contact is disabled, not freeze after the first")
-		require.Greater(t, restitutionCalls, prevRestitution,
-			"the restitution callback must advance every step while the contact is disabled, not freeze after the first")
-	}
-
-	require.InDelta(t, restingPreSolveBoxY, w.BodyPosition(body).Y, 0.0,
-		"the disabled contact must not move the box")
 }
 
 // createTestCircleBody creates a dynamic circle body (radius 0.25, density 1).
