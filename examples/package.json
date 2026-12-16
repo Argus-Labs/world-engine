@@ -8,6 +8,7 @@
     "arcade": "node tools/dev.ts arcade",
     "load:arcade": "node arcade/load.ts",
     "arena": "node tools/dev.ts arena",
+    "wake": "node tools/dev.ts wake",
     "gen": "node tools/gen.ts",
     "build": "tsc --noEmit && node tools/build.ts",
     "test": "node --test */live.test.ts"

@@ -285,6 +285,12 @@ both games at 20 ticks per second. Each tab has its own development player.
 The arcade command starts a fresh shard on loopback and proxies the session RPCs
 through Vite. Stop it with Ctrl+C.
 
+For continuous input, run `npm run wake` and open two tabs. Each boat has
+its own controls and shares a score with the crew. Press N to inspect
+positions and pending inputs. Set `WORLD_UPLOAD_MS`, `WORLD_DOWNLOAD_MS`
+and `WORLD_JITTER_MS` before launching to practice on a slow link. See
+[continuous controls](#continuous-controls) for the prediction loop.
+
 To develop the client and shard independently, run `world dev` from
 `examples/arcade`. In another terminal in `examples` run
 `WORLD_URL=http://127.0.0.1:5000 npm run arcade`. Vite proxies to the supplied

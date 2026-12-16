@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#04384e" />
+    <title>Wake Relay</title>
+  </head>
+  <body>
+    <canvas id="water" aria-label="Wake Relay sailing course"></canvas>
+    <div id="start" class="screen">
+      <section>
+        <div class="kicker"><i class="waves"></i> Coral Key · Course 01</div>
+        <h1><span>Wake</span><span>Relay</span></h1>
+        <p id="intro">
+          Race through eight drifting beacons before time runs out. Sail solo or share the course with up to three
+          friends.
+        </p>
+        <button id="play" disabled>Connecting…</button>
+        <div class="help">Open another tab to join the crew</div>
+      </section>
+    </div>
+    <main id="hud" hidden>
+      <header>
+        <div class="badge brand"><i class="waves"></i> Wake Relay</div>
+        <div class="badge progress">
+          <i class="gem"></i><b id="score">0 / 8</b>
+          <div id="marks"></div>
+        </div>
+        <div class="badge time">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
+            <circle cx="12" cy="13" r="8" />
+            <path d="M9 2h6m-3 4V2m0 6v5l3 2" /></svg
+          ><b id="time">1:30</b>
+        </div>
+      </header>
+      <div id="crew" class="badge"></div>
+      <div id="pointer" hidden></div>
+      <div id="notice" role="status"></div>
+      <footer>
+        <div class="badge energy">
+          <span>Boost</span>
+          <div><i id="bar"></i></div>
+        </div>
+        <div class="badge keys"><kbd>WASD</kbd> Steer <kbd>Space</kbd> Boost <kbd>N</kbd> Network</div>
+        <button id="boost">Boost</button>
+      </footer>
+    </main>
+    <button id="link" aria-expanded="false" aria-controls="stats" title="Show network stats (N)">
+      <i></i><span>Offline</span>
+    </button>
+    <aside id="stats" hidden>
+      <strong>Network</strong>
+      <pre></pre>
+    </aside>
+    <div id="finish" class="screen" hidden>
+      <section>
+        <div class="kicker"><i class="waves"></i> Coral Key · Results</div>
+        <h2 id="result"></h2>
+        <p id="summary"></p>
+        <button id="again">Race again</button>
+      </section>
+    </div>
+    <script src="./main.ts" type="module"></script>
+  </body>
+</html>
