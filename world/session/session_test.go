@@ -802,20 +802,20 @@ func TestStoppedReaderDoesNotStallTick(t *testing.T) {
 	resume := stopper.stall()
 	stoppedAt := time.Now()
 
-	// 8 KiB per tick fills the stopped reader's stream window within about ten ticks.
-	var number uint64
+	// Queue two stream windows of incompressible events to block the stopped writer in
+	// HTTP/2 flow control, then leave ticks running with small frames. Continuing blasts
+	// would also make the healthy writer fall behind doing gzip work under -race.
 
 	blasting := make(chan struct{})
 
 	var blasts sync.WaitGroup
 
 	blasts.Go(func() {
-		for {
+		for number := uint64(1); number <= 16; number++ {
 			select {
 			case <-blasting:
 				return
-			case <-time.After(5 * time.Millisecond):
-				number++
+			case <-time.After(20 * time.Millisecond):
 				h.blast(number, 8<<10)
 			}
 		}
