@@ -12,8 +12,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
 )
 
-// xorshift32 is a tiny deterministic PRNG. The package forbids math/rand so
-// that test data is reproducible across runs, platforms and architectures.
+// xorshift32 generates repeatable tree inputs from a fixed seed.
 type xorshift32 struct {
 	state uint32
 }
@@ -43,7 +42,7 @@ func (r *xorshift32) unit() float64 {
 
 // float returns a value in [lo, hi).
 func (r *xorshift32) float(lo, hi float64) float64 {
-	return lo + float64((hi-lo)*r.unit())
+	return lo + (hi-lo)*r.unit()
 }
 
 // intn returns a value in [0, n).

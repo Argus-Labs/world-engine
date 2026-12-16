@@ -33,7 +33,7 @@ func computePolygonCentroid(vertices []Vec2) Vec2 {
 		// Triangle edges
 		e1 := Sub(vertices[i], origin)
 		e2 := Sub(vertices[i+1], origin)
-		a := float64(0.5 * Cross(e1, e2))
+		a := 0.5 * Cross(e1, e2)
 
 		// Area weighted centroid
 		center = MulAdd(center, a*inv3, Add(e1, e2))
@@ -212,8 +212,8 @@ func ComputeCapsuleMass(shape *Capsule, density float64) MassData {
 	length := Length(Sub(p2, p1))
 	ll := length * length
 
-	circleMass := float64(density * (Pi * radius * radius))
-	boxMass := float64(density * (2.0 * radius * length))
+	circleMass := density * (Pi * radius * radius)
+	boxMass := density * (2.0 * radius * length)
 
 	var massData MassData
 
@@ -231,14 +231,13 @@ func ComputeCapsuleMass(shape *Capsule, density float64) MassData {
 	// I verified this formula by computing the convex hull of a 128 vertex capsule
 
 	// half circle centroid
-	lc := float64(4.0*radius) / float64(3.0*Pi)
+	lc := 4.0 * radius / (3.0 * Pi)
 
 	// half length of rectangular portion of capsule
-	h := float64(0.5 * length)
+	h := 0.5 * length
 
-	// 0.5 * rr + h * h + 2.0 * h * lc, rounded per product (see math_fma.go)
-	circleInertia := float64(circleMass * (dot2(0.5, rr, h, h) + float64(float64(2.0*h)*lc)))
-	boxInertia := float64(boxMass * mulAdd(4.0, rr, ll) / 12.0)
+	circleInertia := circleMass * (0.5*rr + h*h + 2.0*h*lc)
+	boxInertia := boxMass * (4.0*rr + ll) / 12.0
 	massData.RotationalInertia = circleInertia + boxInertia
 
 	return massData
@@ -342,7 +341,7 @@ func ComputePolygonMass(shape *Polygon, density float64) MassData {
 
 		d := Cross(e1, e2)
 
-		triangleArea := float64(0.5 * d)
+		triangleArea := 0.5 * d
 		area += triangleArea
 
 		// Area weighted centroid, r at origin
@@ -351,11 +350,10 @@ func ComputePolygonMass(shape *Polygon, density float64) MassData {
 		ex1, ey1 := e1.X, e1.Y
 		ex2, ey2 := e2.X, e2.Y
 
-		// ex1*ex1 + ex2*ex1 + ex2*ex2, rounded per product (see math_fma.go)
-		intx2 := dot2(ex1, ex1, ex2, ex1) + float64(ex2*ex2)
-		inty2 := dot2(ey1, ey1, ey2, ey1) + float64(ey2*ey2)
+		intx2 := ex1*ex1 + ex2*ex1 + ex2*ex2
+		inty2 := ey1*ey1 + ey2*ey1 + ey2*ey2
 
-		rotationalInertia = mulAdd(0.25*inv3*d, intx2+inty2, rotationalInertia)
+		rotationalInertia += 0.25 * inv3 * d * (intx2 + inty2)
 	}
 
 	var massData MassData
@@ -371,10 +369,10 @@ func ComputePolygonMass(shape *Polygon, density float64) MassData {
 	massData.Center = Add(r, center)
 
 	// Inertia tensor relative to the local origin (point s).
-	massData.RotationalInertia = float64(density * rotationalInertia)
+	massData.RotationalInertia = density * rotationalInertia
 
 	// Shift inertia to center of mass
-	massData.RotationalInertia -= float64(massData.Mass * Dot(center, center))
+	massData.RotationalInertia -= massData.Mass * Dot(center, center)
 
 	// If this goes negative we are hosed
 	assert(massData.RotationalInertia >= 0.0)
@@ -545,7 +543,7 @@ func RayCastCircle(shape *Circle, input *RayCastInput) CastOutput {
 	}
 
 	// Pythagoras
-	h := math.Sqrt(subF(rr, cc))
+	h := math.Sqrt(rr - cc)
 
 	fraction := t - h
 
@@ -641,8 +639,7 @@ func RayCastCapsule(shape *Capsule, input *RayCastInput) CastOutput {
 	// b = q + radius * ap
 
 	// Cramer's rule [a -u]
-	// upstream: -a.x * u.y + u.x * a.y
-	den := cross2(u.X, a.Y, a.X, u.Y)
+	den := Cross(u, a)
 	if -epsilon < den && den < epsilon {
 		// Ray is parallel to capsule and outside infinite length capsule
 		return output
@@ -654,10 +651,10 @@ func RayCastCapsule(shape *Capsule, input *RayCastInput) CastOutput {
 	invDen := 1.0 / den
 
 	// Cramer's rule [a b1]
-	s21 := cross2(a.X, b1.Y, b1.X, a.Y) * invDen
+	s21 := Cross(a, b1) * invDen
 
 	// Cramer's rule [a b2]
-	s22 := cross2(a.X, b2.Y, b2.X, a.Y) * invDen
+	s22 := Cross(a, b2) * invDen
 
 	var (
 		s2 float64
@@ -678,8 +675,7 @@ func RayCastCapsule(shape *Capsule, input *RayCastInput) CastOutput {
 	}
 
 	// Cramer's rule [b -u]
-	// upstream: -b.x * u.y + u.x * b.y
-	s1 := cross2(u.X, b.Y, b.X, u.Y) * invDen
+	s1 := Cross(u, b) * invDen
 
 	switch {
 	case s1 < 0.0:

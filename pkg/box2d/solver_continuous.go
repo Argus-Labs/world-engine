@@ -14,9 +14,9 @@
 //   - The bullet loop STAYS SERIAL (upstream b2BulletBodyTask is a parallel
 //     for with minRange 8): a bullet sweep queries the kinematic and dynamic
 //     trees while other bullets mutate their own shapes and transforms — a
-//     data race Go's -race golden gate cannot accept, even though the racing
-//     values never feed another bullet's arithmetic upstream. Bullets are
-//     rare, so the serial loop costs little. It runs in the deterministic
+//     data race even though the values never feed another bullet's
+//     arithmetic upstream. Bullets are rare, so the serial loop costs
+//     little. It runs in the deterministic
 //     order of the bulletBodies array, which is the ascending-worker
 //     concatenation of the per-worker finalize gathers — equal to the serial
 //     engine's ascending body-sim index fill (see solver.go).

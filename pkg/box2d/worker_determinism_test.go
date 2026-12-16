@@ -1,30 +1,8 @@
-// Worker-count determinism matrix for the internal worker pool
-// (worker_pool.go). Every golden suite that steps worlds is re-run with
-// WorldDef.WorkerCount in {2, 4, 8} and asserted against the SAME testdata
-// files the serial suites committed — no per-worker-count golden files exist,
-// and the regen path (BOX2D_UPDATE_GOLDEN) writes from the serial world only
-// (see TestGoldenStep and friends). A mismatch here means the pool broke the
-// byte-identical-for-every-worker-count guarantee, never that the goldens
-// need regenerating.
-//
-// Run with -race to prove the parallel Step dispatches (broad-phase pair
-// find, collide, solver body and color stages, finalize, sensors) are
-// race-clean: the pool's channel/WaitGroup edges are exactly the
-// happens-before graph the detector verifies.
-//
-// NewWorld does not clamp the worker count to runtime.GOMAXPROCS(0), so the
-// w=8 rows are true 8-way partitions (with 7 live pool workers) even on
-// machines with fewer cores — each row genuinely exercises the partition
-// width it names.
-
 package box2d_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -32,50 +10,25 @@ import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
 )
 
-// goldenWorkerCounts is the worker-count matrix every golden suite re-runs
-// under. 1 is covered by the serial suites themselves.
-var goldenWorkerCounts = []int{2, 4, 8}
+// stepSignature includes body state, contact and island counts, ordered
+// events and task count at every step.
+func stepSignature(w *box2d.World, bodies []box2d.BodyID, stepCount int) []uint64 {
+	signature := make([]uint64, 0, stepCount)
+	for range stepCount {
+		w.Step(stepDT, stepSubSteps)
 
-// runGoldenWorkerMatrix loads the committed golden file and requires the
-// suite recomputed at each matrix worker count to reproduce it exactly.
-func runGoldenWorkerMatrix(t *testing.T, filename string, compute func(workerCount int) []goldenStepScene) {
-	t.Helper()
-
-	path := filepath.Join("testdata", filename)
-	data, err := os.ReadFile(path)
-	require.NoError(t, err, "golden file missing — the serial suite owns its creation (BOX2D_UPDATE_GOLDEN)")
-
-	var want []goldenStepScene
-	require.NoError(t, json.Unmarshal(data, &want))
-
-	for _, workerCount := range goldenWorkerCounts {
-		t.Run(fmt.Sprintf("workers=%d", workerCount), func(t *testing.T) {
-			got := compute(workerCount)
-
-			require.Len(t, got, len(want), "scene count")
-
-			for i := range want {
-				require.Equal(t, want[i].Name, got[i].Name)
-				require.Equal(t, want[i].Hashes, got[i].Hashes,
-					"scene %s at WorkerCount=%d diverges from the serial golden %s — worker-pool determinism broken",
-					want[i].Name, workerCount, filename)
-			}
-		})
+		hash := hashWorldState(w, bodies)
+		hash = foldWorkerEventStreams(hash, w)
+		hash = djb2Fold(hash, uint64(w.Counters().TaskCount))
+		signature = append(signature, hash)
 	}
-}
 
-func TestGoldenStepWorkers(t *testing.T) {
-	runGoldenWorkerMatrix(t, "golden_step.json", computeGoldenStepWorkers)
-}
-
-func TestGoldenContinuousWorkers(t *testing.T) {
-	runGoldenWorkerMatrix(t, "golden_continuous.json", computeGoldenContinuousWorkers)
+	return signature
 }
 
 // buildWorkerStressScene builds a scene big enough to push every dispatch in
 // World.Step that runs at the body or HEAVY per-color grain past its inline
-// threshold at 8 workers, so those parallel code paths genuinely execute (the
-// golden scenes are small and mostly run inline): a 20-row pyramid (210
+// threshold at 8 workers. It has a 20-row pyramid (210
 // boxes — awake bodies > the body grain, hundreds of contacts across the graph
 // colors), 40 sensors starting inside the pyramid (40/sensorMinRange 16 = 2
 // engaged workers under capped engagement), and 6 bullets fired through the
@@ -114,9 +67,9 @@ func buildWorkerScene(w *box2d.World, rows, sensorCount, bulletCount int) []box2
 	// Pyramid (same construction as buildPyramidScene, more rows).
 	h := 0.5
 	for i := range rows {
-		y := float64((2.0*float64(i)+1.0)*h) + float64(0.02*float64(i))
+		y := (2.0*float64(i)+1.0)*h + 0.02*float64(i)
 		for j := i; j < rows; j++ {
-			x := float64(float64(i)*h) + float64(float64(2.0*h)*float64(j-i)) - float64(h*float64(rows-i-1))
+			x := float64(i)*h + 2.0*h*float64(j-i) - h*float64(rows-i-1)
 
 			bd := box2d.DefaultBodyDef()
 			bd.Type = box2d.DynamicBody
@@ -138,7 +91,7 @@ func buildWorkerScene(w *box2d.World, rows, sensorCount, bulletCount int) []box2
 	for i := range sensorCount {
 		fi := float64(i)
 		sbd := box2d.DefaultBodyDef()
-		sbd.Position = box2d.Vec2{X: -9.5 + float64(0.5*fi), Y: 0.5 + float64(0.2*fi)}
+		sbd.Position = box2d.Vec2{X: -9.5 + 0.5*fi, Y: 0.5 + 0.2*fi}
 		sensorBody := w.CreateBody(&sbd)
 		circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.6}
 		sd := box2d.DefaultShapeDef()
@@ -155,7 +108,7 @@ func buildWorkerScene(w *box2d.World, rows, sensorCount, bulletCount int) []box2
 		bd := box2d.DefaultBodyDef()
 		bd.Type = box2d.DynamicBody
 		bd.IsBullet = true
-		bd.Position = box2d.Vec2{X: -40.0, Y: 0.6 + float64(0.8*fi)}
+		bd.Position = box2d.Vec2{X: -40.0, Y: 0.6 + 0.8*fi}
 		bd.LinearVelocity = box2d.Vec2{X: 90.0, Y: 0.0}
 		bullet := w.CreateBody(&bd)
 		circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.15}
@@ -180,8 +133,7 @@ func buildWorkerScene(w *box2d.World, rows, sensorCount, bulletCount int) []box2
 //   - friction/restitution mixing: replicate defaultFrictionCallback and
 //     defaultRestitutionCallback (world.go) EXPRESSION FOR EXPRESSION —
 //     sqrt(a*b) and max(a,b) — so the mixed values are bit-identical to the
-//     defaults. Neither expression contains an add, so no FMA contraction is
-//     possible and the replication is exact on every architecture.
+//     defaults.
 //
 // A signature comparison between a callbacks-on world and a callbacks-off
 // world therefore proves callbacks-on == callbacks-off, and running the
@@ -328,23 +280,13 @@ func workerStressSignature(workerCount, stepCount int, withCallbacks bool) []uin
 		installWorkerStressCallbacks(w)
 	}
 
-	signature := make([]uint64, 0, stepCount)
-	for range stepCount {
-		w.Step(1.0/60.0, 4)
-
-		hash := hashWorldState(w, bodies)
-		hash = foldWorkerEventStreams(hash, w)
-		hash = djb2Fold(hash, uint64(w.Counters().TaskCount))
-		signature = append(signature, hash)
-	}
-
-	return signature
+	return stepSignature(w, bodies, stepCount)
 }
 
 // TestWorkerStressSceneMatchesSerial proves byte-identity on a scene large
 // enough that every body-grain and heavy per-color stage actually dispatches
 // to the pool (see buildWorkerStressScene), including the event streams — the
-// golden scenes alone cannot show this because most of their dispatches fall
+// smaller scenes alone cannot show this because most of their dispatches fall
 // below the grain thresholds and run inline. The four light per-color stages
 // are covered by TestWorkerStressLightStageColorMatchesSerial below. Run with
 // -race to prove the dispatches are race-clean.
@@ -353,7 +295,7 @@ func TestWorkerStressSceneMatchesSerial(t *testing.T) {
 
 	want := workerStressSignature(1, stepCount, false)
 
-	for _, workerCount := range goldenWorkerCounts {
+	for _, workerCount := range []int{2, 4, 8} {
 		t.Run(fmt.Sprintf("workers=%d", workerCount), func(t *testing.T) {
 			got := workerStressSignature(workerCount, stepCount, false)
 			require.Equal(t, want, got,
@@ -404,17 +346,7 @@ func lightStageColorSignature(workerCount, stepCount int) []uint64 {
 
 	bodies := box2d.BuildLightStageColorScene(w)
 
-	signature := make([]uint64, 0, stepCount)
-	for range stepCount {
-		w.Step(1.0/60.0, 4)
-
-		hash := hashWorldState(w, bodies)
-		hash = foldWorkerEventStreams(hash, w)
-		hash = djb2Fold(hash, uint64(w.Counters().TaskCount))
-		signature = append(signature, hash)
-	}
-
-	return signature
+	return stepSignature(w, bodies, stepCount)
 }
 
 // TestWorkerStressLightStageColorMatchesSerial is the byte-identity gate for

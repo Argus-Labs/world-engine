@@ -60,7 +60,7 @@ type Mover struct {
 // Run implements the system.
 func (s *Mover) Run(world.Tick) {
 	for e, body := range s.Bodies.All() {
-		body.Position += float64(body.Velocity * 0.05)
+		body.Position += body.Velocity * 0.05
 		s.Bodies.Set(e, body)
 
 		// sysstate: a write to a non-handle field of the system.

@@ -1,10 +1,6 @@
 // Package fixed is a signed Q32.32 fixed-point number: 32 integer bits, 32 fraction bits, stored
 // in an int64.
 //
-// It exists for state that must be bit-identical on every machine without any of the care floats
-// need. Every operation here is integer arithmetic, so the result depends on nothing but the
-// operands: not the architecture, the compiler's instruction selection, or the build flags.
-//
 // # Range and resolution
 //
 // A [Fixed] holds multiples of 2^-32 (about 2.3e-10) from -2147483648 to just under 2147483648.
@@ -12,8 +8,7 @@
 // # Overflow saturates
 //
 // No operation wraps and none panics. A result above [Max] is Max, and a result below [Min] is
-// Min. That is the same answer on every platform, and for a game a clamped value is a far smaller
-// surprise than a sign flip. Code that needs to know can compare the result with Max and Min.
+// Min. Code that needs to know can compare the result with Max and Min.
 //
 // # Division by zero saturates too
 //
@@ -80,52 +75,21 @@ func FromRatio(num, den int64) Fixed {
 
 // FromFloat64 returns x rounded to the nearest Fixed, ties away from zero. It saturates on
 // overflow and at the infinities, and returns 0 for NaN.
-//
-// The conversion reads the bits of x and uses integer arithmetic only, so it does not depend on
-// how the platform converts an out-of-range float to an integer.
 func FromFloat64(x float64) Fixed {
-	const (
-		mantBits = 52
-		expMask  = 0x7FF
-		// A float64 is mant * 2^(exp-1075); as a raw Fixed that is mant * 2^(exp-1075+32).
-		expBias = 1075 - fracBits
-	)
-
-	raw := math.Float64bits(x)
-	neg := raw>>63 != 0
-	exp := int(raw >> mantBits & expMask)
-	mant := raw & (1<<mantBits - 1)
-
-	switch exp {
-	case expMask:
-		if mant != 0 {
-			return 0 // NaN
-		}
-
-		return saturated(neg)
-	case 0:
-		return 0 // zero or subnormal: far below Epsilon/2
-	}
-
-	mant |= 1 << mantBits
-	shift := exp - expBias
-
-	var mag uint64
+	// Scaling by a power of two is exact in range. Clamp before converting
+	// because the upper endpoint (2^63 raw units) does not fit in an int64.
+	raw := math.Round(x * (1 << fracBits))
 
 	switch {
-	case shift > 63-mantBits-1:
-		// The 53-bit mantissa shifted this far reaches 2^63.
-		return saturated(neg)
-	case shift >= 0:
-		mag = mant << shift
-	case shift >= -mantBits-1:
-		down := uint(-shift)
-		mag = (mant + 1<<(down-1)) >> down
+	case math.IsNaN(raw):
+		return 0
+	case raw >= minMagnitude:
+		return Max
+	case raw <= -minMagnitude:
+		return Min
 	default:
-		return 0 // below Epsilon/2
+		return Fixed(raw)
 	}
-
-	return signed(mag, neg)
 }
 
 // Add returns f + g, saturating on overflow.
@@ -250,15 +214,12 @@ func (f Fixed) Round() int64 {
 }
 
 // Float64 returns the float64 nearest to f, ties to even.
-//
-// The result is explicitly rounded before it is returned, so a caller that adds it to something
-// cannot have the scaling fused into its own add.
 func (f Fixed) Float64() float64 {
 	const scale = 1.0 / (1 << fracBits)
 
 	// The integer-to-float conversion rounds once, correctly, and scaling by a power of two is
 	// exact, so the product is the correctly rounded value.
-	return float64(float64(int64(f)) * scale)
+	return float64(f) * scale
 }
 
 // String formats f as a decimal with the fewest fraction digits that still identify it: parsing

@@ -104,7 +104,7 @@ func computeShapeMargin(s *shape) float64 {
 	//nolint:exhaustive // ShapeTypeCount is a sentinel, not a shape type; the default case mirrors upstream.
 	switch s.shapeType {
 	case CapsuleShape:
-		margin = mulAdd(0.5, Distance(s.capsule.Center2, s.capsule.Center1), s.capsule.Radius)
+		margin = 0.5*Distance(s.capsule.Center2, s.capsule.Center1) + s.capsule.Radius
 
 	case CircleShape:
 		margin = s.circle.Radius

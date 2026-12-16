@@ -12,9 +12,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
 )
 
-// Upstream documents Atan2 accuracy as ~0.0023 degrees.
-const atan2Tol = 0.0023 * math.Pi / 180.0 * 1.05 // small slack over the documented bound
-
 func TestAtan2(t *testing.T) {
 	t.Parallel()
 
@@ -28,23 +25,21 @@ func TestAtan2(t *testing.T) {
 
 			got := box2d.Atan2(y, x)
 			want := math.Atan2(y, x)
-			assert.InDelta(t, want, got, atan2Tol, "Atan2(%v, %v)", y, x)
+			assert.InDelta(t, want, got, 1e-15, "Atan2(%v, %v)", y, x)
 		}
 	}
 
 	// Axes.
-	assert.InDelta(t, math.Pi/2, box2d.Atan2(1, 0), atan2Tol)
-	assert.InDelta(t, -math.Pi/2, box2d.Atan2(-1, 0), atan2Tol)
-	assert.InDelta(t, 0.0, box2d.Atan2(0, 1), atan2Tol)
-	assert.InDelta(t, math.Pi, box2d.Atan2(0, -1), atan2Tol)
+	assert.InDelta(t, math.Pi/2, box2d.Atan2(1, 0), 1e-15)
+	assert.InDelta(t, -math.Pi/2, box2d.Atan2(-1, 0), 1e-15)
+	assert.InDelta(t, 0.0, box2d.Atan2(0, 1), 1e-15)
+	assert.InDelta(t, math.Pi, box2d.Atan2(0, -1), 1e-15)
 }
 
 func TestComputeCosSin(t *testing.T) {
 	t.Parallel()
 
-	// Bhāskara approximation: absolute error is below ~2e-3 after
-	// normalization.
-	const tol = 2.5e-3
+	const tol = 1e-15
 
 	for r := -30.0; r <= 30.0; r += 0.0137 {
 		cs := box2d.ComputeCosSin(r)
@@ -52,7 +47,7 @@ func TestComputeCosSin(t *testing.T) {
 		assert.InDelta(t, math.Sin(r), cs.Sine, tol, "sin(%v)", r)
 
 		// Result is normalized to the unit circle.
-		mag := float64(cs.Cosine*cs.Cosine) + float64(cs.Sine*cs.Sine)
+		mag := cs.Cosine*cs.Cosine + cs.Sine*cs.Sine
 		assert.InDelta(t, 1.0, mag, 1e-12, "magnitude at %v", r)
 	}
 }
@@ -75,7 +70,7 @@ func TestMakeRotRoundTrip(t *testing.T) {
 	for a := -3.1; a <= 3.1; a += 0.0731 {
 		q := box2d.MakeRot(a)
 		require.True(t, box2d.IsNormalizedRot(q), "MakeRot(%v) not normalized", a)
-		assert.InDelta(t, a, box2d.RotGetAngle(q), 5e-3, "angle round trip at %v", a)
+		assert.InDelta(t, a, box2d.RotGetAngle(q), 1e-15, "angle round trip at %v", a)
 	}
 }
 
@@ -145,7 +140,8 @@ func TestRotOps(t *testing.T) {
 	assert.InDelta(t, v.Y, w.Y, 1e-12)
 
 	// RelativeAngle recovers the angle difference.
-	assert.InDelta(t, -2.0, box2d.RelativeAngle(q, r), 1e-2)
+	assert.InDelta(t, -2.0, box2d.RelativeAngle(q, r), 1e-15)
+	assert.Zero(t, box2d.RelativeAngle(q, q))
 
 	// NLerp endpoints.
 	n0 := box2d.NLerp(q, r, 0.0)
@@ -201,10 +197,15 @@ func TestMat22(t *testing.T) {
 	assert.InDelta(t, x.X, viaInv.X, 1e-12)
 	assert.InDelta(t, x.Y, viaInv.Y, 1e-12)
 
-	// Singular matrix yields zeros, not NaN (upstream behavior).
-	sing := box2d.Mat22{CX: box2d.Vec2{X: 1, Y: 2}, CY: box2d.Vec2{X: 2, Y: 4}}
-	s := box2d.Solve22(sing, b)
-	assert.Equal(t, box2d.Vec2{}, s)
+	// Parallel columns must cancel exactly, even when their products round.
+	for _, singular := range []box2d.Mat22{
+		{CX: box2d.Vec2{X: 1, Y: 2}, CY: box2d.Vec2{X: 2, Y: 4}},
+		{CX: box2d.Vec2{X: 0.1, Y: 0.3}, CY: box2d.Vec2{X: 0.1, Y: 0.3}},
+	} {
+		assert.Zero(t, box2d.Cross(singular.CX, singular.CY))
+		assert.Equal(t, box2d.Mat22{}, box2d.GetInverse22(singular))
+		assert.Equal(t, box2d.Vec2{}, box2d.Solve22(singular, b))
+	}
 }
 
 func TestAABBOps(t *testing.T) {
@@ -263,7 +264,7 @@ func TestSpringDamper(t *testing.T) {
 	const h = 1.0 / 60.0
 	for range 600 {
 		velocity = box2d.SpringDamper(5.0, 1.0, position, velocity, h)
-		position += float64(h * velocity)
+		position += h * velocity
 	}
 
 	assert.InDelta(t, 0.0, position, 1e-3)
@@ -280,4 +281,5 @@ func TestComputeAngularVelocity(t *testing.T) {
 
 	omega := box2d.ComputeAngularVelocity(q1, q2, 1.0/h)
 	assert.InDelta(t, 0.02/h, omega, 0.05)
+	assert.Zero(t, box2d.ComputeAngularVelocity(q1, q1, 1.0/h))
 }

@@ -73,9 +73,9 @@ func makeSoft(hertz, zeta, h float64) softness {
 	// massScale + impulseScale == 1
 	omega := 2.0 * Pi * hertz
 	// a1 = 2.0 * zeta + h * omega
-	a1 := float64(2.0*zeta) + float64(h*omega)
+	a1 := 2.0*zeta + h*omega
 	// a2 = h * omega * a1
-	a2 := float64(float64(h*omega) * a1)
+	a2 := h * omega * a1
 	a3 := 1.0 / (1.0 + a2)
 
 	return softness{
@@ -340,8 +340,8 @@ func integrateVelocitiesTask(startIndex, endIndex int, ctx *stepContext) {
 		// v2 = exp(-c * dt) * v1
 		// Pade approximation:
 		// v2 = v1 * 1 / (1 + c * dt)
-		linearDamping := 1.0 / (1.0 + float64(h*sim.linearDamping))
-		angularDamping := 1.0 / (1.0 + float64(h*sim.angularDamping))
+		linearDamping := 1.0 / (1.0 + h*sim.linearDamping)
+		angularDamping := 1.0 / (1.0 + h*sim.angularDamping)
 
 		// Gravity scale will be zero for kinematic bodies
 		gravityScale := 0.0
@@ -351,11 +351,11 @@ func integrateVelocitiesTask(startIndex, endIndex int, ctx *stepContext) {
 
 		// lvd = h * im * f + h * g
 		linearVelocityDelta := Add(MulSV(h*sim.invMass, sim.force), MulSV(h*gravityScale, gravity))
-		angularVelocityDelta := float64(h * sim.invInertia * sim.torque)
+		angularVelocityDelta := h * sim.invInertia * sim.torque
 
 		v = MulAdd(linearVelocityDelta, linearDamping, v)
 		// w = angularVelocityDelta + angularDamping * w
-		wAng = angularVelocityDelta + float64(angularDamping*wAng)
+		wAng = angularVelocityDelta + angularDamping*wAng
 
 		// Clamp to max linear speed
 		if Dot(v, v) > maxLinearSpeedSquared {
@@ -485,11 +485,11 @@ func (w *World) finalizeBodiesTask(startIndex, endIndex, workerIndex int, ctx *s
 		// Use the velocity of the farthest point on the body to account for
 		// rotation.
 		// maxVelocity = length(v) + abs(w) * maxExtent
-		maxVelocity := Length(v) + float64(absFloat(wAng)*sim.maxExtent)
+		maxVelocity := Length(v) + absFloat(wAng)*sim.maxExtent
 
 		// Sleep needs to observe position correction as well as true velocity.
 		// maxDeltaPosition = length(deltaPosition) + abs(deltaRotation.s) * maxExtent
-		maxDeltaPosition := Length(state.deltaPosition) + float64(absFloat(state.deltaRotation.S)*sim.maxExtent)
+		maxDeltaPosition := Length(state.deltaPosition) + absFloat(state.deltaRotation.S)*sim.maxExtent
 
 		// Position correction is not as important for sleep as true velocity.
 		positionSleepFactor := 0.5

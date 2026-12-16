@@ -1,6 +1,4 @@
 // Ported to Go from Box2D v3.2.0 (https://github.com/erincatto/box2d) — file src/manifold.c.
-// This port uses float64 where upstream uses float; all multiply-accumulate
-// expressions are explicitly rounded (see math_fma.go).
 //
 // The ManifoldPoint and Manifold declarations at the top of this file come
 // from include/box2d/collision.h upstream; they live here (rather than in
@@ -374,19 +372,19 @@ func CollideCapsules(capsuleA *Capsule, xfA Transform, capsuleB *Capsule, xfB Tr
 	d12 := Dot(d1, d2)
 
 	// upstream: dd1 * dd2 - d12 * d12
-	denom := cross2(dd1, dd2, d12, d12)
+	denom := dd1*dd2 - d12*d12
 
 	// Fraction on segment 1
 	f1 := 0.0
 	if denom != 0.0 {
 		// not parallel
 		// upstream: ( d12 * rd2 - rd1 * dd2 ) / denom
-		f1 = clampFloat(cross2(d12, rd2, rd1, dd2)/denom, 0.0, 1.0)
+		f1 = clampFloat((d12*rd2-rd1*dd2)/denom, 0.0, 1.0)
 	}
 
 	// Compute point on segment 2 closest to p1 + f1 * d1
 	// upstream: ( d12 * f1 + rd2 ) / dd2
-	f2 := mulAdd(d12, f1, rd2) / dd2
+	f2 := (d12*f1 + rd2) / dd2
 
 	// Clamping of segment 2 requires a do over on segment 1
 	if f2 < 0.0 {
@@ -408,7 +406,7 @@ func CollideCapsules(capsuleA *Capsule, xfA Transform, capsuleB *Capsule, xfB Tr
 	radius := radiusA + radiusB
 	maxDistance := radius + SpeculativeDistance
 
-	if distanceSquared > float64(maxDistance*maxDistance) {
+	if distanceSquared > maxDistance*maxDistance {
 		return manifold
 	}
 
@@ -490,7 +488,7 @@ func CollideCapsules(capsuleA *Capsule, xfA Transform, capsuleB *Capsule, xfB Tr
 
 		// biased to avoid feature flip-flop
 		// todo more testing?
-		slopBias := float64(0.1 * LinearSlop)
+		slopBias := 0.1 * LinearSlop
 		if separationA+slopBias >= separationB {
 			manifold.Normal = normalA
 
@@ -914,7 +912,7 @@ func CollidePolygons(polygonA *Polygon, xfA Transform, polygonB *Polygon, xfB Tr
 
 	// Using slop here to ensure vertex-vertex normal vectors can be safely normalized
 	// todo this means edge clipping needs to handle slightly non-overlapping edges.
-	slopTenth := float64(0.1 * linearSlop)
+	slopTenth := 0.1 * linearSlop
 	if separationA > slopTenth || separationB > slopTenth {
 		// Edges are disjoint. Find closest points between reference edge and incident edge
 		// Reference edge on polygon A
@@ -1109,8 +1107,8 @@ func CollideChainSegmentAndCircle(segmentA *ChainSegment, xfA Transform, circleB
 		pA = p2
 	default:
 		ee := Dot(e, e)
-		// upstream: { u * p1.x + v * p2.x, u * p1.y + v * p2.y }
-		pA = Vec2{dot2(u, p1.X, v, p2.X), dot2(u, p1.Y, v, p2.Y)}
+
+		pA = weight2(u, p1, v, p2)
 		if ee > 0.0 {
 			pA = MulSV(1.0/ee, pA)
 		} else {
@@ -1372,7 +1370,7 @@ func CollideChainSegmentAndPolygon(segmentA *ChainSegment, xfA Transform, polygo
 	incidentIndex := -1
 	incidentNormal := -1
 
-	slopTenth := float64(0.1 * LinearSlop)
+	slopTenth := 0.1 * LinearSlop
 	if !behind1 && output.Distance > slopTenth {
 		// The closest features may be two vertices or an edge and a vertex even when there should
 		// be face contact

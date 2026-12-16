@@ -93,10 +93,8 @@ tasks:
     script: |
       rm -f coverage.out junit.xml
       go clean -cache -testcache
-  # World. The framework packages must give the same bits on every machine that runs the same
-  # build; games opt in with `world vet --enforce`. The gate also runs inside `test` and
-  # `test-ci`; these tasks exist so .github/workflows/world-determinism.yaml can name each step
-  # and run the goldens per architecture.
+  # Replay uses the same build and architecture that recorded the journal.
+  # CI runs the simulation tests independently on each supported target.
   world-determinism-gate:
     options:
       runInCI: true
@@ -105,19 +103,11 @@ tasks:
   world-determinism-golden:
     options:
       runInCI: true
-    description: 'Run the World golden tests: state digest, wire bytes, fixed point, physics traces (plain amd64 only)'
+    description: 'Check digest and wire fixtures, fixed point and same-build physics replay'
     script: |
+      set -e
       go test -count 1 -run Golden ./world/ ./world/wire/
-      go test -count 1 ./world/fixed/... ./world/physics/...
-  world-determinism-golden-v3:
-    options:
-      runInCI: true
-    description: 'Run the World golden tests compiled for GOAMD64=v3, where amd64 can fuse a multiply-add'
-    env:
-      GOAMD64: 'v3'
-    script: |
-      go test -count 1 -run Golden ./world/ ./world/wire/
-      go test -count 1 ./world/fixed/... ./world/physics/...
+      go test -count 1 ./world/fixed/... ./pkg/box2d/ ./world/physics/...
   world-allocs:
     options:
       runInCI: true
@@ -128,22 +118,10 @@ tasks:
       runInCI: true
     description: 'Fuzz the World shard against its reference model for ten minutes'
     command: "go test ./world/ -run '^$' -fuzz '^FuzzShardVsModel$' -fuzztime 10m"
-  determinism-fma:
-    options:
-      runInCI: true
-    command: "go test ./pkg/box2d/ -run TestNoFusedMultiplyAdd -count 1 -v"
-  determinism-golden:
-    options:
-      runInCI: true
-    command: "go test ./pkg/box2d/ -run TestGolden -count 1 -v"
-  determinism-pgo:
-    options:
-      runInCI: true
-    command: "go test ./pkg/box2d/ -run TestGolden -count 1 -v -pgo pkg/box2d/default.pgo"
   determinism-race:
     options:
       runInCI: true
-    command: "go test -race -run 'TestGolden(Step|Continuous)|TestWorkerStress' ./pkg/box2d/ -count 1"
+    command: "go test -race -run 'TestStepDeterminism|TestWorkerStress' ./pkg/box2d/ -count 1"
   determinism-fuzz:
     options:
       runInCI: true

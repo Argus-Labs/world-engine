@@ -6,8 +6,8 @@
 //
 // Call [World.Tick] to advance the simulation by one fixed step. It returns
 // a [ChangeSet], command replies and a state digest. An in-memory simulation reads no clock,
-// performs no I/O and starts no goroutines. The same state, inputs and modules
-// produce the same next state.
+// performs no I/O and starts no goroutines. With the same build and CPU architecture,
+// the same state, inputs and modules produce the same next state.
 //
 // Use [Main] to run a game binary, or [World.Run] after inspection. It drives ticks,
 // accepts player connections and records inputs in a journal for replay.
@@ -20,8 +20,8 @@
 // makes shadows, savepoints and checkpoints plain copies.
 //
 // Two values are the same when their fields hold the same bits, with one exception: every NaN is
-// the same value, whatever its sign and payload. CPU architectures compute different NaNs and a
-// snapshot stores one, so a NaN's bits cannot be state. Negative zero and positive zero are
+// the same value, whatever its sign and payload. A snapshot stores one canonical NaN,
+// so a NaN's bits cannot be state. Negative zero and positive zero are
 // different values. This one rule decides both what a tick reports as changed and what the digest
 // covers. A type's own Equal method is never called.
 //

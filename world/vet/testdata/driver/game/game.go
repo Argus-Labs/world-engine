@@ -48,7 +48,7 @@ func Step(s *State, dt, drag float64) int {
 //
 //go:noinline
 func Clean(s *State, dt float64) float64 {
-	s.Position += float64(s.Velocity * dt)
+	s.Position += s.Velocity * dt
 	s.Velocity = math.Max(math.Abs(s.Velocity), 1)
 
 	total := 0

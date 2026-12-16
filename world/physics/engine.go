@@ -291,20 +291,6 @@ func boxBodyType(t BodyType) box2d.BodyType {
 	}
 }
 
-// makeRot converts an angle to a Box2D rotation, and angleOf converts back. Both go through package
-// math, which is accurate to the last bit or two, so that an angle read out of Box2D and put back
-// gives the rotation it came from to within rounding. Box2D's own conversions are fast
-// approximations good to three digits: through them, every rebuild would turn every body a little.
-func makeRot(angle float64) box2d.Rot {
-	sin, cos := math.Sincos(angle)
-
-	return box2d.Rot{C: cos, S: sin}
-}
-
-func angleOf(q box2d.Rot) float64 {
-	return math.Atan2(q.S, q.C)
-}
-
 // builtAsleep decides whether a body is built asleep, from the tables alone, and reports whether
 // the body was edited since the step recorded it as asleep.
 //
@@ -339,7 +325,7 @@ func (e *engine) createBody(b *body, en *entry) {
 	def := box2d.DefaultBodyDef()
 	def.Type = boxBodyType(pb.BodyType)
 	def.Position = box2d.Vec2{X: en.transform.Position.X, Y: en.transform.Position.Y}
-	def.Rotation = makeRot(en.transform.Rotation)
+	def.Rotation = box2d.MakeRot(en.transform.Rotation)
 	def.LinearVelocity = linear
 	def.AngularVelocity = angular
 	def.LinearDamping = pb.LinearDamping
@@ -439,7 +425,7 @@ func boxFilter(sh *ColliderShape) box2d.Filter {
 
 // toBody maps a point of a shape's own frame into the body's frame.
 func toBody(p Vec2, sh *ColliderShape) box2d.Vec2 {
-	q := makeRot(sh.LocalRotation)
+	q := box2d.MakeRot(sh.LocalRotation)
 	v := box2d.RotateVector(q, box2d.Vec2{X: p.X, Y: p.Y})
 
 	return box2d.Vec2{X: v.X + sh.LocalOffset.X, Y: v.Y + sh.LocalOffset.Y}
@@ -484,7 +470,7 @@ func (e *engine) attachShape(b *body, slot int, sh *ColliderShape) box2d.ShapeID
 	case ShapeTypeBox:
 		def := shapeDef(slot, sh)
 		center := box2d.Vec2{X: sh.LocalOffset.X, Y: sh.LocalOffset.Y}
-		polygon := box2d.MakeOffsetBox(sh.HalfExtents.X, sh.HalfExtents.Y, center, makeRot(sh.LocalRotation))
+		polygon := box2d.MakeOffsetBox(sh.HalfExtents.X, sh.HalfExtents.Y, center, box2d.MakeRot(sh.LocalRotation))
 
 		return e.world.CreatePolygonShape(b.id, &def, &polygon)
 	case ShapeTypeConvexPolygon:

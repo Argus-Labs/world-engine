@@ -200,7 +200,7 @@ func makeSweep(sim *bodySim) Sweep {
 // b2LimitVelocity).
 func limitVelocity(state *bodyState, maxLinearSpeed float64) {
 	v2 := LengthSquared(state.linearVelocity)
-	if v2 > float64(maxLinearSpeed*maxLinearSpeed) {
+	if v2 > maxLinearSpeed*maxLinearSpeed {
 		state.linearVelocity = MulSV(maxLinearSpeed/math.Sqrt(v2), state.linearVelocity)
 	}
 }
@@ -737,7 +737,7 @@ func (w *World) updateBodyMassData(b *body) {
 
 		// Shift to center of mass. This is safe because it can only increase.
 		offset := Sub(localCenter, massData.Center)
-		inertia := mulAdd(massData.Mass, Dot(offset, offset), massData.RotationalInertia)
+		inertia := massData.Mass*Dot(offset, offset) + massData.RotationalInertia
 		b.inertia += inertia
 	}
 
@@ -973,7 +973,7 @@ func (w *World) ApplyBodyLinearImpulse(bodyID BodyID, impulse, point Vec2, wake 
 		state := &set.bodyStates[localIndex]
 		bSim := &set.bodySims[localIndex]
 		state.linearVelocity = MulAdd(state.linearVelocity, bSim.invMass, impulse)
-		state.angularVelocity = mulAdd(bSim.invInertia, Cross(Sub(point, bSim.center), impulse), state.angularVelocity)
+		state.angularVelocity += bSim.invInertia * Cross(Sub(point, bSim.center), impulse)
 
 		limitVelocity(state, w.maxLinearSpeed)
 	}
@@ -1030,7 +1030,7 @@ func (w *World) ApplyBodyAngularImpulse(bodyID BodyID, impulse float64, wake boo
 		set := &w.solverSets[awakeSet]
 		state := &set.bodyStates[localIndex]
 		bSim := &set.bodySims[localIndex]
-		state.angularVelocity = mulAdd(bSim.invInertia, impulse, state.angularVelocity)
+		state.angularVelocity += bSim.invInertia * impulse
 	}
 }
 

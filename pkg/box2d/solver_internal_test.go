@@ -32,7 +32,7 @@ func TestMakeSoft(t *testing.T) {
 
 	// Exact algebra: biasRate = omega / a1, impulseScale = 1/(1+a2).
 	omega := 2.0 * Pi * 30.0
-	a1 := float64(2.0*10.0) + float64(h*omega)
+	a1 := 2.0*10.0 + h*omega
 	a2 := h * omega * a1
 	tassert.Equal(t, math.Float64bits(omega/a1), math.Float64bits(s.biasRate))
 	tassert.Equal(t, math.Float64bits(1.0/(1.0+a2)), math.Float64bits(s.impulseScale))

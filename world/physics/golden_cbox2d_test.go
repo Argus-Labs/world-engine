@@ -20,7 +20,7 @@ package physics_test
 //   - The old plugin made a body's rotation with Box2D's approximate MakeRot, as the C build did,
 //     so the two polygons of capsule_chain_ground did not start at 0.2 and 0.5 rad but at
 //     0.20165 and 0.50067. The module converts an angle exactly. The scene is started here at
-//     the angles the C build really started from (cboxStartAngle); started at 0.2 and 0.5, the
+//     the angles the C build really started from. Started at 0.2 and 0.5, the
 //     polygons tumble into the capsules a tick apart and bodies end up to 2.4 cm away. No other
 //     scene starts a body turned.
 //   - The old plugin sent one begin for every Box2D contact. A chain is one collider slot and
@@ -42,7 +42,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/physics"
 )
@@ -131,14 +130,6 @@ func readCBoxTrace(t *testing.T, scene string) cboxTrace {
 	return trace
 }
 
-// cboxStartAngle is the angle a body really started from in the C build when its Transform2D
-// said angle: the angle of the rotation Box2D's approximate MakeRot makes of it.
-func cboxStartAngle(angle float64) float64 {
-	rot := box2d.MakeRot(angle)
-
-	return math.Atan2(rot.S, rot.C)
-}
-
 // cboxPair is a pair of collider slots, the lower entity first, as a signal of the module names
 // it.
 type cboxPair struct {
@@ -207,20 +198,23 @@ func newCBoxRun(t *testing.T, sc goldenScene) *cboxRun {
 
 	sc.spawn(r.h)
 
-	for _, id := range r.h.spawned {
-		if angle := r.h.rot(id); angle != 0 {
-			r.h.setRot(id, cboxStartAngle(angle))
-		}
-	}
-
 	// The fixture lists the bodies in entity order, which is spawn order there and here.
 	first := r.want.Frames[0].Bodies
 	require.Len(t, first, len(r.h.spawned), "the scene has the bodies of the fixture")
 
 	for i, body := range first {
-		require.Equal(t, body.Role, r.h.label(r.h.spawned[i]), "body %d of the fixture", i)
+		id := r.h.spawned[i]
+		require.Equal(t, body.Role, r.h.label(id), "body %d of the fixture", i)
+		r.entity[body.Entity] = id
 
-		r.entity[body.Entity] = r.h.spawned[i]
+		// Preserve the two original inputs, measured as atan2(s, c) of the old
+		// MakeRot result. The fixture's first frame is already one step later.
+		switch body.Role {
+		case "poly_0":
+			r.h.setRot(id, 0.20164851436940295)
+		case "poly_1":
+			r.h.setRot(id, 0.5006685268025074)
+		}
 	}
 
 	return r

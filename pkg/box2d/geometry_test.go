@@ -12,8 +12,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
 )
 
-// rot90 is an exact quarter turn. It avoids MakeRot, whose ComputeCosSin is an
-// approximation, so expected values stay exact.
+// rot90 is an exact quarter turn, with no trigonometric rounding.
 var rot90 = box2d.Rot{C: 0, S: 1}
 
 func assertVec2(t *testing.T, want, got box2d.Vec2, delta float64) {

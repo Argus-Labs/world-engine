@@ -20,9 +20,8 @@ name: Determinism (World)
 # proof of replay: a game still needs replay tests on every architecture it
 # deploys to.
 #
-# The gate tests also run in common-go-ci.yaml as part of the whole suite. This
-# workflow names the gate step, runs the golden tests on a native arm64
-# machine as well, and gives the fuzz run its own status check.
+# Each runner compares physics replays with its own serial execution. The
+# checked-in physics traces cover plain amd64 only.
 
 # Both triggers are needed, and the two path lists are duplicated, for the
 # reasons given in box2d-determinism.yaml.
@@ -94,16 +93,8 @@ jobs:
         if: matrix.arch == 'amd64'
         run: moon run world-engine:world-determinism-gate
 
-      # The golden files hold exact bits and are the same files on both
-      # machines. The physics traces go through package math and are
-      # recorded on plain amd64, so they skip on arm64 and at GOAMD64=v3.
-      - name: Run golden tests
+      - name: Check state digests, wire bytes, fixed point and local physics replay
         run: moon run world-engine:world-determinism-golden
-
-      # The default amd64 build cannot fuse a multiply-add; a v3 build can.
-      - name: Run golden tests compiled for amd64 v3
-        if: matrix.arch == 'amd64'
-        run: moon run world-engine:world-determinism-golden-v3
 
       # The whole suite runs in common-go-ci.yaml with coverage, which changes what escapes to
       # the heap, so the tests that count allocations skip there. This is where they run.
