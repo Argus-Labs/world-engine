@@ -1,7 +1,7 @@
 // Ported to Go from Box2D v3.2.0 (https://github.com/erincatto/box2d) — file
 // src/physics_world.c (world-level query section: b2World_OverlapAABB,
-// b2World_OverlapShape, b2World_CastRay, b2World_CastRayClosest,
-// b2World_CastShape and their internal callback contexts).
+// b2World_OverlapShape, b2World_CastRay, b2World_CastShape and their internal
+// callback contexts).
 //
 // DESIGN DEVIATION (approved, see world.go): upstream resolves the world
 // through the global b2_worlds array via b2GetWorldFromId. This port has no

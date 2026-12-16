@@ -161,11 +161,11 @@ type bodySim struct {
 	// location of center of mass relative to the body origin
 	localCenter Vec2
 
-	force Vec2
-	// torque is always zero (the port exposes no torque-applying API) but stays
-	// in integrateVelocitiesTask for upstream bit parity:
-	// h*invInertia*torque + damping*w turns -0 into +0, and gives NaN when
-	// invInertia is +Inf.
+	// force and torque are always zero (the port exposes no force- or
+	// torque-applying API) but stay in integrateVelocitiesTask for upstream
+	// bit parity: h*invMass*force + ... and h*invInertia*torque + damping*w
+	// turn -0 into +0, and give NaN when invMass or invInertia is +Inf.
+	force  Vec2
 	torque float64
 
 	// inverse inertia

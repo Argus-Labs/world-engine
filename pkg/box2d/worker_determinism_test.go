@@ -48,11 +48,11 @@ func buildWorkerStressScene(w *box2d.World) []box2d.BodyID {
 // body it creates (statics included) so callers can hash the full scene or feed
 // the ids to the op interpreter's tally.
 //
-// The pyramid boxes and bullets enable pre-solve events and custom filtering
-// so worlds that install those callbacks (installWorkerStressCallbacks)
-// invoke them from the parallel collide and pair-find dispatches; with no
-// callback installed the flags are behaviorally inert, so flag-on with no
-// callback is identical to the pre-flag scene.
+// The pyramid boxes and bullets enable pre-solve events so worlds that install
+// a pre-solve callback (installWorkerStressCallbacks) invoke it from the
+// parallel collide dispatch; with no callback installed the flag is
+// behaviorally inert, so flag-on with no callback is identical to the pre-flag
+// scene.
 func buildWorkerScene(w *box2d.World, rows, sensorCount, bulletCount int) []box2d.BodyID {
 	var bodies []box2d.BodyID
 
@@ -222,8 +222,8 @@ func foldWorkerEventStreams(hash uint64, w *box2d.World) uint64 {
 
 // workerStressSignature steps the stress scene and records, per step, the
 // world-state hash folded with the full contents of every event stream and
-// the task count. withCallbacks additionally installs the full user-callback
-// set (installWorkerStressCallbacks) in its results-preserving form.
+// the task count. withCallbacks additionally installs the pre-solve callback
+// (installWorkerStressCallbacks) in its results-preserving form.
 func workerStressSignature(workerCount, stepCount int, withCallbacks bool) []uint64 {
 	def := box2d.DefaultWorldDef()
 	def.WorkerCount = workerCount
@@ -262,13 +262,12 @@ func TestWorkerStressSceneMatchesSerial(t *testing.T) {
 }
 
 // TestWorkerStressCallbacksMatchSerial covers the doc.go concurrent-callback
-// contract, which previously had zero test coverage: the full user-callback
-// set (preSolve, custom filter, friction/restitution mixing) is installed in
-// its results-preserving form (installWorkerStressCallbacks) and the
-// signature must equal the callbacks-OFF serial signature. workers=1 proves
+// contract: the pre-solve callback (SetPreSolveCallback) is installed in its
+// results-preserving form (installWorkerStressCallbacks) and the signature
+// must equal the callbacks-OFF serial signature. workers=1 proves
 // callbacks-on == callbacks-off; workers=8 proves the parallel dispatches
-// invoke the callbacks without changing results — and running this test
-// under -race (it matches the CI 'TestWorkerStress' pattern) proves the
+// invoke the callback without changing results — and running this test under
+// -race (it matches the CI 'TestWorkerStress' pattern) proves the
 // concurrent-invocation contract itself.
 func TestWorkerStressCallbacksMatchSerial(t *testing.T) {
 	// 120 steps still covers first touch (where preSolve runs on every new

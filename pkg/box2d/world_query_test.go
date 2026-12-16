@@ -109,6 +109,8 @@ type collector struct {
 	t         *testing.T
 	shapeIDs  []box2d.ShapeID
 	indices   []int
+	points    []box2d.Vec2
+	normals   []box2d.Vec2
 	fractions []float64
 	limit     int
 	ret       float64
@@ -120,10 +122,12 @@ func (c *collector) overlap(shapeID box2d.ShapeID, _ any) bool {
 	return c.limit <= 0 || len(c.indices) < c.limit
 }
 
-func (c *collector) cast(shapeID box2d.ShapeID, _, _ box2d.Vec2, fraction float64, _ any) float64 {
+func (c *collector) cast(shapeID box2d.ShapeID, point, normal box2d.Vec2, fraction float64, _ any) float64 {
 	c.indices = append(c.indices, indexOfShape(c.t, c.shapeIDs, shapeID))
-
+	c.points = append(c.points, point)
+	c.normals = append(c.normals, normal)
 	c.fractions = append(c.fractions, fraction)
+
 	if c.clip {
 		// Clip the ray to the reported hit.
 		return fraction
@@ -287,7 +291,7 @@ func TestCastRay(t *testing.T) {
 		// The collector returns the reported fraction, so the cast is clipped
 		// after every hit and the last report is the closest one.
 		c := &collector{t: t, shapeIDs: shapeIDs, clip: true}
-		world.CastRay(origin, translation, box2d.DefaultQueryFilter(), c.cast, nil)
+		stats := world.CastRay(origin, translation, box2d.DefaultQueryFilter(), c.cast, nil)
 
 		require.NotEmpty(t, c.indices)
 		last := len(c.indices) - 1
@@ -295,10 +299,79 @@ func TestCastRay(t *testing.T) {
 		// The circle at the origin has radius 0.5, so the ray travels
 		// 1.5 m of its 100 m translation.
 		assert.InDelta(t, 0.015, c.fractions[last], 1e-12)
+		assert.InDelta(t, -0.5, c.points[last].X, 1e-12)
+		assert.InDelta(t, 0.0, c.points[last].Y, 1e-12)
+		assert.InDelta(t, -1.0, c.normals[last].X, 1e-12)
+		assert.InDelta(t, 0.0, c.normals[last].Y, 1e-12)
+		assert.Positive(t, stats.LeafVisits)
 
 		for i := 1; i < len(c.fractions); i++ {
 			assert.LessOrEqual(t, c.fractions[i], c.fractions[i-1])
 		}
+	})
+
+	t.Run("miss", func(t *testing.T) {
+		t.Parallel()
+		world, shapeIDs := buildQueryWorld(t)
+
+		c := &collector{t: t, shapeIDs: shapeIDs, clip: true}
+		world.CastRay(box2d.Vec2{X: -2.0, Y: 10.0}, translation, box2d.DefaultQueryFilter(), c.cast, nil)
+
+		assert.Empty(t, c.indices)
+	})
+
+	t.Run("filter respected", func(t *testing.T) {
+		t.Parallel()
+		world, shapeIDs := buildQueryWorld(t)
+
+		filter := box2d.DefaultQueryFilter()
+		filter.MaskBits = queryCategoryB
+		c := &collector{t: t, shapeIDs: shapeIDs, clip: true}
+		world.CastRay(origin, translation, filter, c.cast, nil)
+
+		require.NotEmpty(t, c.indices)
+		last := len(c.indices) - 1
+		// The first odd-index shape is the 1x1 box centred at x = 4.
+		assert.Equal(t, 1, c.indices[last])
+		assert.InDelta(t, 0.055, c.fractions[last], 1e-12)
+		assert.InDelta(t, 3.5, c.points[last].X, 1e-12)
+		assert.InDelta(t, 0.0, c.points[last].Y, 1e-12)
+		assert.InDelta(t, -1.0, c.normals[last].X, 1e-12)
+		assert.InDelta(t, 0.0, c.normals[last].Y, 1e-12)
+	})
+
+	t.Run("initial overlap", func(t *testing.T) {
+		t.Parallel()
+		world, shapeIDs := buildQueryWorld(t)
+
+		// The origin sits inside the first circle (index 0). Returning -1 on
+		// a zero fraction skips the initial overlap and continues clipping to
+		// the closest non-overlapping shape (index 1, box at x = 4).
+		var overlapIndices []int
+
+		c := &collector{t: t, shapeIDs: shapeIDs, clip: true}
+		skipOverlap := func(shapeID box2d.ShapeID, point, normal box2d.Vec2, fraction float64, ctx any) float64 {
+			if fraction == 0.0 {
+				overlapIndices = append(overlapIndices, indexOfShape(t, shapeIDs, shapeID))
+				assert.Equal(t, box2d.Vec2{}, normal)
+
+				return -1.0
+			}
+
+			return c.cast(shapeID, point, normal, fraction, ctx)
+		}
+
+		world.CastRay(box2d.Vec2{}, translation, box2d.DefaultQueryFilter(), skipOverlap, nil)
+
+		assert.Equal(t, []int{0}, overlapIndices)
+		require.NotEmpty(t, c.indices)
+		last := len(c.indices) - 1
+		assert.Equal(t, 1, c.indices[last])
+		assert.InDelta(t, 0.035, c.fractions[last], 1e-12)
+		assert.InDelta(t, 3.5, c.points[last].X, 1e-12)
+		assert.InDelta(t, 0.0, c.points[last].Y, 1e-12)
+		assert.InDelta(t, -1.0, c.normals[last].X, 1e-12)
+		assert.InDelta(t, 0.0, c.normals[last].Y, 1e-12)
 	})
 }
 

@@ -183,7 +183,7 @@ func TestUpdateBroadPhasePairsCreatesContact(t *testing.T) {
 	tassert.Equal(t, 0, sim.manifold.PointCount)
 
 	// Default mixing: friction sqrt, restitution max. Compute the expectation
-	// through float64 variables so it rounds exactly like the world callback
+	// through float64 variables so it rounds identically to contact creation
 	// (untyped constant folding is exact and would differ).
 	frictionA, frictionB := shapeDef.Material.Friction, shapeDef.Material.Friction
 	tassert.InDelta(t, math.Sqrt(frictionA*frictionB), sim.friction, 0.0)
@@ -520,7 +520,7 @@ func TestUpdateContactTouchingMixingAndSeparation(t *testing.T) {
 	tassert.False(t, sim.manifold.Points[0].Persisted)
 
 	// Default mixing: friction sqrt(fA*fB), restitution max(rA, rB). Use
-	// float64 variables so the expectation rounds exactly like the callback.
+	// float64 variables so the expectation rounds identically to updateContact.
 	frictionA, frictionB := shapeDefA.Material.Friction, shapeDefB.Material.Friction
 	tassert.InDelta(t, math.Sqrt(frictionA*frictionB), sim.friction, 0.0)
 	tassert.InDelta(t, shapeDefB.Material.Restitution, sim.restitution, 0.0)

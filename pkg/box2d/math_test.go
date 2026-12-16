@@ -87,6 +87,11 @@ func TestVectorOps(t *testing.T) {
 	// MulAdd / MulSub.
 	assert.Equal(t, box2d.Vec2{X: 3 + 2*-2, Y: -4 + 2*5}, box2d.MulAdd(a, 2.0, b))
 	assert.Equal(t, box2d.Vec2{X: 3 - 2*-2, Y: -4 - 2*5}, box2d.MulSub(a, 2.0, b))
+
+	// Parallel vectors must cancel to exact zero even when their products
+	// round (pins the FMA-cancellation barrier in Cross).
+	assert.Zero(t, box2d.Cross(box2d.Vec2{X: 1, Y: 2}, box2d.Vec2{X: 2, Y: 4}))
+	assert.Zero(t, box2d.Cross(box2d.Vec2{X: 0.1, Y: 0.3}, box2d.Vec2{X: 0.1, Y: 0.3}))
 }
 
 func TestNormalize(t *testing.T) {
@@ -120,6 +125,7 @@ func TestRotOps(t *testing.T) {
 	m2 := box2d.MulRot(box2d.InvertRot(q), r)
 	assert.InDelta(t, m2.C, m1.C, 1e-12)
 	assert.InDelta(t, m2.S, m1.S, 1e-12)
+	assert.Zero(t, box2d.InvMulRot(q, q).S)
 
 	// Rotate / inverse-rotate round trip.
 	v := box2d.Vec2{X: 2.5, Y: -1.5}

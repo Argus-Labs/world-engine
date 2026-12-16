@@ -944,7 +944,7 @@ func TestDestroyShapeGuardPreventsRecycledSlotCorruption(t *testing.T) {
 	}
 }
 
-func TestApplyForcesAndImpulses(t *testing.T) {
+func TestApplyImpulses(t *testing.T) {
 	def := DefaultWorldDef()
 
 	w := NewWorld(&def)
