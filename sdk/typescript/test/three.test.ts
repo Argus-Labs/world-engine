@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Group, Scene } from "three";
-import { bindTable } from "@argus-labs/world/three";
+import { Group, Scene, Vector3 } from "three";
+import { bindTable, PositionCorrection } from "@argus-labs/world/three";
 import { create, toBinary } from "@bufbuild/protobuf";
 import {
   BaselineSchema,
@@ -152,4 +152,69 @@ test("delayed motion spans sparse ticks, snaps teleports and discards old baseli
   mirror.frame(create(TickFrameSchema, { tick: 3n, upserts: [batch(1, 10n)] }), () => {});
   assert.equal(position(), 10);
   views.dispose();
+});
+
+test("owner markers switch prediction and interpolation without respawning the view", () => {
+  const { mirror, table, scene, advance } = setup();
+  const owner = mirror.table<Command>(2, file.messages.indexOf(CommandSchema));
+  const changes: boolean[] = [];
+  const positions: number[] = [];
+  const views = bindTable(table, scene, {
+    owner,
+    create: () => new Group(),
+    ownership: (_, mine, id) => { if (id === key) changes.push(mine); },
+    interpolate: (_, sample, id) => {
+      if (id === key) positions.push(Number(sample.current.seq));
+    },
+  });
+  const original = views.get(key);
+  mirror.frame(create(TickFrameSchema, {
+    tick: 1n, upserts: [{ ...batch(1, 2n), typeId: 2 }, batch(1, 3n)],
+  }), () => {});
+  views.render();
+  assert.equal(views.isOwner(key), true);
+  assert.deepEqual(positions, [1]);
+  advance(50);
+  mirror.frame(create(TickFrameSchema, { tick: 2n, deletes: [{ ...batch(1, 0n), typeId: 2 }] }), () => {});
+  views.render();
+  assert.equal(views.isOwner(key), false);
+  assert.equal(views.get(key), original);
+  assert.deepEqual(positions, [1, 3]);
+  assert.deepEqual(changes, [false, true, false]);
+  views.dispose();
+});
+
+test("automatic buffering follows source spacing and never moves backward as jitter grows", () => {
+  const { mirror, table, scene, advance } = setup();
+  const views = bindTable(table, scene, {
+    create: () => new Group(),
+    interpolate: (v, { previous, current, alpha }) => {
+      v.position.x = Number(previous.seq) + Number(current.seq - previous.seq) * alpha;
+    },
+  });
+  advance(200);
+  mirror.frame(create(TickFrameSchema, { tick: 4n, upserts: [batch(1, 5n)] }), () => {});
+  advance(75);
+  views.render();
+  assert.equal(views.get(key)?.position.x, 2.5);
+  assert.equal(mirror.networkClock.jitterTicks, 0);
+  advance(350);
+  mirror.frame(create(TickFrameSchema, { tick: 8n, upserts: [batch(1, 9n)] }), () => {});
+  views.render();
+  assert.equal(mirror.networkClock.jitterTicks, 1);
+  assert.equal(views.get(key)?.position.x, 4);
+  views.dispose();
+});
+
+
+test("correction is bounded and frame independent, and a teleport clears the offset", () => {
+  const correction = new PositionCorrection();
+  const pose = new Vector3(10, 0, 0);
+  correction.preserve(new Vector3(4, 0, 0), pose, 2);
+  assert.equal(correction.apply(pose.clone(), 0).x, 8);
+  correction.apply(pose.clone(), 0.03);
+  assert.equal(correction.apply(pose.clone(), 0.03).x, 9);
+  correction.clear();
+  assert.equal(correction.apply(pose.clone(), 0).x, 10);
+  assert.equal(pose.x, 10);
 });

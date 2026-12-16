@@ -5,10 +5,12 @@ import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
 import { SessionService } from "./proto/worldengine/world/v2/session_pb.js";
 import { GoodbyeReason, HelloStatus, ReplyCode, type Reply } from "./proto/worldengine/world/v2/frame_pb.js";
+import { control, type ControlOptions } from "./control.js";
 import { Mirror } from "./mirror.js";
 import type { Limits } from "./payload.js";
 
-export type { Message };
+export type { Message, ControlOptions };
+export { FixedStepClock, type NetworkClock } from "./clock.js";
 export type { Sample, TableView } from "./mirror.js";
 export { ReplyCode };
 
@@ -16,7 +18,7 @@ export type ConnectOptions = {
   /** Defaults to the browser origin, with the session service behind a streaming proxy. */
   baseUrl?: string;
   signal?: AbortSignal;
-  /** Time to receive a complete initial baseline or acknowledge a Send batch. Default 15s, 0 disables. */
+  /** Time for a complete baseline, upload or command reply per connection. Default 15s, 0 disables. */
   requestTimeoutMs?: number;
   /** Retry interrupted sessions after the first complete baseline. */
   reconnect?: boolean;
@@ -33,7 +35,7 @@ export type ConnectOptions = {
 
 type Schema = { protocolEpoch: number; schemaHash: string; descriptor: string; limits?: Limits };
 type Command = { typeId: number; payload: Uint8Array; seq: bigint };
-type Pending = { command: Command; resolve: () => void; reject: (error: Error) => void };
+type Pending = { retry: boolean; sent: number; command: Command; resolve: () => void; reject: (error: Error) => void };
 
 export class CommandError extends Error {
   constructor(
@@ -47,6 +49,8 @@ export class CommandError extends Error {
 // Subscribe delivers the actual command result. A successful Send only acknowledges receipt.
 class Session extends Mirror {
   private pending = new Map<bigint, Pending>();
+  get online() { return this.transport !== undefined; }
+  get uploading() { return this.sending; }
   private sequence = 1n;
   private queued: Command[] = [];
   private sending = false;
@@ -55,12 +59,21 @@ class Session extends Mirror {
 
   attach(send: (commands: Command[]) => Promise<void>) {
     this.transport = send;
-    this.queued = Array.from(this.pending.values(), (p) => p.command);
+    this.queued = Array.from(this.pending.values(), (p) => {
+      p.sent = this.timing.now();
+      return p.command;
+    });
     this.schedule();
   }
 
   detach() {
     this.transport = undefined;
+    for (const [seq, pending] of this.pending) {
+      if (!pending.retry) {
+        this.pending.delete(seq);
+        pending.reject(new Error("Input expired on disconnect"));
+      }
+    }
     this.sending = false;
     this.queued = [];
   }
@@ -73,10 +86,10 @@ class Session extends Mirror {
   command<T extends Message>(typeId: number, index: number) {
     const schema = messageDesc<T>(this.file, index);
     const check = this.checks(schema);
-    return async (input: MessageInitShape<typeof schema>) => {
+    return async (input: MessageInitShape<typeof schema>, options?: { retryOnReconnect?: boolean }) => {
       if (this.stopped) throw this.stopped;
       if (!this.transport) throw new Error("Session reconnecting");
-      const oldest = this.pending.keys().next().value;
+      const oldest = this.oldestSequence;
       if (oldest !== undefined && this.sequence - oldest >= 128n)
         throw new Error("Waiting for earlier commands");
       if (this.sequence > 0xffffffffn) throw new Error("Reconnect to start a new command sequence");
@@ -85,7 +98,7 @@ class Session extends Mirror {
       const seq = this.sequence++;
       return new Promise<void>((resolve, reject) => {
         const command = { seq, typeId, payload };
-        this.pending.set(seq, { command, resolve, reject });
+        this.pending.set(seq, { retry: options?.retryOnReconnect ?? true, sent: this.timing.now(), command, resolve, reject });
         this.queued.push(command);
         this.schedule();
       });
@@ -102,8 +115,17 @@ class Session extends Mirror {
     });
   }
 
+  get pendingCommands() { return this.pending.size; }
+  get oldestSequence() { return this.pending.keys().next().value; }
+
+  get oldestPendingAgeMs() {
+    const first = this.pending.values().next().value;
+    return first && this.timing.now() - first.sent;
+  }
+
   reply(result: Reply) {
     const pending = this.pending.get(result.seq);
+    if (pending) this.timing.reply(pending.sent);
     this.pending.delete(result.seq);
     if (result.code === ReplyCode.OK) pending?.resolve();
     else pending?.reject(new CommandError(result.code, result.message));
@@ -160,18 +182,20 @@ async function request(options: ConnectOptions, signal: AbortSignal) {
 }
 
 // A Subscribe is ready only after the entire baseline, not the response
-// headers. After that, at most one Send is in flight. An idle game needs
-// no timer. A stalled token provider must not keep the attempt alive.
-function streamAttempt(timeoutMs: number) {
+// headers. Send acknowledges receipt, while the actual result travels back
+// on Subscribe. A later upload must never extend an earlier reply deadline.
+function streamAttempt(timeoutMs: number, session: Session) {
   const controller = new AbortController();
   const { signal } = controller;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let replyTimer: ReturnType<typeof setTimeout> | undefined;
   const clearDeadline = () => clearTimeout(timer);
   const aborted = new Promise<never>((_, reject) => {
     signal.addEventListener(
       "abort",
       () => {
         clearDeadline();
+        clearTimeout(replyTimer);
         reject(signal.reason);
       },
       { once: true },
@@ -186,7 +210,23 @@ function streamAttempt(timeoutMs: number) {
       );
     }
   }
-  return { signal, aborted, deadline, clearDeadline, abort: (reason?: unknown) => controller.abort(reason) };
+  // Only one timer per stream, even if a render submitted many commands.
+  function watchReplies() {
+    if (!timeoutMs || replyTimer !== undefined || !session.online || signal.aborted) return;
+    const age = session.oldestPendingAgeMs;
+    if (age === undefined) return;
+    const remaining = timeoutMs - age;
+    if (remaining <= 0) {
+      controller.abort(new ConnectError("World command reply timed out", Code.DeadlineExceeded));
+      return;
+    }
+    replyTimer = setTimeout(() => {
+      replyTimer = undefined;
+      watchReplies();
+    }, Math.ceil(remaining));
+  }
+
+  return { signal, aborted, deadline, clearDeadline, watchReplies, abort: (reason?: unknown) => controller.abort(reason) };
 }
 
 // Used by world gen. Resolves only when all parts of the initial baseline are available.
@@ -239,6 +279,8 @@ export async function openShard<T extends object>(
   });
   let connected = false;
   let failures = 0;
+  let liveSince: number | undefined;
+  let replayed: bigint | undefined;
 
   async function receive(stream: ReturnType<typeof streamAttempt>) {
     stream.deadline();
@@ -254,6 +296,7 @@ export async function openShard<T extends object>(
     let live = false;
     async function send(commands: Command[]) {
       stream.deadline();
+      stream.watchReplies();
       try {
         const sendCall = await request(options, stream.signal);
         await client.send({ commands, reconnectToken: token }, sendCall);
@@ -304,7 +347,8 @@ export async function openShard<T extends object>(
         if (!live) {
           stream.clearDeadline();
           session.attach(send);
-          failures = 0;
+          liveSince = performance.now();
+          replayed = session.oldestSequence;
           live = true;
           connected = true;
           ready();
@@ -319,26 +363,39 @@ export async function openShard<T extends object>(
 
   async function run() {
     while (!controller.signal.aborted) {
-      attempt = streamAttempt(timeoutMs);
+      attempt = streamAttempt(timeoutMs, session);
       try {
         await Promise.race([receive(attempt), attempt.aborted]);
       } catch (cause) {
         if (controller.signal.aborted) return;
         const error = attempt.signal.aborted ? attempt.signal.reason : cause;
+        // A new baseline alone is not evidence of a healthy connection. Back
+        // off if it immediately closes or the same command still lacks a reply.
+        if (liveSince !== undefined && performance.now() - liveSince >= 1000 &&
+            (replayed === undefined || replayed !== session.oldestSequence)) failures = 0;
         if (!connected || !options.reconnect || !retryable(error) || failures >= 6) throw error;
       } finally {
         session.detach();
         attempt.abort();
       }
       if (controller.signal.aborted) return;
-      if (failures === 0) options.onStatus?.("reconnecting");
-      if (!controller.signal.aborted) await pause(250 * 2 ** failures++, controller.signal);
+      if (liveSince !== undefined) options.onStatus?.("reconnecting");
+      liveSince = undefined;
+      if (controller.signal.aborted) return;
+      if (failures > 0) await pause(250 * 2 ** (failures - 1), controller.signal);
+      failures++;
     }
   }
   run().catch(stop);
   await initial;
   return {
     ...game,
+    ordered: session.ordered.bind(session),
+    control<State extends object, Marker, Input>(options: ControlOptions<State, Marker, Input>) {
+      return control(session, options);
+    },
+    clock: session.networkClock,
+    get pendingCommands() { return session.pendingCommands; },
     get tick() {
       return session.tick ?? 0n;
     },
@@ -351,3 +408,5 @@ export async function openShard<T extends object>(
 }
 
 export { Prediction } from "./prediction.js";
+export { InputStream, type InputFrame, type InputOptions } from "./input.js";
+export { MotionBuffer } from "./motion.js";

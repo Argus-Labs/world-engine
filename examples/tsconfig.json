@@ -8,5 +8,5 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["tools", "arcade", "arena"]
+  "include": ["tools", "arcade", "arena", "wake"]
 }

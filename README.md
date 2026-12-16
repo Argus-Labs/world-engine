@@ -112,7 +112,9 @@ test game with accelerated ticks. Load-test your own game at its target tick rat
 The [playable examples](examples/README.md) each keep their Go server, clients
 and generated bindings together. With Node 24 and Go installed, run
 `cd examples && npm run setup` once. Then run `npm run arcade` for Sunskip
-and Night Bloom, or `npm run arena` to race another browser or Unity player.
+and Night Bloom, `npm run arena` to race another browser or Unity player, or
+`npm run wake` to sail a co-op course with up to four browsers. Press N
+in Wake Relay to compare predicted movement with server updates.
 
 Run `moon run examples:check examples:build examples:test` to check the generated
 bindings, build the browser games and play against temporary shards. Run

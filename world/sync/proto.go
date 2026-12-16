@@ -129,15 +129,19 @@ func appendBytes(b []byte, tag byte, v []byte) []byte {
 	return append(b, v...)
 }
 
-// appendTable appends one TableUpserts or TableDeletes message as field tag of the enclosing
-// message. A TableDeletes is a batch without rows.
-func appendTable(b []byte, tag byte, typeID uint32, s *batch) []byte {
+func (s *batch) tableSize(typeID uint32) int {
 	idxSize, genSize := len(s.idx), len(s.gen)
-	body := 1 + protowire.SizeVarint(uint64(typeID)) +
+
+	return 1 + protowire.SizeVarint(uint64(typeID)) +
 		1 + protowire.SizeVarint(uint64(idxSize)) + idxSize +
 		1 + protowire.SizeVarint(uint64(genSize)) + genSize +
 		len(s.rows)
+}
 
+// appendTable appends one TableUpserts or TableDeletes message as field tag of the enclosing
+// message. A TableDeletes is a batch without rows.
+func appendTable(b []byte, tag byte, typeID uint32, s *batch) []byte {
+	body := s.tableSize(typeID)
 	b = protowire.AppendVarint(append(b, tag), uint64(body)) //nolint:gosec // G115: a size is not negative
 	b = appendVarint(b, tagTableType, uint64(typeID))
 	b = appendBytes(b, tagTableIndexes, s.idx)

@@ -144,6 +144,14 @@ func (b *Builder) buildSets(cs *world.ChangeSet) {
 
 		s.next.copyFrom(s.interest.Visible(s.ident.id))
 
+		// Budgeted views have independent history even when their visible sets match.
+		if s.updates != nil {
+			b.queueUpdates(s, cs)
+			s.public = b.buildSet(s, cs)
+
+			continue
+		}
+
 		key := len(s.next.gens)
 		if other := b.tape.views[key]; other != nil && other.set.same(&s.set) && other.next.same(&s.next) {
 			s.public = other.public
@@ -177,6 +185,10 @@ func (b *Builder) buildSet(s *session, cs *world.ChangeSet) []byte {
 	}
 
 	buf = b.copyRows(s, buf)
+	if s.updates != nil {
+		buf = b.flushUpdates(s, cs.Tick, buf)
+	}
+
 	buf = append(buf, b.shared[b.tape.singles.from:b.tape.singles.to]...)
 	buf = b.copyEvents(s, buf)
 	buf = b.copyDeletes(s, buf)
@@ -243,6 +255,10 @@ func (b *Builder) copyRows(s *session, buf []byte) []byte {
 
 		for _, item := range b.tape.items[group.items.from:group.items.to] {
 			if s.set.Has(item.root) && s.next.Has(item.root) {
+				if s.updates != nil && s.updates.deferRow(group.typeID, item) {
+					continue
+				}
+
 				b.stage.key(item.entity)
 				b.stage.frame(b.shared[item.at.from:item.at.to])
 			}

@@ -34,6 +34,9 @@ namespace WorldEngine.World
         /// more than the shard takes. The table under "How a stream ends" in FRAME.md lists them.
         /// </summary>
         Failed,
+
+        /// <summary>The initial baseline or a command reply missed the session's deadline.</summary>
+        TimedOut,
     }
 
     /// <summary>

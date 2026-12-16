@@ -80,13 +80,15 @@ async function play() {
       if (!keys || reset || !local.size) movement.reset();
     });
     const views = bindTable(racers, scene, {
-      delayTicks: 4,
-      create: (id) => new T.Mesh(ball, local.has(id) ? mint : coral),
-      interpolate: (obj, { previous, current, alpha }, id) => {
-        obj.position.x = local.has(id)
-          ? movement.sample(racers.get(id)!.X)
-          : T.MathUtils.lerp(previous.X, current.X, alpha);
+      owner: local,
+      create: () => new T.Mesh(ball, coral),
+      ownership: (obj, mine) => {
+        obj.material = mine ? mint : coral;
         obj.position.y = 0.55;
+      },
+      renderOwner: (obj, row) => { obj.position.x = movement.sample(row.X); },
+      interpolate: (obj, { previous, current, alpha }) => {
+        obj.position.x = T.MathUtils.lerp(previous.X, current.X, alpha);
       },
     });
     function move(direction: number) {

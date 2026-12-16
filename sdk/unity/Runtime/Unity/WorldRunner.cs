@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using Cysharp.Net.Http;
@@ -14,6 +15,8 @@ namespace WorldEngine.World.Unity
     public sealed class WorldRunner : MonoBehaviour
     {
         private WorldClient? _client;
+
+        public IEnumerable<IWorldShard> Shards => _client?.Shards ?? Array.Empty<IWorldShard>();
 
         public WorldClient Create(WorldProject project, Func<string, string> address,
             string devPlayer = "local", bool grpcWeb = false, IWorldLoginStore? store = null, Action<string>? openBrowser = null)

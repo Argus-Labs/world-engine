@@ -1,13 +1,13 @@
 """Install the World tarball and stage the test game's generated bindings."""
-from pathlib import Path
+
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 root = Path(__file__).resolve().parent
 packer = root.parents[1] / "sdk/unity/pack.py"
-archive = root / "Packages/com.arguslabs.world.tgz"
-subprocess.run([sys.executable, packer, archive], check=True)
+subprocess.run([sys.executable, packer, "--install", root], check=True)
 
 fixtures = root.parent / "conformance/csharp/WorldEngine.World.Samples"
 for shard in ("ShatterMark", "Synthetic"):

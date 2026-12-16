@@ -117,15 +117,24 @@ type-ID order, so call it once before indexing through a catalog.
 
 ## C# and Unity
 
-Build a Unity Package Manager tarball with Python 3 and the .NET 10 SDK.
-Run `python3 pack.py` in `sdk/unity`.
-The tarball contains the runtime, gRPC transport, Unity adapter and their
-managed libraries. Sample scenes and game bindings stay separate.
+From a World Engine checkout with Python 3.10+ and the .NET 10 SDK, install
+into an existing Unity 6 project. Supply the folder that contains `Assets`.
 
-In the Unity 6 game's `Packages/manifest.json`, add the pinned HTTP/2 handler
-and the tarball to `dependencies`. Place the archive beside the manifest.
-Unity resolves Newtonsoft.Json through its registry. Use one copy of each
-assembly. Remove any previously synced World runtime before importing.
+```bash
+python3 sdk/unity/pack.py --install ../my-game-unity
+```
+
+This writes `Packages/com.arguslabs.world.tgz` and adds the package and its
+pinned HTTP/2 handler to `Packages/manifest.json`. Commit the archive, manifest
+and Unity's updated lock file together. Re-run the command to update. It keeps
+unrelated dependencies and stops before replacing a conflicting pin.
+
+For manual installation run `python3 pack.py` in `sdk/unity`. Place the
+tarball beside the manifest and add the following entries to `dependencies`.
+The package includes the runtime, gRPC transport, Unity adapter, inspector
+and managed libraries. Unity resolves Newtonsoft.Json through its registry.
+Remove previously copied World assemblies before importing. Scenes and
+generated bindings stay in your project.
 
 ```json
 {
@@ -178,6 +187,14 @@ stop waiting for an unavailable server. Keep the runner active while waiting. In
 two-shard starter, pass a callback that maps each shard ID to its endpoint and call
 `world.ConnectAsync<ChatShard>(ct)` on the same client. The game and chat sessions
 share the account and have independent state.
+
+Each connection has 15 seconds to deliver a complete baseline. Each command
+gets the same time to receive its result on that connection. Set
+`world.RequestTimeout` before connecting, or `shard.Session.RequestTimeout`
+on a single session. `TimeSpan.Zero` disables the deadline. Idle sessions
+need no heartbeat for this check. A first baseline timeout fails the connect
+task. After a disconnect the client tries again on the next poll and backs
+off on repeated interruptions.
 
 The development profile uses the supplied player name. The Argus profile opens the
 system browser and exchanges the completed handoff for a game token. Use an HTTPS
@@ -276,6 +293,12 @@ both games at 20 ticks per second. Each tab has its own development player.
 The arcade command starts a fresh shard on loopback and proxies the session RPCs
 through Vite. Stop it with Ctrl+C.
 
+For continuous input, run `npm run wake` and open two tabs. Each boat has
+its own controls and shares a score with the crew. Press N to inspect
+positions and pending inputs. Set `WORLD_UPLOAD_MS`, `WORLD_DOWNLOAD_MS`
+and `WORLD_JITTER_MS` before launching to practice on a slow link. See
+[continuous controls](#continuous-controls) for the prediction loop.
+
 To develop the client and shard independently, run `world dev` from
 `examples/arcade`. In another terminal in `examples` run
 `WORLD_URL=http://127.0.0.1:5000 npm run arcade`. Vite proxies to the supplied
@@ -340,10 +363,12 @@ payloads close the session without publishing a partial frame.
   function before each subscription, reconnect and command batch. Your app
   handles sign-in, caches the token and renews it before expiry. Return a token
   for the same player every time. Close the game before switching accounts.
-- `requestTimeoutMs` defaults to 15,000. It covers the first complete baseline
-  on each connection and the receipt of each command batch, including time
-  spent waiting on the token provider. It does not limit idle play or impose
-  a deadline on the simulation's reply. Set it to `0` to disable the timer.
+- `requestTimeoutMs` defaults to 15,000. It covers the complete baseline,
+  each upload (including the token provider), and the wait for each command's
+  result on that connection. A successful upload alone cannot complete the
+  command. Idle play has no deadline. Set it to `0` to disable the timers.
+  With reconnect enabled, the first retry is immediate. Repeated failures
+  back off, including connections that reopen but never answer a retried command.
 - Use `onFrame(tick, reset)` in the connection options for frame notifications.
   Discard cached visuals for old entity IDs when `reset` is true. This includes
   the first complete baseline after the shard changes stream epoch.
@@ -435,10 +460,9 @@ Close both clients for five seconds to release both seats before a new race.
 - `examples/arena/server/game` gets the sender's entity from the session roster.
   Only its owner receives the Local component. Both players receive the Prize
   singleton, even when the racers are out of sight.
-- `examples/arena/server/main.go` sets `server.Options.Interest` to a factory taking
-  the current `*world.World`. Read it only during `Visible(viewer)`.
-  The viewer ID is passed there. Return root entities to include their
-  children. This example scans two seats. Larger games can use a spatial index.
+- `examples/arena/server/main.go` uses `sync.Nearby` to select nearby racers.
+  The grid is shared across viewers of the same shard. A root entering range
+  brings its children. Leaving removes all their public rows.
 - `examples/tools/network.ts` simulates seeded one-way delay, jitter
   and stream loss. The arena test checks each client's actual tables, cuts
   the connection through Vite and verifies the same seat and winner on return.
@@ -474,10 +498,303 @@ Handle the reply separately. The browser promise rejects for blocked moves.
 In Unity check the result's `Ok` property. See `examples/arena/client/threejs/main.ts`
 and `examples/arena/client/unity/Arena.cs` for complete examples.
 
-For remote movement, set `delayTicks: 4` on `bindTable` or `views.DelayTicks = 4`
-in Unity for rows sent every four ticks. The adapters keep up to 32 samples
-per entity and interpolate by source tick. Choose 1–30 ticks of delay to cover
-the expected update interval and jitter. At 20 Hz, four ticks add 200 ms of
-presentation delay. After a teleport, call `views.snap(id)` or `views.Snap(id)`.
-Omit the delay for the original one-tick blend. Read discrete state directly
-from the current row.
+For remote movement, set `interpolate` on `bindTable` or `views.Interpolate`
+in Unity. The adapters keep up to 32 poses per entity. When the game renders
+faster than a steady stream of poses, playback targets one update interval
+of delay. At 20 updates per second this adds about 50 ms of presentation
+delay at both 30 and 60 fps.
+
+Jitter can add up to three ticks of delay. After a burst, the buffer
+gradually releases the extra history as delivery stabilizes. Playback
+never runs ahead of the newest pose, so a long interruption can leave
+the avatar still until updates resume. If the server omits stationary
+poses, the first new step plays without repeating the pause. Read
+discrete state directly from the current row.
+
+For a fixed delay, choose 1–30 ticks with `delayTicks` or `views.DelayTicks`.
+At 20 Hz, four ticks add 200 ms of presentation delay. After a teleport, call
+`views.snap(id)` or `views.Snap(id)`.
+
+### Interpolate event snapshots
+
+For games that send poses as events, keep a `MotionBuffer` per remote avatar.
+Use the server tick to order poses and the same local clock in seconds for
+arrival and render time. If you poll once per frame, pass the same frame
+time to both calls. If the transport records more precise arrival times,
+pass them through. The second argument to `SampleAt` is the duration of
+**one server tick**, independent of the render frame rate.
+
+```csharp
+var poses = new MotionBuffer<Vector3>();
+// On receipt
+poses.Track(serverTick, position, Time.timeAsDouble);
+// Each render
+if (poses.HasSamples) {
+    var (a, b, alpha) = poses.SampleAt(Time.timeAsDouble, 1d / session.TickRate);
+    transform.position = Vector3.Lerp(a, b, alpha);
+}
+```
+
+```ts
+import { MotionBuffer } from "@argus-labs/world";
+
+const poses = new MotionBuffer<number>();
+poses.track(serverTick, x, performance.now() / 1000);
+const frame = poses.sampleAt(performance.now() / 1000, 1 / game.tickRate);
+if (frame) model.position.x = frame.previous + (frame.current - frame.previous) * frame.alpha;
+```
+
+Pass a third argument to cap adaptive delay in ticks. Older poses are
+ignored. Clear the buffer on teleport, a new baseline or an avatar change.
+
+### Local and remote views
+
+Use an owner-only component on the same entity as the public row. Pass its
+table as `owner` to `bindTable` or call `views.TrackOwnership<Local>(callback)`
+in Unity. The ownership callback runs when the object binds and when it
+changes hands. Use `renderOwner` or `RenderOwner` to render a prediction from
+the latest confirmed row. Only the other objects use `interpolate` or
+`Interpolate`. See both [Arena clients](https://github.com/Argus-Labs/world-engine/tree/main/examples/arena/client)
+for a complete example.
+
+After reconciling a moving avatar, immediately use the corrected pose for
+physics. To ease the visible change, keep one `PositionCorrection` per view.
+Call `Preserve(oldVisualPosition, correctedPosition, maxDistance)` and assign
+`Apply(position, deltaSeconds)` to the transform each frame. The Three.js
+version from `@argus-labs/world/three` uses `preserve` and `apply`, and updates
+the vector passed to `apply` in place. Supply a fresh position each frame.
+The default half-life is 60 ms. Clear the offset on teleports.
+
+### Inspect a connection
+
+Select the GameObject with `WorldRunner` during Play mode. Its Inspector shows
+each active shard, command latency, jitter, backlog and traffic totals. Set
+upload delay, download delay and jitter in milliseconds and click Apply. Reset
+removes those delays. Disconnect closes the transport so the usual reconnect
+logic runs. This affects only the selected runner's current shards.
+
+With a custom driver call `session.SimulateLatency(180, 40, 20, seed: 7)` or
+`session.SimulateDisconnect()` while polling. The simulator preserves order,
+delays new commands and holds received messages in the real inbound queue.
+It leaves handshake sends and reconnect resends immediate. The queue's
+ordinary age and byte limits still apply. Call `SimulateLatency(0, 0)` to
+flush and disable the simulator.
+
+`session.Clock` in C# and `game.clock` in TypeScript estimate the server tick
+from the last complete frame, elapsed time and half the observed reply time.
+That time includes command processing and polling. The estimate stops 250 ms
+ahead of the last frame and starts over on each new baseline. Use it only for
+presentation. The jitter estimate accounts for gaps between source ticks.
+
+### Continuous controls
+
+For steering, an accepted command can contain several steps. The server can
+confirm part of that batch or ignore a step while a player is stunned. Use an
+`InputStream` per controlled avatar when a snapshot carries the last processed
+input sequence. Use `Prediction` above when each command reply confirms one move.
+
+The game supplies a fixed step and a sender. Numbering starts at one. The
+sender encodes the supplied steps in order, including each frame's sequence.
+On the server, check ownership, skip duplicate sequences, bound catch-up by
+server time and publish the last processed sequence with the authoritative
+pose. Count processed stops and rejected movement in that cursor too.
+
+For a browser game with one controlled entity per player, bind its public
+state and its owner-only marker once. This is the shape of the controller in
+`examples/wake/client/threejs/pilot.ts`. The game supplies its movement rule.
+
+```ts
+const round = () => game.singletons.Course().Round;
+const driver = game.control({
+  state: game.tables.Skiff,
+  owner: game.tables.Helm,
+  through: helm => helm.Cursor?.Through ?? 0,
+  resetKey: round,
+  simulate: (boat, input: Steering) => move(boat, input, game.singletons.Lagoon()),
+  send: (First, Steps) => game.commands.Drive(
+    { Round: round(), First, Steps }, { retryOnReconnect: false }),
+});
+
+// Each render. Pass seconds and the current input, including release.
+const boat = driver.advance(dt, steering);
+```
+
+`advance` follows the shard's tick rate. It returns the predicted pose or
+`undefined` before ownership arrives. It sends one batch per render even
+when several ticks elapsed. While a previous upload is blocked, the controller
+coalesces further steps into its next batch. Once at rest, omit the input to
+retry outstanding steps without predicting new ones. The optional `corrected(before, after)`
+callback is a good place to preserve a visual offset. Clear it in `reset()`
+on a new avatar, baseline or round. A stalled link holds the last pose.
+Release held keys on disconnect and focus loss.
+
+Actions retry across a reconnect by default. For inputs that expire with
+the link, pass `{ retryOnReconnect: false }` in TypeScript or call
+`shard.Session.Send(GameSchema.Drive, drive, retryOnReconnect: false)` in C#.
+This stops resends. An input may have reached the shard before the disconnect,
+so resume from the next baseline's cursor.
+
+For a custom loop, keep one `FixedStepClock` and one `InputStream` per
+controlled avatar. Queue authoritative updates as they arrive. Call
+`Advance` once per render, even between ticks. It reconciles queued poses
+first, simulates as many steps as the prediction window allows, then sends
+at most one batch. Pass a zero direction to record a release.
+
+In C#, `Send` encodes the batch before returning a task. The
+`ReadOnlySpan<InputFrame<int>>` passed to it is valid only during the call.
+
+```csharp
+var clock = new FixedStepClock();
+var controls = new InputStream<int, int>((position, delta) => position + delta, Send, window: 10);
+
+// When an owner update arrives.
+controls.QueueSnapshot(lastProcessed, serverPosition);
+
+// Once per render. Use seconds for both arguments.
+int ticks = clock.Advance(Time.deltaTime, 1d / session.TickRate);
+var frame = controls.Advance(position, direction, ticks);
+position = frame.Current;
+```
+
+Use `frame.Previous` and `clock.Alpha` for interpolation. Keep the previous
+pair between steps unless you receive a correction. To customize corrections,
+pass `reconcile: (predicted, corrected) => ...` and return the pose to keep.
+Keep any external physics body aligned with that choice. If movement speed
+changes, pass `updatePending` to recompute pending inputs after reconciliation
+and before stepping. The callback runs only on a frame with a fixed tick.
+
+The TypeScript equivalent passes a read-only batch of `{ sequence, input }`
+pairs to `send`. Keep poses and inputs immutable so they can be replayed.
+
+```ts
+import { FixedStepClock, InputStream } from "@argus-labs/world";
+
+const clock = new FixedStepClock();
+const controls = new InputStream<number, number>({
+  simulate: (position, delta) => position + delta,
+  send,
+  window: 10,
+});
+
+controls.queueSnapshot(lastProcessed, serverPosition);
+const ticks = clock.advance(dt, 1 / game.tickRate);
+position = controls.advance(position, direction, ticks);
+```
+
+For loops that sample different inputs each fixed tick, use `TryReconcile`
+and `TryStep` in C# or `reconcile` and `step` in TypeScript. Once at rest,
+call `Idle()` or `idle()` on ticks without new input to retry any unconfirmed
+steps. In TypeScript, `advance` accepts `undefined` input for this case.
+
+- Set the window to the number of steps the server permits in one catch-up.
+  It defaults to 12. The stream holds position when full and retries the
+  prefix after four ticks without another send. Up to four batches may be in
+  flight. The next available send includes every step still awaiting a pose.
+  A transport reply alone never advances the input cursor.
+- The stream keeps the first snapshot of each advancing sequence and up to
+  32 snapshots between drains. `DroppedSnapshots`, `CoalescedBatches` and
+  `LastSendError` help diagnose a slow frame or sender.
+- Replay runs the same movement function once per remaining step. Keep
+  sounds, particles and other one-time effects outside that function.
+  Supply `restore` to reposition an external physics solver before replay.
+- On a new baseline for the same avatar, take the server pose and call
+  `controls.Resume(lastProcessed)` and `clock.Reset()` (lowercase in TypeScript).
+  This discards speculative input and fractional time. New sequences start
+  above both the last issued sequence and the recovered server cursor.
+  `Discard()` skips through the last issued step on a local discontinuity.
+  Neither withdraws commands already sent. Use a new stream for a new avatar.
+
+### Order events across types
+
+World batches events of the same type. If two types must play in a particular
+order, assign an ordinal on the server when emitting each event. Feed the
+ordinal and your own presentation value to `Ordered` inside each typed
+handler. For example, with two events that carry `Order` and `Text`:
+
+```csharp
+var feed = shard.Session.Ordered<string>((text, bytes) => Show(text));
+shard.Game.Scored += e => feed.Enqueue(e.Order, e.Text);
+shard.Game.Finished += e => feed.Enqueue(e.Order, e.Text);
+```
+
+```ts
+const feed = game.ordered<string>((text) => show(text));
+game.events.Scored(e => feed.enqueue(e.Order, e.Text));
+game.events.Finished(e => feed.enqueue(e.Order, e.Text));
+```
+
+Each feed delivers after a full frame, including deletes and replies. It
+accepts gaps, keeps arrival order for ties and discards reset frames. The
+second callback argument measures the original payload in bytes. Call
+`Dispose()` or `dispose()` to stop the feed. Use ordinary event handlers
+when the entity must still exist during delivery.
+
+### Choose visibility and update frequency
+
+For a match with one avatar per player, set `server.Options.Interest` to
+`sync.Nearby`. Pass the radius in game units and the position of a component.
+The first owned root with that component, in spawn order, is the center.
+A viewer without a center sees no public entities. Use a custom
+`sync.Interest` if your game needs spectator cameras or several centers.
+Owner rows and events with an explicit recipient always follow the identity.
+
+For a busy scene, optionally give remote poses a soft byte budget per player
+per tick. This example uses a radius of 24 and a budget of 900 bytes.
+
+```go
+near := sync.Nearby(24, func(p Pose) (float64, float64) { return p.X, p.Y })
+opts.Interest = func(w *world.World) sync.Interest {
+    return sync.LimitUpdates[Pose](near(w), 900, nil)
+}
+```
+
+Only select a public component that may arrive after an event or command
+reply. It must be sent every tick by default. A component already configured
+with `SyncEvery` cannot use this budget. The limit covers the selected
+component's remote update batch including its keys and headers. It leaves
+owner updates, initial values, urgent rows, removals, other data and the
+frame envelope outside that budget. One oversized row can travel alone.
+
+Pass a pure `func(viewer world.Identity, root world.Entity) uint8` instead
+of nil for priority. The value is a head start in ticks. Older updates catch
+up even when higher-priority objects move continuously. Only the latest
+value of a waiting row travels. Changes of visibility, removal and new
+baselines invalidate obsolete work.
+
+### Apply a batch on the server
+
+Store a `session.InputCursor` on the player in an owner-only component.
+Send the sequence of the first input and a `world.List` of consecutive
+steps. In the command's `session.PlayerCmds.Each` handler, apply the batch
+with the current tick, the cursor, the catch-up window and the game's step:
+
+```go
+return session.ApplyInputs(t, cursor, 10, cmd.First, cmd.Steps, func(input Steering) {
+    move(player, input)
+})
+```
+
+Advance the client from the confirmed pose and `cursor.Through` in the same
+frame. Duplicate prefixes are free. The server refills the window by one
+step per tick. It leaves excess steps pending for the next batch. If the
+game decides a valid step has no effect, return normally from the callback
+to acknowledge it.
+
+### Check an interaction at the displayed tick
+
+For a moving trigger, register `world.Component[physics.CircleHistory]()` as
+private and record its center and radius every tick. Each instance remembers
+32 ticks and follows the entity through a snapshot restore. Clear it when a
+teleport invalidates the earlier locations.
+
+```go
+pose, ok := history.At(t, cmd.Viewed, 250*time.Millisecond)
+if ok && pose.Overlaps(playerPosition, playerRadius) {
+    collect()
+}
+```
+
+`Viewed` is the source tick the player saw. The server supplies both the
+time limit and the player's position. The query rejects future, missing and
+expired samples. Use `IntersectsSweep(start, end, radius)` to test a swept
+circle. Both tests leave current physics untouched.

@@ -56,6 +56,10 @@ func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 	}
 
 	w.cut(false)
+
+	if s.updates != nil {
+		clear(s.updates.pending)
+	}
 	// A single large row can exceed the part limit. Don't retain a
 	// one-off oversized allocation between connections.
 	if cap(w.body)/2 <= b.chunk {

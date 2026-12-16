@@ -207,3 +207,50 @@ test("interpolation keeps only the first previous value for one tick", () => {
   assert.equal(rows.sample()?.previous.seq, 42n);
   assert.equal(rows.sample()?.alpha, 1);
 });
+
+test("ordered feed merges event types, preserves ties and ignores resets and failed frames", () => {
+  const mirror = new Mirror(file);
+  const received: string[] = [];
+  const feed = mirror.ordered<string>((text, bytes) => received.push(text + ":" + bytes));
+  const first = mirror.event<Command>(1, index);
+  const second = mirror.event<Command>(2, index);
+  first(() => feed.enqueue(9, "late"));
+  second(() => feed.enqueue(2, "first"));
+  second(() => feed.enqueue(2, "second"));
+  const events = [{ typeId: 1, payloads: [row] }, { typeId: 2, payloads: [row] }];
+  const deliver = (tick: bigint, reset = false) =>
+    mirror.frame(create(TickFrameSchema, { tick, reset, events }), () => {});
+  assert.throws(() => feed.enqueue(1, "wrong frame"), /event delivery/);
+  mirror.baseline(create(BaselineSchema));
+  deliver(1n, true);
+  const unsubscribe = second(() => { throw new Error("aborted"); });
+  assert.throws(() => deliver(2n), /aborted/);
+  unsubscribe();
+  deliver(3n);
+  feed.dispose();
+  deliver(4n);
+  assert.deepEqual(received, ["first:2", "second:2", "late:2"]);
+});
+
+test("the render clock tolerates skipped ticks, late frames and recovery to an earlier tick", () => {
+  let time = 0;
+  const mirror = new Mirror(file, () => time);
+  const clock = mirror.networkClock;
+  mirror.tickRate = 20;
+  const start = 1n << 60n;
+  const frame = (tick: bigint) => mirror.frame(create(TickFrameSchema, { tick }), () => {});
+  mirror.baseline(create(BaselineSchema, { tick: start }));
+  time = 200;
+  frame(start + 4n);
+  assert.equal(clock.jitterMs, 0);
+  time = 500;
+  const before = clock.estimatedTick;
+  frame(start + 5n);
+  assert.ok(clock.estimatedTick >= before);
+  assert.ok(clock.jitterTicks > 0);
+  time += 60_000;
+  assert.equal(clock.estimatedTick, start + 10n);
+  mirror.baseline(create(BaselineSchema, { tick: 3n }));
+  assert.equal(clock.estimatedTick, 3n);
+  assert.equal(clock.jitterTicks, 0);
+});

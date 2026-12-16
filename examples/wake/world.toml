@@ -1,0 +1,10 @@
+organization = "examples"
+project = "wake"
+
+[clients]
+typescript = "client/threejs/generated"
+
+[[shards]]
+id = "wake"
+path = "server"
+tick_rate = 20

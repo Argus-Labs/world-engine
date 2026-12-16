@@ -104,6 +104,8 @@ jobs:
       # measurement and the live tests.
       - name: Run the C# client tests
         run: moon run sdk-csharp:test
+      - name: Test the Unity package installer
+        run: python3 -B -m unittest discover -s sdk/unity
       - name: Build the Unity package
         run: moon run sdk-unity:pack
 

@@ -598,6 +598,45 @@ func TestReplayJSON(t *testing.T) {
 	assert.NotContains(t, document, "digest")
 }
 
+func TestReplayJSONDigestsIncludeTheDivergingTick(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		output string
+		err    error
+		first  uint64
+		last   string
+		length int
+	}{
+		{"verified", okOutput, nil, 1, "00000000000000bb", 2},
+		{"diverged", divergedOutput, ErrDiverged, 5, "00000000000000ff", 3},
+		{"unverified", unverifiedOutput, ErrUnverified, 1, "00000000000000dd", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			cmd := command(t, &canned{stdout: tc.output})
+			cmd.JSON, cmd.Digests = true, true
+			require.ErrorIs(t, cmd.replay(t.Context(), &out), tc.err)
+
+			var result Result
+			require.NoError(t, json.Unmarshal(out.Bytes(), &result))
+			require.Len(t, result.Digests, tc.length)
+
+			tick := tc.first
+			for _, entry := range result.Digests {
+				assert.Equal(t, tick, entry.Tick)
+				tick++
+			}
+
+			assert.Equal(t, tc.last, result.Digests[tc.length-1].Digest)
+		})
+	}
+}
+
 // worldOf is the Docker side of a project's world: the journal it keeps for each stopped
 // instance, and a shard image that prints what a test says. It remembers what it was asked.
 type worldOf struct {
