@@ -135,6 +135,9 @@ func Set[T any](s *World, e Entity, v T) error {
 		return err
 	}
 
+	s.enter()
+	defer s.leave()
+
 	tbl, err := lookupTable[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredComponent, reflect.TypeFor[T]().String())
@@ -143,9 +146,6 @@ func Set[T any](s *World, e Entity, v T) error {
 	if !s.ents.alive(e) {
 		return ErrInvalidEntity
 	}
-
-	s.enter()
-	defer s.leave()
 
 	tbl.set(e, v)
 	s.commitSetup()
@@ -159,13 +159,13 @@ func Delete[T any](s *World, e Entity) error {
 		return err
 	}
 
+	s.enter()
+	defer s.leave()
+
 	tbl, err := lookupTable[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredComponent, reflect.TypeFor[T]().String())
 	}
-
-	s.enter()
-	defer s.leave()
 
 	tbl.del(e)
 	s.commitSetup()
@@ -192,13 +192,13 @@ func SetSingleton[T any](s *World, v T) error {
 		return err
 	}
 
+	s.enter()
+	defer s.leave()
+
 	cell, err := lookupSingleton[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredSingleton, reflect.TypeFor[T]().String())
 	}
-
-	s.enter()
-	defer s.leave()
 
 	*cell.mut() = v
 
@@ -213,13 +213,13 @@ func PushQueue[T any](s *World, v T) error {
 		return err
 	}
 
+	s.enter()
+	defer s.leave()
+
 	q, err := lookupQueue[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredQueue, reflect.TypeFor[T]().String())
 	}
-
-	s.enter()
-	defer s.leave()
 
 	q.items = append(q.items, v)
 

@@ -123,6 +123,14 @@ func (b *systemBinder) addResource(res *resource) {
 	}
 }
 
+func (b *systemBinder) checkNotInit(handle string) error {
+	if b.init {
+		return fmt.Errorf("%w: an Init system cannot hold %s", ErrInvalidSystem, handle)
+	}
+
+	return nil
+}
+
 // bindSystem builds a registeredSystem from a system value: it copies the value, fills in every
 // handle field, and records what those fields touch.
 func bindSystem[S interface{ Run(Tick) }](s *World, module string, template S, init bool) (*registeredSystem, error) {
@@ -145,11 +153,6 @@ func bindSystem[S interface{ Run(Tick) }](s *World, module string, template S, i
 
 	if err := bindStructFields(binder, name, bound.Elem()); err != nil {
 		return nil, err
-	}
-
-	if init && (len(binder.access.sends)+len(binder.access.recvs)+len(binder.access.emits) > 0 || binder.access.reset) {
-		return nil, fmt.Errorf("%w: Init system %s may only hold table, singleton, Entities, Push, Res and Log handles",
-			ErrInvalidSystem, name)
 	}
 
 	ctx.marks = make([]int, len(ctx.outs))

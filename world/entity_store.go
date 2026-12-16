@@ -1,6 +1,7 @@
 package world
 
 import (
+	"cmp"
 	"fmt"
 	"iter"
 	"math"
@@ -115,7 +116,7 @@ func (es *entityStore) parent(e Entity) Entity {
 		return 0
 	}
 
-	return makeEntity(link-1, es.slots[link-1].gen)
+	return EntityFromSlot(link-1, es.slots[link-1].gen)
 }
 
 // spawn creates a root entity.
@@ -166,7 +167,7 @@ func (es *entityStore) spawnInto(owner Identity, parent uint32) Entity {
 		es.tx.logUndo(undoSpawn, 0, idx)
 	}
 
-	return makeEntity(idx, slot.gen)
+	return EntityFromSlot(idx, slot.gen)
 }
 
 // link appends slot idx to the end of its parent's children and of its owner's entities. It is
@@ -337,7 +338,7 @@ func (es *entityStore) markDying(idx uint32) {
 		es.tx.logUndo(undoDestroy, 0, idx)
 	}
 
-	e := makeEntity(idx, slot.gen)
+	e := EntityFromSlot(idx, slot.gen)
 	for _, tbl := range es.tables {
 		tbl.base().cascade(e)
 	}
@@ -377,7 +378,7 @@ func (es *entityStore) ownedBy(id Identity) iter.Seq[Entity] {
 // body spawns and destroys; the bounds checks cover a body that rolls a spawn back.
 func (es *entityStore) walk(link, stop uint32, owned bool, yield func(Entity) bool) {
 	for link != 0 && int(link) <= len(es.slots) {
-		if slot := &es.slots[link-1]; slot.state == slotAlive && !yield(makeEntity(link-1, slot.gen)) {
+		if slot := &es.slots[link-1]; slot.state == slotAlive && !yield(EntityFromSlot(link-1, slot.gen)) {
 			return
 		}
 
@@ -417,7 +418,7 @@ func (es *entityStore) commit(report bool) {
 			es.acc += slot.term(idx)
 
 			if report {
-				es.spawnedOut = append(es.spawnedOut, makeEntity(idx, slot.gen))
+				es.spawnedOut = append(es.spawnedOut, EntityFromSlot(idx, slot.gen))
 			}
 		}
 	}
@@ -450,7 +451,7 @@ func (es *entityStore) release(idx uint32, report bool) {
 		es.acc -= slot.term(idx)
 
 		if report {
-			es.destroyedOut = append(es.destroyedOut, makeEntity(idx, slot.gen))
+			es.destroyedOut = append(es.destroyedOut, EntityFromSlot(idx, slot.gen))
 		}
 	}
 
@@ -483,7 +484,7 @@ func (es *entityStore) commitReset(report bool) {
 
 		for idx := range es.slots {
 			if slot := &es.slots[idx]; !slot.fresh && (slot.state == slotAlive || slot.state == slotDying) {
-				es.destroyedOut = append(es.destroyedOut, makeEntity(uint32(idx), slot.gen))
+				es.destroyedOut = append(es.destroyedOut, EntityFromSlot(uint32(idx), slot.gen))
 			}
 		}
 	}
@@ -573,7 +574,11 @@ func (es *entityStore) rebuildOwners() {
 
 // digest returns the entity store's part of the world digest.
 func (es *entityStore) digest() uint64 {
-	h := fold(es.acc^fold(uint64(len(es.slots))^hashK0, hashK1), fold(uint64(len(es.free))^hashK2, hashK3))
+	return es.digestWith(es.acc)
+}
+
+func (es *entityStore) digestWith(acc uint64) uint64 {
+	h := fold(acc^fold(uint64(len(es.slots))^hashK0, hashK1), fold(uint64(len(es.free))^hashK2, hashK3))
 	return mix(h, es.seq)
 }
 
@@ -693,14 +698,7 @@ func (es *entityStore) loadFree(free []uint32, freeSlots int) error {
 // loadLinks relinks the live slots, listed in order, in spawn order.
 func (es *entityStore) loadLinks(src StateSource, order []uint32) error {
 	slices.SortFunc(order, func(a, b uint32) int {
-		switch sa, sb := es.slots[a].seq, es.slots[b].seq; {
-		case sa < sb:
-			return -1
-		case sa > sb:
-			return 1
-		default:
-			return 0
-		}
+		return cmp.Compare(es.slots[a].seq, es.slots[b].seq)
 	})
 
 	var last uint64

@@ -85,7 +85,7 @@ func (v StateView) EntitySlot(i int) EntitySlot {
 	}
 
 	if slot.parent != 0 {
-		out.Parent = makeEntity(slot.parent-1, es.slots[slot.parent-1].gen)
+		out.Parent = EntityFromSlot(slot.parent-1, es.slots[slot.parent-1].gen)
 	}
 
 	return out

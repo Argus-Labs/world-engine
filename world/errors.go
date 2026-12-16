@@ -43,6 +43,7 @@ var (
 	ErrSignalNeverSent         = errors.New("world: signal is received but no earlier system sends it")
 	ErrInitFailed              = errors.New("world: init system panicked")
 	ErrInvalidTickRate         = errors.New("world: the tick rate has no interval")
+	ErrInvalidManifest         = errors.New("world: missing module or game definition")
 )
 
 // Runtime errors.

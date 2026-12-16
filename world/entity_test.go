@@ -308,3 +308,14 @@ func TestWritesToDeadEntitiesAreDropped(t *testing.T) {
 	_, ok := world.GetSingleton[counterSingleton](shard)
 	assert.False(t, ok)
 }
+
+func TestEntityFromSlot(t *testing.T) {
+	t.Parallel()
+
+	e := world.EntityFromSlot(12, 3)
+	assert.Equal(t, uint32(12), e.Index())
+	assert.Equal(t, uint32(3), e.Generation())
+	assert.Equal(t, "12v3", e.String())
+	assert.False(t, e.IsZero())
+	assert.True(t, world.EntityFromSlot(0, 0).IsZero())
+}

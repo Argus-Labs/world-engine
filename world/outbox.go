@@ -224,8 +224,8 @@ func (Post[T]) bindField(b *systemBinder, field reflect.Value) error {
 		return err
 	}
 
-	if b.init {
-		return fmt.Errorf("%w: an Init system cannot hold Post[%s]", ErrInvalidSystem, box.entry.Type.String())
+	if err := b.checkNotInit("Post[" + box.entry.Type.String() + "]"); err != nil {
+		return err
 	}
 
 	b.access.addPost(box.entry)
@@ -236,19 +236,7 @@ func (Post[T]) bindField(b *systemBinder, field reflect.Value) error {
 }
 
 func lookupOutbox[T any](s *World) (*outbox[T], error) {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := s.outboxesByType[goType]
-	if !ok {
-		return nil, fmt.Errorf("%w: outbox %s", ErrUndeclaredType, goType.String())
-	}
-
-	box, ok := raw.(*outbox[T])
-	if !ok {
-		return nil, fmt.Errorf("%w: outbox %s type mismatch", ErrInvalidType, goType.String())
-	}
-
-	return box, nil
+	return lookupByType[T, *outbox[T]](s.outboxesByType, "outbox")
 }
 
 // anyOutbox is an outbox whose message type the caller does not know.
@@ -290,8 +278,12 @@ type outboxBase struct {
 // digest returns the outbox's part of the world digest. Every entry has an ID no other entry
 // has, and the IDs fix the order, so a sum over the entries says everything about them.
 func (o *outboxBase) digest() uint64 {
+	return o.digestWith(o.acc)
+}
+
+func (o *outboxBase) digestWith(acc uint64) uint64 {
 	//nolint:gosec // G115: a count is non-negative.
-	return fold(o.acc^fold(uint64(o.count)^o.seed, hashK1), hashK3)
+	return fold(acc^fold(uint64(o.count)^o.seed, hashK1), hashK3)
 }
 
 // outboxItem is one posted message. size is what the world's limiter measured it at, which an

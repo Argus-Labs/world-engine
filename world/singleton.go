@@ -1,7 +1,6 @@
 package world
 
 import (
-	"fmt"
 	"reflect"
 	"slices"
 	"unsafe"
@@ -85,19 +84,7 @@ func (WriteSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
 }
 
 func lookupSingleton[T any](s *World) (*singleton[T], error) {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := s.singletonsByType[goType]
-	if !ok {
-		return nil, fmt.Errorf("%w: singleton %s", ErrUndeclaredType, goType.String())
-	}
-
-	cell, ok := raw.(*singleton[T])
-	if !ok {
-		return nil, fmt.Errorf("%w: singleton %s type mismatch", ErrInvalidType, goType.String())
-	}
-
-	return cell, nil
+	return lookupByType[T, *singleton[T]](s.singletonsByType, "singleton")
 }
 
 // singletonBase is the part of a singleton that does not depend on its type.
@@ -113,7 +100,11 @@ type singletonBase struct {
 
 // digest returns the singleton's part of the world digest.
 func (s *singletonBase) digest() uint64 {
-	return fold(s.hash^s.seed, hashK2)
+	return s.digestWith(s.hash)
+}
+
+func (s *singletonBase) digestWith(hash uint64) uint64 {
+	return fold(hash^s.seed, hashK2)
 }
 
 func (s *singletonBase) scratchHash() uint64 {

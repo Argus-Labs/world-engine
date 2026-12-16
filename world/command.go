@@ -103,20 +103,13 @@ func (c Cmds[T]) Len() int {
 }
 
 func (Cmds[T]) bindField(b *systemBinder, field reflect.Value) error {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := b.world.cmdsByType[goType]
-	if !ok {
-		return fmt.Errorf("%w: command %s", ErrUndeclaredType, goType.String())
+	q, err := lookupByType[T, *cmdQueue[T]](b.world.cmdsByType, "command")
+	if err != nil {
+		return err
 	}
 
-	q, ok := raw.(*cmdQueue[T])
-	if !ok {
-		return fmt.Errorf("%w: command %s type mismatch", ErrInvalidType, goType.String())
-	}
-
-	if b.init {
-		return fmt.Errorf("%w: an Init system cannot hold Cmds[%s]", ErrInvalidSystem, goType.String())
+	if err := b.checkNotInit("Cmds[" + q.entry.Type.String() + "]"); err != nil {
+		return err
 	}
 
 	if q.handled {

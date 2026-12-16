@@ -85,6 +85,13 @@ func (p resourcePart[R]) install(b *worldBuilder, module moduleRef, _ *StageName
 		return fmt.Errorf("%w: resource %s", ErrDuplicateType, goType.String())
 	}
 
+	for _, existing := range s.resources {
+		if existing.name == name {
+			return fmt.Errorf("%w: resource name %s already claimed by %s",
+				ErrDuplicateType, name, existing.typ.String())
+		}
+	}
+
 	value := p.newR()
 	if v := reflect.ValueOf(value); !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
 		return fmt.Errorf("%w: the constructor of resource %s returned nil", ErrInvalidType, name)
@@ -123,16 +130,14 @@ func (r Res[R]) Get() R {
 }
 
 func (Res[R]) bindField(b *systemBinder, field reflect.Value) error {
-	goType := reflect.TypeFor[R]()
-
-	res, ok := b.world.resourcesByType[goType]
-	if !ok {
-		return fmt.Errorf("%w: resource %s", ErrUndeclaredType, goType.String())
+	res, err := lookupByType[R, *resource](b.world.resourcesByType, "resource")
+	if err != nil {
+		return err
 	}
 
 	value, ok := res.value.(R)
 	if !ok {
-		return fmt.Errorf("%w: resource %s type mismatch", ErrInvalidType, goType.String())
+		return fmt.Errorf("%w: resource %s type mismatch", ErrInvalidType, reflect.TypeFor[R]().String())
 	}
 
 	b.access.resources = addName(b.access.resources, res.name)

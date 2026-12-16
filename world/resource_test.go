@@ -518,5 +518,15 @@ func TestDerivedResourceRegistration(t *testing.T) {
 	require.ErrorIs(t, build(world.Resource[*resIndex](nil)), world.ErrInvalidType)
 	require.ErrorIs(t, build(world.Resource(func() *resNil { return nil })), world.ErrInvalidType)
 	require.ErrorIs(t, build(world.Resource(newIndex), world.Resource(newIndex)), world.ErrDuplicateType)
+	require.ErrorIs(t, build(
+		world.Resource(func() *resDual { return &resDual{} }),
+		world.Resource(func() resDual { return resDual{} }),
+	), world.ErrDuplicateType)
 	require.ErrorIs(t, build(world.System(resPeer{})), world.ErrUndeclaredType)
 }
+
+type resDual struct{}
+
+func (resDual) Invalidate() {}
+
+func (resDual) Built() bool { return false }

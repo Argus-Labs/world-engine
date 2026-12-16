@@ -1,9 +1,6 @@
 package world
 
-import (
-	"errors"
-	"slices"
-)
+import "slices"
 
 // Manifest is the input to New and worldtest.New. A single [ModuleDef]
 // supplies default settings. A generated [Definition] supplies the whole game.
@@ -74,7 +71,7 @@ func resolve(m Manifest) (Definition, error) {
 		}
 	}
 
-	return Definition{}, errors.New("world: missing module or game definition")
+	return Definition{}, ErrInvalidManifest
 }
 
 // Main runs a game binary. Its server chooses the command-line mode and

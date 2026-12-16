@@ -109,3 +109,22 @@ func declare[T any](b *worldBuilder, module moduleRef, kind Kind, opts []Option)
 
 	return entry, plan, nil
 }
+
+// lookupByType resolves T in a world's type-indexed registry and asserts it to Target.
+func lookupByType[T any, Target any, Raw any](m map[reflect.Type]Raw, kind string) (Target, error) {
+	goType := reflect.TypeFor[T]()
+
+	raw, ok := m[goType]
+	if !ok {
+		var zero Target
+		return zero, fmt.Errorf("%w: %s %s", ErrUndeclaredType, kind, goType.String())
+	}
+
+	val, ok := any(raw).(Target)
+	if !ok {
+		var zero Target
+		return zero, fmt.Errorf("%w: %s %s type mismatch", ErrInvalidType, kind, goType.String())
+	}
+
+	return val, nil
+}

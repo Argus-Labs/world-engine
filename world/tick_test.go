@@ -211,4 +211,40 @@ func TestMisuseAbortsTheTick(t *testing.T) {
 		_, err = shard.Tick()
 		require.NoError(t, err)
 	})
+
+	t.Run("a system calls setup helpers with invalid arguments", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name string
+			fn   func(*world.World)
+		}{
+			{"Set dead entity", func(s *world.World) { _ = world.Set(s, world.Entity(99), hpComp{}) }},
+			{"Set unregistered", func(s *world.World) { _ = world.Set(s, world.Entity(1), tagComp{}) }},
+			{"Delete unregistered", func(s *world.World) { _ = world.Delete[tagComp](s, world.Entity(1)) }},
+			{"SetSingleton unregistered", func(s *world.World) { _ = world.SetSingleton(s, counterSingleton{}) }},
+			{"PushQueue unregistered", func(s *world.World) { _ = world.PushQueue(s, loadJob{}) }},
+		} {
+			var shard *world.World
+
+			shard, err := world.New(world.Module("m",
+				world.Component[hpComp](),
+				world.System(reentrantFnSystem{World: &shard, Fn: tc.fn}),
+			))
+			require.NoError(t, err, tc.name)
+
+			_, err = shard.Tick()
+			require.ErrorIs(t, err, world.ErrTickAborted, tc.name)
+			require.ErrorContains(t, err, "called from inside a system", tc.name)
+		}
+	})
+}
+
+type reentrantFnSystem struct {
+	World **world.World
+	Fn    func(*world.World)
+}
+
+func (s reentrantFnSystem) Run(world.Tick) {
+	s.Fn(*s.World)
 }

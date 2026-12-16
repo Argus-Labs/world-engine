@@ -1,7 +1,6 @@
 package world
 
 import (
-	"fmt"
 	"reflect"
 	"slices"
 	"unsafe"
@@ -87,16 +86,13 @@ func (e Emit[T]) Send(v T) {
 }
 
 func (Emit[T]) bindField(b *systemBinder, field reflect.Value) error {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := b.world.eventsByType[goType]
-	if !ok {
-		return fmt.Errorf("%w: event %s", ErrUndeclaredType, goType.String())
+	stream, err := lookupByType[T, *eventStream[T]](b.world.eventsByType, "event")
+	if err != nil {
+		return err
 	}
 
-	stream, ok := raw.(*eventStream[T])
-	if !ok {
-		return fmt.Errorf("%w: event %s type mismatch", ErrInvalidType, goType.String())
+	if err := b.checkNotInit("Emit[" + stream.entry.Type.String() + "]"); err != nil {
+		return err
 	}
 
 	b.access.addEmit(stream.entry)
@@ -109,7 +105,6 @@ func (Emit[T]) bindField(b *systemBinder, field reflect.Value) error {
 // anyEventStream is an event stream whose type the caller does not know.
 type anyEventStream interface {
 	outBuffer
-	schema() *SchemaEntry
 	batch() (EventBatch, bool)
 }
 
@@ -120,8 +115,7 @@ type eventStream[T any] struct {
 	items []T
 }
 
-func (e *eventStream[T]) schema() *SchemaEntry { return e.entry }
-func (e *eventStream[T]) mark() int            { return len(e.items) }
+func (e *eventStream[T]) mark() int { return len(e.items) }
 
 func (e *eventStream[T]) truncate(n int) {
 	clear(e.items[n:])
