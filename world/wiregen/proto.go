@@ -179,12 +179,33 @@ func protoMessage(t *wire.Type, name, pkg string) (*ProtoMessage, error) {
 		msg.Fields = append(msg.Fields, field)
 	}
 
+	mapEntries := make(map[string]string)
+
+	for _, f := range msg.Fields {
+		if f.Key == nil {
+			continue
+		}
+
+		entryName := camelCase(f.Name, true) + "Entry"
+		if _, clash := b.wrappers[entryName]; clash {
+			return nil, fmt.Errorf("%w: %s has a map field %s whose entry message %s clashes with a wrapper message",
+				ErrProto, t.Name, f.Name, entryName)
+		}
+
+		mapEntries[entryName] = f.Name
+	}
+
 	jsonNames := make(map[string]string, len(t.Fields))
 
 	for _, f := range t.Fields {
 		if _, clash := b.wrappers[f.Name]; clash {
 			return nil, fmt.Errorf("%w: %s has a field named %s, which is also the name of a wrapper message",
 				ErrProto, t.Name, f.Name)
+		}
+
+		if owner, clash := mapEntries[f.Name]; clash {
+			return nil, fmt.Errorf("%w: %s has a field named %s, which clashes with the map entry message of %s",
+				ErrProto, t.Name, f.Name, owner)
 		}
 
 		// A protobuf compiler refuses two fields of a message that share a JSON name, which is
@@ -198,7 +219,16 @@ func protoMessage(t *wire.Type, name, pkg string) (*ProtoMessage, error) {
 		jsonNames[key] = f.Name
 	}
 
-	msg.qualifyShadowed(b.wrappers)
+	nested := make(map[string]struct{}, len(b.wrappers)+len(mapEntries))
+	for w := range b.wrappers {
+		nested[w] = struct{}{}
+	}
+
+	for e := range mapEntries {
+		nested[e] = struct{}{}
+	}
+
+	msg.qualifyShadowed(nested)
 
 	return msg, nil
 }

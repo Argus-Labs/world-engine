@@ -136,5 +136,37 @@ func TestProtoScalars(t *testing.T) {
 
 	_, err = wiregen.Proto(clash, "shop")
 	require.ErrorIs(t, err, wiregen.ErrProto)
-	assert.ErrorContains(t, err, "JSON name")
+	require.ErrorContains(t, err, "JSON name")
+
+	mapClash, err := wire.ParseLock(`version 1
+epoch 1
+
+event shop.Bag = 1 {
+  Items map<string,sint32> = 1
+  ItemsEntry sint32 = 2
+}
+`)
+	require.NoError(t, err)
+
+	_, err = wiregen.Proto(mapClash, "shop")
+	require.ErrorIs(t, err, wiregen.ErrProto)
+	require.ErrorContains(t, err, "map entry")
+
+	shadowed, err := wire.ParseLock(`version 1
+epoch 1
+
+struct shop.ItemsEntry {
+  Count sint32 = 1
+}
+
+event shop.Bag = 1 {
+  Items map<string,sint32> = 1
+  Extra shop.ItemsEntry = 2
+}
+`)
+	require.NoError(t, err)
+
+	file, err = wiregen.Proto(shadowed, "shop")
+	require.NoError(t, err)
+	assert.Contains(t, string(file.Format()), "  .shop.ItemsEntry Extra = 2;\n")
 }

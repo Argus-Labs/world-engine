@@ -1,6 +1,7 @@
 package wiregen
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -118,18 +119,10 @@ func csString(s string) string {
 		case r == '"' || r == '\\':
 			b.WriteByte('\\')
 			b.WriteRune(r)
+		case r > 0xffff:
+			fmt.Fprintf(&b, `\U%08x`, r)
 		case r < 0x20 || r == 0x7f || r > unicode.MaxASCII:
-			b.WriteString(`\u`)
-
-			const hex = "0123456789abcdef"
-
-			if r > 0xffff {
-				r = unicode.ReplacementChar
-			}
-
-			for shift := 12; shift >= 0; shift -= 4 {
-				b.WriteByte(hex[(r>>shift)&0xf])
-			}
+			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
 			b.WriteRune(r)
 		}

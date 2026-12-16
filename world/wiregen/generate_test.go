@@ -195,8 +195,10 @@ func (e *evolving) stale() []string {
 	result, err := e.generate(wiregen.Options{})
 	require.NoError(e.t, err)
 
-	names := []string{}
-	for _, path := range result.Stale() {
+	stale := result.Stale()
+
+	names := make([]string, 0, len(stale))
+	for _, path := range stale {
 		names = append(names, filepath.Base(path))
 	}
 
