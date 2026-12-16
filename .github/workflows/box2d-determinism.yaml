@@ -1,18 +1,12 @@
 name: Determinism (Box2D)
 
-# The World workflow runs the plain Box2D tests on each supported architecture.
-# Run the additional worker, fuzz and assertion checks when Box2D changes.
-#
-# Both triggers are needed. `push` covers branches in this repository, while
-# `pull_request` is what puts the status on the PR head itself -- without it a
-# later commit that misses the path filter leaves the PR with no determinism
-# result, and pull requests from forks never run it at all.
-#
-# The two path lists are duplicated rather than shared through a YAML anchor:
-# the GitHub Actions workflow parser does not support anchors or aliases.
+# The World workflow already runs the full Box2D suite, including the seed
+# corpus, on both architectures. Add the race and assertion builds here.
 on:
   push:
-    paths:
+    branches: [main, 'release/**']
+    tags: ['**']
+    paths: &paths
       - 'pkg/box2d/**'
       - 'go.mod'
       - 'go.sum'
@@ -21,14 +15,7 @@ on:
       - '.prototools'
       - '.github/workflows/box2d-determinism.yaml'
   pull_request:
-    paths:
-      - 'pkg/box2d/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.moon/**'
-      - 'moon.yml'
-      - '.prototools'
-      - '.github/workflows/box2d-determinism.yaml'
+    paths: *paths
 
 # A newer push or PR update supersedes the running job. Each main run gets
 # its own group, because GitHub drops a queued run when another joins its
@@ -63,9 +50,6 @@ jobs:
       # The stress scenes exceed the worker pool's dispatch thresholds.
       - name: Compare serial and parallel steps under the race detector
         run: moon run world-engine:determinism-race
-
-      - name: Run deterministic op-sequence fuzz corpus
-        run: moon run world-engine:determinism-fuzz
 
       - name: Run full suite with internal asserts compiled in
         run: moon run world-engine:determinism-asserts

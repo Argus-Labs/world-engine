@@ -95,13 +95,16 @@ moon run world-engine:lint-fix       # Apply lint fixes
 moon run world-engine:test           # Run runtime and library tests
 moon run world-engine:test-ci        # Write coverage.out and junit.xml
 moon run world-engine:test-race      # Check multiplayer concurrency
+moon run world-engine:world-fuzz     # Fuzz the shard against its model for 10 minutes
 moon run world-engine:test-soak      # Run a live shard under churn for 15 minutes
 TEST_SEED=123 moon run world-engine:test  # Replay a test seed
 ```
 
-gotestsum runs through `go tool`. Failing tests log a seed for reproduction. Test tasks
-aren't cached so randomized tests run each time.
-Go's own compilation and test caches remain enabled.
+gotestsum runs through `go tool`. Failing randomized tests log a seed for reproduction.
+Moon's test tasks bypass its cache. Go's compilation and test caches remain enabled.
+
+The Go suite replays fuzz seeds, including regression cases in `testdata/fuzz`.
+Active fuzzing is opt-in with `moon run world-engine:world-fuzz`.
 
 The soak test checks final client state, goroutines, memory after garbage
 collection and reconnect behavior. To run longer, set `WORLD_SOAK_DURATION=1h`
@@ -140,11 +143,13 @@ becomes `world-engine:test-ci`. C# `rebuild` cleans before building, and `update
 reports outdated dependencies without changing them. Formatting and analysis
 failures propagate to the caller.
 
-CI runs the same Go tasks as local development. Physics replay requires the same build
-and CPU architecture. Each runner compares serial and parallel simulations locally.
-The Box2D workflow runs the additional `determinism-*` checks for races, fuzz cases and
-internal assertions. Workflows select explicit targets so cleanup and formatting never
-run automatically.
+Go, client and determinism checks run on pull requests, pushes to `main` or
+`release/**`, and tags. Feature branches get these checks through their pull requests.
+Workflows select explicit Moon targets so cleanup and formatting never run automatically.
+
+Physics replay requires the same build and CPU architecture. The World workflow runs
+the Box2D suite on amd64 and arm64. Each runner compares serial and parallel simulations
+locally. The Box2D workflow adds race and internal assertion checks.
 
 ### Amp orbs
 

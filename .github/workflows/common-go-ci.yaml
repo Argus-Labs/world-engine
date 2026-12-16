@@ -5,13 +5,11 @@ name: CI (Go)
 # PR's branch is covered by the PR's run. Path filters are not applied to tag pushes.
 on:
   push:
-    branches:
-      - main
-      - 'release/**'
-    tags:
-      - '**'
-    paths:
+    branches: [main, 'release/**']
+    tags: ['**']
+    paths: &paths
       - '**.go'
+      - '**/testdata/fuzz/**'
       - '**/go.mod'
       - '**/go.sum'
       - '.moon/**'
@@ -31,26 +29,7 @@ on:
       - 'docs/quickstart.mdx'
       - 'docs/world/telemetry.mdx'
   pull_request:
-    paths:
-      - '**.go'
-      - '**/go.mod'
-      - '**/go.sum'
-      - '.moon/**'
-      - '**/moon.yml'
-      - '.prototools'
-      - '**/.golangci.yaml'
-      - '.ko.yaml'
-      - '.github/workflows/common-go-ci.yaml'
-      - '**/world.lock'
-      - '**/world.toml'
-      - 'cli/internal/docker/**'
-      - '**/*.proto'
-      - '!**.md'
-      - '!docs/**'
-      - 'cli/internal/scaffold/templates/**'
-      # Pages that tests read: the dev loop runs the quickstart, the host checks the metrics table.
-      - 'docs/quickstart.mdx'
-      - 'docs/world/telemetry.mdx'
+    paths: *paths
 
 # A newer push to the same branch supersedes the running checks. Each main run
 # gets its own group, because GitHub drops a queued run when another joins its
@@ -65,11 +44,11 @@ env:
 jobs:
   lint:
     name: Lint
-    # Four vCPUs: lint finishes well before Test even with empty caches (74 s vs 160 s).
-    # Lint and Test share the world-engine-go cache volume across their two runner sizes.
+    # The Go jobs share the world-engine-go cache across runner sizes.
     runs-on: namespace-profile-linux-4vcpu-8gb-cached;overrides.cache-tag=world-engine-go
     steps:
-      - uses: namespacelabs/nscloud-checkout-action@66f2dc6f6c42a8ac6c4e53473c4840006822831e # v9.0.1
+      - &checkout
+        uses: namespacelabs/nscloud-checkout-action@66f2dc6f6c42a8ac6c4e53473c4840006822831e # v9.0.1
         with:
           fetch-depth: 0 # moon resolves the base revision in CI
 
@@ -82,7 +61,8 @@ jobs:
           auto-install: true # Everything pinned in .prototools
           cache: false # Skip GitHub's remote cache; it would only hold ~/.proto
 
-      - uses: actions/setup-go@v5
+      - &setup-go
+        uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -124,25 +104,18 @@ jobs:
 
   test:
     name: Test
-    # Test sets the workflow's duration. With empty caches it takes 248 s on four vCPUs,
-    # 160 s on eight and 138 s on sixteen; past eight, more vCPUs stop paying off.
-    runs-on: namespace-profile-linux-8vcpu-16gb-cached;overrides.cache-tag=world-engine-go
+    runs-on: &test-runner namespace-profile-linux-8vcpu-16gb-cached;overrides.cache-tag=world-engine-go
     steps:
-      - uses: namespacelabs/nscloud-checkout-action@66f2dc6f6c42a8ac6c4e53473c4840006822831e # v9.0.1
-        with:
-          fetch-depth: 0 # moon resolves the base revision in CI
-
-      - name: Install moon
+      - *checkout
+      - &install-moon
+        name: Install moon
         uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0
         with:
           cache: false # Skip GitHub's remote cache; it would only hold ~/.proto
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-
-      - uses: namespacelabs/nscloud-cache-action@v1
+      - *setup-go
+      - &cache-go
+        uses: namespacelabs/nscloud-cache-action@v1
         with:
           cache: go
           path: |
@@ -150,25 +123,9 @@ jobs:
             ~/.cache/go-build
             ~/.cache/golangci-lint
 
-      - name: Run Go CI tests
-        run: moon run world-engine:test-ci
-
-      - name: Run release-build tests
-        run: moon run world-engine:test-release
-
-      - name: Run CLI tests
-        run: moon run cli:test-ci
-
-      - name: Check the multiplayer runtime for data races
-        run: moon run world-engine:test-race
-
-      # Every world.lock must descend from the lock main has: two branches that each generated
-      # from one lock are siblings, and may give one type ID to two types. On a push to main this
-      # would compare main with itself, so it runs for pull requests, which fetch-depth 0 gives
-      # origin/main.
-      - name: Check lock lineage against main
-        if: github.event_name == 'pull_request'
-        run: moon run world-engine:lock-lineage
+      # The two tasks write separate coverage files in the root and cli/.
+      - name: Test the runtime and CLI with coverage
+        run: moon run world-engine:test-ci cli:test-ci
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
@@ -189,3 +146,24 @@ jobs:
         with:
           paths: |
             **/junit.xml
+
+  checks:
+    name: Race, release and lock checks
+    runs-on: *test-runner
+    steps:
+      - *checkout
+      - *install-moon
+      - *setup-go
+      - *cache-go
+
+      - name: Check the multiplayer runtime for data races
+        run: moon run world-engine:test-race
+
+      - name: Run release-build tests
+        run: moon run world-engine:test-release
+
+      # Sibling locks can assign the same type ID to different types. Compare
+      # against origin/main on PRs, since a main push would compare it to itself.
+      - name: Check lock lineage against main
+        if: github.event_name == 'pull_request'
+        run: moon run world-engine:lock-lineage

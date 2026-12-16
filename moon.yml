@@ -115,7 +115,7 @@ tasks:
     command: "go test -count 1 -run Allocat ./world/..."
   world-fuzz:
     options:
-      runInCI: true
+      runInCI: false
     description: 'Fuzz the World shard against its reference model for ten minutes'
     command: "go test ./world/ -run '^$' -fuzz '^FuzzShardVsModel$' -fuzztime 10m"
   determinism-race:
@@ -124,7 +124,8 @@ tasks:
     command: "go test -race -run 'TestStepDeterminism|TestWorkerStress' ./pkg/box2d/ -count 1"
   determinism-fuzz:
     options:
-      runInCI: true
+      runInCI: false
+    description: 'Replay the Box2D operation seeds in isolation'
     command: "go test ./pkg/box2d/ -run 'TestWorldOpSequenceDeterminism|FuzzWorldOps' -count 1 -v"
   determinism-asserts:
     options:
