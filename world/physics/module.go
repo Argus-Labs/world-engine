@@ -8,6 +8,7 @@ const ModuleName = "physics2d"
 // Config holds the options of the physics module.
 type Config struct {
 	// Gravity is the world's gravity, in metres per second squared. Zero suits a top-down game.
+	// Both components must be finite; non-finite values cause world initialization to fail.
 	Gravity Vec2
 	// SubSteps is the number of solver sub-steps per tick. Zero means 4.
 	SubSteps int
@@ -15,6 +16,11 @@ type Config struct {
 	// calling goroutine; values above 64 mean 64. Box2D gives the same bits for every worker
 	// count, so this changes how long a step takes and nothing else. It pays off from several
 	// hundred awake bodies up.
+	//
+	// When Workers > 1, Box2D parks worker goroutines until the world's derived resources are
+	// released with [world.World.InvalidateResources]. Standalone [world.World] owners (including
+	// replay and audit callers) must call InvalidateResources when discarding a world built with
+	// Workers > 1.
 	Workers int
 	// Stage is the stage the step runs in. It must be set when the world declares stages, and
 	// left empty when it does not: the step then runs where the module stands among the world's
@@ -33,7 +39,8 @@ func Module(cfg Config) world.ModuleDef {
 		systems = []world.Part{world.Stage(cfg.Stage, systems...)}
 	}
 
-	parts := []world.Part{
+	parts := make([]world.Part, 0, 9+len(systems))
+	parts = append(parts,
 		world.Component[Transform2D](world.Public),
 		world.Component[Velocity2D](world.Public),
 		world.Component[PhysicsBody2D](),
@@ -44,7 +51,8 @@ func Module(cfg Config) world.ModuleDef {
 		world.Signal[TriggerEnd](),
 		// A new engine for every world built from this manifest: a test harness builds two.
 		world.Resource(func() *engine { return newEngine(cfg) }),
-	}
+	)
+	parts = append(parts, systems...)
 
-	return world.Module(ModuleName, append(parts, systems...)...)
+	return world.Module(ModuleName, parts...)
 }

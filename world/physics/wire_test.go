@@ -325,6 +325,8 @@ func TestWireRoundTrip(t *testing.T) {
 }
 
 func wireEveryField(t *testing.T, catalog *wire.Catalog) {
+	t.Helper()
+
 	busy := wireEveryBody()
 
 	// A field added to PhysicsBody2D or ColliderShape fails here until wireEveryBody sets it, so
@@ -342,6 +344,8 @@ func wireEveryField(t *testing.T, catalog *wire.Catalog) {
 }
 
 func wireConstructorDefaults(t *testing.T, catalog *wire.Catalog) {
+	t.Helper()
+
 	got := wireRoundTrip(t, catalog, body(physics.BodyTypeDynamic, circle(0.5)), wireEveryBody(), "defaults")
 	require.Equal(t, physics.BodyTypeDynamic, got.BodyType)
 	require.True(t, got.Active)
@@ -362,6 +366,8 @@ func wireConstructorDefaults(t *testing.T, catalog *wire.Catalog) {
 // is absent decodes as zero, over whatever the destination held. So an explicit false or zero
 // survives, and a body built as a bare literal stays the inactive body it is.
 func wireFalseAndZeroSurvive(t *testing.T, catalog *wire.Catalog) {
+	t.Helper()
+
 	explicit := body(physics.BodyTypeDynamic, circle(0.5))
 	explicit.Active = false
 	explicit.Awake = false
@@ -389,6 +395,8 @@ func wireFalseAndZeroSurvive(t *testing.T, catalog *wire.Catalog) {
 }
 
 func wireFullPayload(t *testing.T, catalog *wire.Catalog) {
+	t.Helper()
+
 	kinematic := body(physics.BodyTypeKinematic,
 		withFilter(withDensity(withFriction(circle(1), 0.5), 2), 1, 65535, 0))
 	kinematic.LinearDamping = 0.5
@@ -429,6 +437,8 @@ func wireFullPayload(t *testing.T, catalog *wire.Catalog) {
 }
 
 func wireChainPoints(t *testing.T, catalog *wire.Catalog) {
+	t.Helper()
+
 	terrain := physics.PhysicsBody2D{
 		BodyType: physics.BodyTypeStatic,
 		Shapes: world.ListOf(physics.ColliderShape{
@@ -446,6 +456,8 @@ func wireChainPoints(t *testing.T, catalog *wire.Catalog) {
 }
 
 func wirePoseAndContacts(t *testing.T, catalog *wire.Catalog) {
+	t.Helper()
+
 	// A rotation of negative zero is a different state from zero: the digest tells them apart, so
 	// a snapshot has to.
 	pose := physics.Transform2D{Position: vec(-1234.5, 0.001953125), Rotation: math.Copysign(0, -1)}
@@ -473,6 +485,8 @@ func wirePoseAndContacts(t *testing.T, catalog *wire.Catalog) {
 // before it spawned it. TestExhaustiveBodyMatrix and TestRandomScenes here simulate the same
 // bodies; the next two send them through the codec.
 func wireBodyMatrix(t *testing.T, catalog *wire.Catalog) {
+	t.Helper()
+
 	combos := allMatrixCombos()
 	require.Len(t, combos, 4*7*32)
 
@@ -482,6 +496,8 @@ func wireBodyMatrix(t *testing.T, catalog *wire.Catalog) {
 }
 
 func wireRandomScenes(t *testing.T, catalog *wire.Catalog) {
+	t.Helper()
+
 	for _, seed := range randomSceneSeedList(t) {
 		specs := genScene(rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)), randomSceneBodies)
 		require.Len(t, specs, randomSceneBodies)

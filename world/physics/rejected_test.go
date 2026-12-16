@@ -123,6 +123,8 @@ func TestRejectedCommandLeavesNoBodyBehind(t *testing.T) {
 		{"kept", func(*testing.T, *world.World) {}},
 		{"invalidated", func(_ *testing.T, shard *world.World) { shard.InvalidateResources() }},
 		{"restored", func(t *testing.T, shard *world.World) {
+			t.Helper()
+
 			same, _ := newShard(t)
 			require.NoError(t, shard.Load(same.View()))
 		}},
@@ -300,9 +302,7 @@ func BenchmarkRejectedQueriesAfterInvalidation(b *testing.B) {
 	seq := uint64(1)
 	before := *builds
 
-	b.ResetTimer()
-
-	for range b.N {
+	for b.Loop() {
 		shard.InvalidateResources()
 
 		if _, err := shard.Tick(asks(200, seq)...); err != nil {
@@ -311,8 +311,6 @@ func BenchmarkRejectedQueriesAfterInvalidation(b *testing.B) {
 
 		seq += 200
 	}
-
-	b.StopTimer()
 
 	if _, err := shard.Tick(); err != nil {
 		b.Fatal(err)

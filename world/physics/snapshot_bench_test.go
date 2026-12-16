@@ -93,6 +93,8 @@ func BenchmarkSnapshotTick(b *testing.B) {
 // counts them too: see benchStateBytes.
 func BenchmarkCheckpoint(b *testing.B) {
 	benchMatrix(b, func(b *testing.B, s *benchShard) {
+		b.Helper()
+
 		for b.Loop() {
 			s.shard.Checkpoint()
 		}
@@ -113,6 +115,8 @@ func BenchmarkCheckpoint(b *testing.B) {
 // BenchmarkCheckpoint.
 func BenchmarkSnapshotEncode(b *testing.B) {
 	benchMatrix(b, func(b *testing.B, s *benchShard) {
+		b.Helper()
+
 		catalog := stateCatalog(b, s.shard)
 
 		var buf []byte

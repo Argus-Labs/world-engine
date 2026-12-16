@@ -269,8 +269,8 @@ func (s *miscLogSink) about(id world.Entity) []miscLogRecord {
 }
 
 // miscNewWorldLogged is newWorld with the shard's log going to sink.
-func miscNewWorldLogged(t testing.TB, sink slog.Handler, opts ...worldOption) *worldHelper {
-	t.Helper()
+func miscNewWorldLogged(tb testing.TB, sink slog.Handler, opts ...worldOption) *worldHelper {
+	tb.Helper()
 
 	cfg := worldConfig{gravity: physics.Vec2{X: 0, Y: -10}, tickRate: tickRate}
 	for _, opt := range opts {
@@ -278,13 +278,13 @@ func miscNewWorldLogged(t testing.TB, sink slog.Handler, opts ...worldOption) *w
 	}
 
 	h := &worldHelper{
-		t:           t,
+		t:           tb,
 		ask:         new(func(q physics.Query)),
 		labels:      make(map[world.Entity]string),
 		nanReported: make(map[world.Entity]bool),
 	}
 
-	h.w = worldtest.NewWithOptions(t, world.Options{TickRate: cfg.tickRate, Log: sink},
+	h.w = worldtest.NewWithOptions(tb, world.Options{TickRate: cfg.tickRate, Log: sink},
 		physics.Module(physics.Config{Gravity: cfg.gravity, SubSteps: cfg.subSteps, Workers: cfg.workers}),
 		probeModule(h.ask),
 	)

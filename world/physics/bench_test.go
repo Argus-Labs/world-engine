@@ -398,6 +398,8 @@ func benchScene(b *testing.B, kind string, n int) *benchShard {
 
 // benchMatrix runs one benchmark on every scene of the matrix.
 func benchMatrix(b *testing.B, run func(b *testing.B, s *benchShard)) {
+	b.Helper()
+
 	for _, n := range []int{200, 2000} {
 		b.Run(fmt.Sprintf("bodies=%d", n), func(b *testing.B) {
 			for _, kind := range []string{benchSparse, benchPile, benchPileAsleep} {
@@ -414,6 +416,8 @@ func benchMatrix(b *testing.B, run func(b *testing.B, s *benchShard)) {
 // and writes back the bodies that moved.
 func BenchmarkTick(b *testing.B) {
 	benchMatrix(b, func(b *testing.B, s *benchShard) {
+		b.Helper()
+
 		for b.Loop() {
 			s.tick()
 		}
@@ -433,6 +437,8 @@ func BenchmarkTick(b *testing.B) {
 // collector keeping up with the last one.
 func BenchmarkRebuildCall(b *testing.B) {
 	benchMatrix(b, func(b *testing.B, s *benchShard) {
+		b.Helper()
+
 		live := 0
 
 		for b.Loop() {
@@ -465,6 +471,8 @@ func BenchmarkRebuildCall(b *testing.B) {
 // fraction of a millimetre, would lean a little more with every operation.
 func BenchmarkRebuildTick(b *testing.B) {
 	benchMatrix(b, func(b *testing.B, s *benchShard) {
+		b.Helper()
+
 		for b.Loop() {
 			b.StopTimer()
 			s.rewind()
@@ -490,7 +498,11 @@ func BenchmarkRebuildTick(b *testing.B) {
 // invalidate set, the shard's resources are invalidated once, inside the timer, before the first
 // tick.
 func benchInterval600(b *testing.B, invalidate bool) {
+	b.Helper()
+
 	benchMatrix(b, func(b *testing.B, s *benchShard) {
+		b.Helper()
+
 		for b.Loop() {
 			b.StopTimer()
 			s.rewind()
@@ -609,6 +621,8 @@ func benchQueryScene(b *testing.B, n int) *benchShard {
 // benchQuery runs one query benchmark at the plugin's scene sizes. The timed loop runs inside a
 // system, which is the only place a physics.Query can be used.
 func benchQuery(b *testing.B, ask func(q physics.Query, filter *physics.QueryFilter)) {
+	b.Helper()
+
 	for _, n := range []int{100, 500, 1000, 5000} {
 		b.Run(fmt.Sprintf("Bodies_%d", n), func(b *testing.B) {
 			s := benchQueryScene(b, n)

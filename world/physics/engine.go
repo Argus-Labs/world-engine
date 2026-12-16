@@ -112,6 +112,10 @@ type tables struct {
 }
 
 func newEngine(cfg Config) *engine {
+	if !isFiniteVec(cfg.Gravity) {
+		return nil
+	}
+
 	subSteps := cfg.SubSteps
 	if subSteps <= 0 {
 		subSteps = defaultSubSteps

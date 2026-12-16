@@ -104,6 +104,8 @@ func TestTwinCheckIgnoresOutputs(t *testing.T) {
 		rvRuns = 0
 
 		msg := rvFatalMessage(t, func(tb testing.TB) {
+			tb.Helper()
+
 			w := worldtest.New(tb, rvLeakyOutputModule(true))
 			w.Tick()
 		})
@@ -115,6 +117,8 @@ func TestTwinCheckIgnoresOutputs(t *testing.T) {
 		rvRuns = 0
 
 		msg := rvFatalMessage(t, func(tb testing.TB) {
+			tb.Helper()
+
 			w := worldtest.New(tb, rvLeakyOutputModule(false))
 			res := w.Send(w.Player("a"), rvKnock{})
 			w.Tick()
