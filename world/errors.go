@@ -96,8 +96,8 @@ func Rejectf(format string, args ...any) error {
 
 // IsRejection reports whether err is a client-facing command rejection created by Reject.
 func IsRejection(err error) bool {
-	var rej *RejectionError
-	return errors.As(err, &rej)
+	rej, ok := errors.AsType[*RejectionError](err)
+	return ok && rej != nil
 }
 
 // AbortError is the error Tick returns when a system panics. It unwraps to ErrTickAborted.

@@ -206,15 +206,47 @@ func bindStructFields(b *systemBinder, sysName string, structVal reflect.Value) 
 	return nil
 }
 
-// unreachableHandles reports whether t is a pointer, array, slice or map that leads to a handle.
-// Such a handle would stay unbound, and the system would panic on its first use.
+// unreachableHandles reports whether t contains a handle inside a pointer, array, slice or map
+// (either directly or inside a nested struct), where it cannot be bound.
 func unreachableHandles(t reflect.Type, binderIface reflect.Type) bool {
-	switch t.Kind() { //nolint:exhaustive // Only the kinds that contain another type.
-	case reflect.Array, reflect.Slice, reflect.Pointer, reflect.Map:
-		elem := t.Elem()
+	switch t.Kind() { //nolint:exhaustive // Only composite kinds can lead to a handle type.
+	case reflect.Array, reflect.Slice, reflect.Pointer, reflect.Map, reflect.Struct:
+		return hasUnreachableHandles(t, binderIface, make(map[reflect.Type]uint8), false)
+	default:
+		return false
+	}
+}
 
-		return elem.Implements(binderIface) || unreachableHandles(elem, binderIface) ||
-			(elem.Kind() == reflect.Struct && holdsHandles(elem, binderIface))
+func hasUnreachableHandles(t, binderIface reflect.Type, seen map[reflect.Type]uint8, inContainer bool) bool {
+	if inContainer && t.Implements(binderIface) {
+		return true
+	}
+
+	bit := uint8(1)
+	if inContainer {
+		bit = 2
+	}
+
+	if seen[t]&bit != 0 {
+		return false
+	}
+
+	seen[t] |= bit
+
+	switch t.Kind() { //nolint:exhaustive // Only composite kinds can lead to a handle type.
+	case reflect.Array, reflect.Slice, reflect.Pointer:
+		return hasUnreachableHandles(t.Elem(), binderIface, seen, true)
+	case reflect.Map:
+		return hasUnreachableHandles(t.Key(), binderIface, seen, true) ||
+			hasUnreachableHandles(t.Elem(), binderIface, seen, true)
+	case reflect.Struct:
+		for f := range t.Fields() {
+			if hasUnreachableHandles(f.Type, binderIface, seen, inContainer) {
+				return true
+			}
+		}
+
+		return false
 	default:
 		return false
 	}

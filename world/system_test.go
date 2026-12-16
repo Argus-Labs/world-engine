@@ -81,4 +81,60 @@ func TestHandlesTheBinderCannotReach(t *testing.T) {
 		_, err = s.Tick()
 		assert.NoError(t, err, "New accepted the system and left its handle unbound")
 	})
+
+	t.Run("handle inside nested config struct slice", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := world.New(world.Module("rv", world.Component[rvHP](), world.System(rvNestedSliceHandleSystem{})))
+		require.ErrorIs(t, err, world.ErrInvalidSystem)
+	})
+
+	t.Run("handle as map key", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := world.New(world.Module("rv", world.Component[rvHP](), world.System(rvMapKeyHandleSystem{})))
+		require.ErrorIs(t, err, world.ErrInvalidSystem)
+	})
+
+	t.Run("recursive config types do not overflow", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := world.New(world.Module("rv", world.Component[rvHP](), world.System(rvRecursiveConfigSystem{})))
+		require.NoError(t, err)
+	})
 }
+
+type rvNestedSliceCfg struct {
+	Readers []world.Read[rvHP]
+}
+
+type rvNestedSliceHandleSystem struct {
+	Cfg rvNestedSliceCfg
+}
+
+func (rvNestedSliceHandleSystem) Run(world.Tick) {}
+
+type rvMapKeyHandleSystem struct {
+	Index map[world.Read[rvHP]]int
+}
+
+func (rvMapKeyHandleSystem) Run(world.Tick) {}
+
+type (
+	rvRecSlice []rvRecSlice
+	rvRecMap   map[string]rvRecMap
+	rvRecPtr   *rvRecPtr
+)
+
+type rvRecNode struct {
+	Next *rvRecNode
+}
+
+type rvRecursiveConfigSystem struct {
+	S rvRecSlice
+	M rvRecMap
+	P rvRecPtr
+	N rvRecNode
+}
+
+func (rvRecursiveConfigSystem) Run(world.Tick) {}

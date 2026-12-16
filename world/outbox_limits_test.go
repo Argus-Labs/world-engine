@@ -2,6 +2,7 @@ package world_test
 
 import (
 	"errors"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -340,4 +341,55 @@ func counted(shard *world.World) map[world.Address][2]int {
 
 func limSendOf(to world.Address, count, size int64) limSend {
 	return limSend{To: to, Count: count, Size: size}
+}
+
+// TestOutboxLimitsGuardOverflowAndNegativeSize checks that an OutboxSizer returning a huge value
+// cannot overflow the byte cap check and a negative value cannot subtract from destination usage.
+func TestOutboxLimitsGuardOverflowAndNegativeSize(t *testing.T) {
+	t.Parallel()
+
+	t.Run("huge size does not overflow Bytes cap", func(t *testing.T) {
+		t.Parallel()
+
+		hugeSizer := func([]world.SchemaEntry) (func(world.OutboxMessage) int, error) {
+			return func(msg world.OutboxMessage) int {
+				if len((*limNote)(msg.Body).Text) > 5 {
+					return math.MaxInt
+				}
+
+				return 10
+			}, nil
+		}
+
+		shard := limShard(t, world.OutboxLimits{Bytes: 100, Size: hugeSizer})
+		_, tally := limTick(t, shard, limSendOf(limA, 1, 1))
+		require.Equal(t, limTally{OK: 1}, tally)
+
+		_, tally = limTick(t, shard, limSendOf(limA, 1, 10))
+		require.Equal(t, limTally{Full: 1}, tally)
+		require.Equal(t, [2]int{1, 10}, world.OutboxUse(shard)[limA])
+	})
+
+	t.Run("negative size is clamped to zero", func(t *testing.T) {
+		t.Parallel()
+
+		negSizer := func([]world.SchemaEntry) (func(world.OutboxMessage) int, error) {
+			return func(msg world.OutboxMessage) int {
+				if len((*limNote)(msg.Body).Text) == 0 {
+					return -50
+				}
+
+				return 60
+			}, nil
+		}
+
+		shard := limShard(t, world.OutboxLimits{Bytes: 100, Size: negSizer})
+		_, tally := limTick(t, shard, limSendOf(limA, 1, 1), limSendOf(limA, 1, 0), limSendOf(limA, 1, 1))
+		require.Equal(t, limTally{OK: 2, Full: 1}, tally)
+		require.Equal(t, [2]int{2, 60}, world.OutboxUse(shard)[limA])
+
+		loaded := limShard(t, world.OutboxLimits{Bytes: 100, Size: negSizer})
+		require.NoError(t, loaded.Load(shard.View()))
+		require.Equal(t, [2]int{2, 60}, world.OutboxUse(loaded)[limA])
+	})
 }

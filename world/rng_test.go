@@ -1,6 +1,7 @@
 package world_test
 
 import (
+	"math"
 	"math/rand/v2"
 	"testing"
 
@@ -115,4 +116,20 @@ func TestRNG(t *testing.T) {
 	w.Send(alice, rollCmd{})
 	w.Tick()
 	assert.Equal(t, []rolled{{N: want[2]}}, worldtest.Events[rolled](w), "the aborted tick drew nothing")
+}
+
+func TestRNGChanceNaNDoesNotAdvance(t *testing.T) {
+	t.Parallel()
+
+	r1 := world.NewRNG(11, 22)
+	r2 := world.NewRNG(11, 22)
+
+	assert.False(t, r1.Chance(math.NaN()))
+	assert.False(t, r1.Chance(0))
+	assert.False(t, r1.Chance(-0.5))
+	assert.True(t, r1.Chance(1))
+	assert.True(t, r1.Chance(math.Inf(1)))
+	assert.False(t, r1.Chance(math.Inf(-1)))
+	assert.Equal(t, r2, r1, "boundary and NaN inputs must not advance RNG state")
+	assert.Equal(t, r2.Uint64(), r1.Uint64())
 }

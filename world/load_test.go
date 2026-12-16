@@ -400,3 +400,54 @@ func TestLoadLeavesTheShardUnchangedWhenItFails(t *testing.T) {
 
 	h.finish(t)
 }
+
+type viewProbeSource struct {
+	world.StateView
+
+	self  world.StateView
+	probe func(world.StateView)
+}
+
+func (s viewProbeSource) LoadTable(entry *world.SchemaEntry, into *world.TableLoader) error {
+	s.probe(s.self)
+	return s.StateView.LoadTable(entry, into)
+}
+
+// TestLoadRejectsWrappedSelfViewAccessors checks that every StateView table, singleton, queue and
+// outbox accessor rejects reads while the world it views is being loaded.
+func TestLoadRejectsWrappedSelfViewAccessors(t *testing.T) {
+	t.Parallel()
+
+	target, err := world.New(fuzzModule())
+	require.NoError(t, err)
+
+	other, err := world.New(fuzzModule())
+	require.NoError(t, err)
+
+	_, err = target.Spawn(fzOwner2, fzA{V: 7})
+	require.NoError(t, err)
+
+	before := target.Digest()
+	probes := []struct {
+		name string
+		fn   func(world.StateView)
+	}{
+		{"Tables", func(v world.StateView) { _ = v.Tables() }},
+		{"Table", func(v world.StateView) { _ = v.Table(0) }},
+		{"TableByName", func(v world.StateView) { _, _ = v.TableByName("fz.fzA") }},
+		{"Singletons", func(v world.StateView) { _ = v.Singletons() }},
+		{"Singleton", func(v world.StateView) { _, _ = v.Singleton(0) }},
+		{"Queues", func(v world.StateView) { _ = v.Queues() }},
+		{"Queue", func(v world.StateView) { _ = v.Queue(0) }},
+		{"QueueByName", func(v world.StateView) { _, _ = v.QueueByName("fz.fzShardJob") }},
+		{"Outboxes", func(v world.StateView) { _ = v.Outboxes() }},
+		{"Outbox", func(v world.StateView) { _ = v.Outbox(0) }},
+		{"OutboxByName", func(v world.StateView) { _, _ = v.OutboxByName("fz.fzNote") }},
+	}
+
+	for _, tc := range probes {
+		loadErr := target.Load(viewProbeSource{StateView: other.View(), self: target.View(), probe: tc.fn})
+		require.ErrorIs(t, loadErr, world.ErrInvalidState, tc.name)
+		assert.Equal(t, before, target.Digest(), tc.name)
+	}
+}

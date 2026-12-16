@@ -23,7 +23,9 @@ type typePlan struct {
 	flat bool
 	// pointers is set when the value holds a string, List or Map, so a stale copy pins memory.
 	pointers bool
-	ops      []planOp
+	// done is set once plan has finished walking all fields of this type.
+	done bool
+	ops  []planOp
 }
 
 type opKind uint8
@@ -70,6 +72,7 @@ func (b *planBuilder) plan(t reflect.Type) (*typePlan, error) {
 	b.plans[t] = p
 
 	if err := b.collect(p, t, 0); err != nil {
+		delete(b.plans, t)
 		return nil, err
 	}
 
@@ -79,6 +82,8 @@ func (b *planBuilder) plan(t reflect.Type) (*typePlan, error) {
 	case 1:
 		p.flat = p.ops[0].kind == opMem && p.ops[0].off == 0 && p.ops[0].size == p.size
 	}
+
+	p.done = true
 
 	return p, nil
 }
@@ -127,7 +132,9 @@ func (b *planBuilder) collectArray(p *typePlan, t reflect.Type, off uintptr) err
 	}
 
 	p.ops = append(p.ops, planOp{kind: opArray, off: off, size: t.Elem().Size(), n: t.Len(), elem: elem})
-	p.pointers = p.pointers || elem.pointers
+	// An unfinished elem means t is part of a recursive cycle; in value-closed Go types every
+	// recursive cycle must pass through a List or Map, which holds pointers.
+	p.pointers = p.pointers || elem.pointers || !elem.done
 
 	return nil
 }
@@ -155,13 +162,14 @@ func (b *planBuilder) collectStruct(p *typePlan, t reflect.Type, off uintptr) er
 }
 
 func (b *planBuilder) collectList(p *typePlan, elemType reflect.Type, off uintptr) error {
+	p.pointers = true
+
 	elem, err := b.plan(elemType)
 	if err != nil {
 		return err
 	}
 
 	p.ops = append(p.ops, planOp{kind: opList, off: off, elem: elem})
-	p.pointers = true
 
 	return nil
 }
@@ -171,6 +179,8 @@ func (b *planBuilder) collectMap(p *typePlan, t, keyType, valueType reflect.Type
 	if !ok {
 		return fmt.Errorf("%w: %s is not a Map", ErrInvalidType, t.String())
 	}
+
+	p.pointers = true
 
 	key, err := b.plan(keyType)
 	if err != nil {
@@ -183,7 +193,6 @@ func (b *planBuilder) collectMap(p *typePlan, t, keyType, valueType reflect.Type
 	}
 
 	p.ops = append(p.ops, planOp{kind: opMap, off: off, size: entrySize, key: key, elem: value, valueOff: valueOff})
-	p.pointers = true
 
 	return nil
 }

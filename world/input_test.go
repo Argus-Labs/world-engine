@@ -1,6 +1,7 @@
 package world_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -288,4 +289,46 @@ func TestTickSystemTakesAnySignalFromTheHost(t *testing.T) {
 	res, err = shard.Tick(inputs[:1]...)
 	require.NoError(t, err)
 	assert.Equal(t, world.CodeUnknown, res.Replies[0].Code, "a whole tick takes External signals only")
+}
+
+type nilRejCmd struct{}
+
+type nilRejSystem struct {
+	Cmds world.Cmds[nilRejCmd]
+}
+
+func (s nilRejSystem) Run(world.Tick) {
+	s.Cmds.Each(func(world.Cmd[nilRejCmd]) error {
+		var rej *world.RejectionError
+		return rej
+	})
+}
+
+// TestTypedNilRejectionError checks that a typed-nil *RejectionError is neither reported as a
+// rejection by IsRejection nor turned into CodeRejected by Tick.
+func TestTypedNilRejectionError(t *testing.T) {
+	t.Parallel()
+
+	var nilRej *world.RejectionError
+
+	assert.False(t, world.IsRejection(nilRej))
+	assert.False(t, world.IsRejection(fmt.Errorf("wrapped: %w", nilRej)))
+	assert.True(t, world.IsRejection(world.Reject("nope")))
+	assert.True(t, world.IsRejection(fmt.Errorf("wrapped: %w", world.Reject("nope"))))
+
+	shard, err := world.New(world.Module("nr",
+		world.Command[nilRejCmd](),
+		world.System(nilRejSystem{}),
+	))
+	require.NoError(t, err)
+
+	res, err := shard.Tick(world.Input{
+		Sender: world.PlayerIdentity("alice"),
+		Seq:    1,
+		Body:   nilRejCmd{},
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Replies, 1)
+	assert.Equal(t, world.CodeInternal, res.Replies[0].Code)
+	assert.False(t, world.IsRejection(res.Replies[0].Err))
 }

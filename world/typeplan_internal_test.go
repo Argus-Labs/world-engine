@@ -629,3 +629,46 @@ func TestPlanWalksListsAndMaps(t *testing.T) {
 	assert.NotEqual(t, wantList, listPlan.hash(hashK0, unsafe.Pointer(&relist)))
 	assert.NotEqual(t, wantMap, mapPlan.hash(hashK0, unsafe.Pointer(&redict)))
 }
+
+type tpRecA struct {
+	Kids List[tpRecB]
+}
+
+type tpRecB struct {
+	Pair [2]tpRecA
+}
+
+type tpHopA struct {
+	Wrap [2]tpHopB
+}
+
+type tpHopB struct {
+	Kids List[tpHopC]
+}
+
+type tpHopC struct {
+	Back [2]tpHopA
+}
+
+// TestPlanMutualRecursiveArraysMarkPointers checks that mutually recursive value-closed types
+// passing through fixed arrays mark every type in the cycle as holding pointers, regardless of
+// which type is planned first.
+func TestPlanMutualRecursiveArraysMarkPointers(t *testing.T) {
+	t.Parallel()
+
+	for _, order := range [][]reflect.Type{
+		{reflect.TypeFor[tpRecA](), reflect.TypeFor[tpRecB]()},
+		{reflect.TypeFor[tpRecB](), reflect.TypeFor[tpRecA]()},
+		{reflect.TypeFor[tpHopA](), reflect.TypeFor[tpHopB](), reflect.TypeFor[tpHopC]()},
+		{reflect.TypeFor[tpHopB](), reflect.TypeFor[tpHopC](), reflect.TypeFor[tpHopA]()},
+		{reflect.TypeFor[tpHopC](), reflect.TypeFor[tpHopA](), reflect.TypeFor[tpHopB]()},
+	} {
+		b := newPlanBuilder()
+		for _, typ := range order {
+			p, err := b.plan(typ)
+			require.NoError(t, err)
+			assert.True(t, p.pointers, "type %s in order %v must report pointers", typ.Name(), order)
+			assert.False(t, p.flat, "type %s in order %v must not report flat", typ.Name(), order)
+		}
+	}
+}
