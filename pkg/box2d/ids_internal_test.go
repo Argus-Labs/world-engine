@@ -46,18 +46,6 @@ func TestChainID_Pack(t *testing.T) {
 	require.Zero(t, PackChainID(ChainID{}))
 }
 
-func TestJointID_PackUnpack(t *testing.T) {
-	t.Parallel()
-
-	id := JointID{index1: -123, world0: 5, generation: 255}
-	x := PackJointID(id)
-	require.Equal(t, id, UnpackJointID(x))
-
-	null := JointID{}
-	require.True(t, null.IsNull())
-	require.False(t, null.IsNonNull())
-}
-
 // TestOracleContactID_CReference checks b2StoreContactId (include/box2d/id.h)
 // against the C layout directly on ContactID's fields.
 func TestOracleContactID_CReference(t *testing.T) {

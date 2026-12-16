@@ -384,7 +384,6 @@ func TestPromoteTouchingContactsGraphAndIslandMerge(t *testing.T) {
 	tassert.Equal(t, awakeSet, isl.setIndex)
 	require.Len(t, isl.bodies, 3)
 	require.Len(t, isl.contacts, 2)
-	tassert.Empty(t, isl.joints)
 	tassert.Equal(t, 0, isl.constraintRemoveCount)
 
 	// Island body list walk is consistent with body bookkeeping.
@@ -896,7 +895,7 @@ func TestDeterminismTwoWorldsIdenticalState(t *testing.T) {
 	// graph slots.
 	require.Equal(t, w1.contacts, w2.contacts)
 
-	// Island arrays (bodies, contact links, joint links) are identical.
+	// Island arrays (bodies, contact links) are identical.
 	require.Equal(t, w1.islands, w2.islands)
 
 	// Bodies carry identical island/contact bookkeeping.

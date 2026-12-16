@@ -1,7 +1,6 @@
 // Ported to Go from Box2D v3.2.0 (https://github.com/erincatto/box2d) — file src/island.h, src/island.c.
 //
-// Island link/unlink for contacts, island splitting (E7) and joint
-// link/unlink (E8) are ported.
+// Island link/unlink for contacts and island splitting (E7) are ported.
 //
 // Deviations from upstream:
 //   - b2ValidateIsland is ported behind debugAsserts (upstream compiles it
@@ -18,16 +17,8 @@ type contactLink struct {
 	bodyIDB   int
 }
 
-// jointLink is cached joint data stored in the island for fast contiguous
-// iteration (upstream b2JointLink).
-type jointLink struct {
-	jointID int
-	bodyIDA int
-	bodyIDB int
-}
-
-// island is a persistent island for awake bodies, joints, and contacts
-// (upstream b2Island). Contacts are touching. Contacts and joints may connect
+// island is a persistent island for awake bodies and contacts
+// (upstream b2Island). Contacts are touching. Contacts may connect
 // to static bodies, but static bodies are not in the island.
 // https://en.wikipedia.org/wiki/Component_(graph_theory)
 // https://en.wikipedia.org/wiki/Dynamic_connectivity
@@ -47,11 +38,10 @@ type island struct {
 	// Body ids in this island.
 	bodies []int
 
-	// Contacts and joints that belong to this island. May connect to static
+	// Contacts that belong to this island. May connect to static
 	// bodies not in the island. Each link has the two body ids so that
-	// splitIsland's union-find pass never needs to touch contact/joint.
+	// splitIsland's union-find pass never needs to touch contact.
 	contacts []contactLink
-	joints   []jointLink
 }
 
 // islandSim is used to move islands across solver sets (upstream b2IslandSim).
@@ -81,7 +71,6 @@ func (w *World) createIsland(setIndex int) *island {
 	isl.islandID = islandID
 	isl.bodies = nil
 	isl.contacts = nil
-	isl.joints = nil
 	isl.constraintRemoveCount = 0
 
 	set.islandSims = append(set.islandSims, islandSim{islandID: islandID})
@@ -112,7 +101,6 @@ func (w *World) destroyIsland(islandID int) {
 	// Free island and id (preserve island revision)
 	isl.bodies = nil
 	isl.contacts = nil
-	isl.joints = nil
 	isl.constraintRemoveCount = 0
 	isl.localIndex = NullIndex
 	isl.islandID = NullIndex
@@ -174,17 +162,6 @@ func (w *World) mergeIslands(islandIDA, islandIDB int) int {
 			c.islandID = bigIslandID
 			c.islandIndex = len(bigIsland.contacts)
 			bigIsland.contacts = append(bigIsland.contacts, link)
-		}
-	}
-
-	// Migrate joints from smaller island to larger island
-	if len(smallIsland.joints) > 0 {
-		for i := range smallIsland.joints {
-			link := smallIsland.joints[i]
-			j := &w.joints[link.jointID]
-			j.islandID = bigIslandID
-			j.islandIndex = len(bigIsland.joints)
-			bigIsland.joints = append(bigIsland.joints, link)
 		}
 	}
 
@@ -288,84 +265,6 @@ func (w *World) unlinkContact(c *contact) {
 	w.validateIsland(islandID)
 }
 
-// addJointToIsland adds a joint to an island (upstream static
-// b2AddJointToIsland).
-func (w *World) addJointToIsland(islandID int, j *joint) {
-	assert(j.islandID == NullIndex)
-	assert(j.islandIndex == NullIndex)
-
-	isl := &w.islands[islandID]
-
-	j.islandID = islandID
-	j.islandIndex = len(isl.joints)
-
-	link := jointLink{
-		jointID: j.jointID,
-		bodyIDA: j.edges[0].bodyID,
-		bodyIDB: j.edges[1].bodyID,
-	}
-	isl.joints = append(isl.joints, link)
-
-	w.validateIsland(islandID)
-}
-
-// linkJoint links a joint into the island graph, merging islands as needed
-// (upstream b2LinkJoint).
-func (w *World) linkJoint(j *joint) {
-	bodyA := &w.bodies[j.edges[0].bodyID]
-	bodyB := &w.bodies[j.edges[1].bodyID]
-
-	assert(bodyA.bodyType == DynamicBody || bodyB.bodyType == DynamicBody)
-
-	if bodyA.setIndex == awakeSet && bodyB.setIndex >= firstSleepingSet {
-		w.wakeSolverSet(bodyB.setIndex)
-	} else if bodyB.setIndex == awakeSet && bodyA.setIndex >= firstSleepingSet {
-		w.wakeSolverSet(bodyA.setIndex)
-	}
-
-	islandIDA := bodyA.islandID
-	islandIDB := bodyB.islandID
-
-	assert(islandIDA != NullIndex || islandIDB != NullIndex)
-
-	// Merge islands. This will destroy one of the islands.
-	finalIslandID := w.mergeIslands(islandIDA, islandIDB)
-
-	// Add joint the island that survived
-	w.addJointToIsland(finalIslandID, j)
-}
-
-// unlinkJoint unlinks a joint from its island
-// (upstream b2UnlinkJoint).
-func (w *World) unlinkJoint(j *joint) {
-	if j.islandID == NullIndex {
-		return
-	}
-
-	// remove from island
-	islandID := j.islandID
-	isl := &w.islands[islandID]
-
-	removeIndex := j.islandIndex
-	assert(0 <= removeIndex && removeIndex < len(isl.joints))
-	assert(isl.joints[removeIndex].jointID == j.jointID)
-
-	movedIndex := removeSwap(&isl.joints, removeIndex)
-	if movedIndex != NullIndex {
-		// Fix islandIndex on the joint that was swapped into removeIndex
-		movedLink := &isl.joints[removeIndex]
-		movedJoint := &w.joints[movedLink.jointID]
-		assert(movedJoint.islandIndex == movedIndex)
-		movedJoint.islandIndex = removeIndex
-	}
-
-	j.islandID = NullIndex
-	j.islandIndex = NullIndex
-	isl.constraintRemoveCount++
-
-	w.validateIsland(islandID)
-}
-
 // islandFindParent finds the parent of a node. Uses path halving to speed up
 // further queries (upstream b2IslandFindParent).
 func islandFindParent(parents []int, node int) int {
@@ -381,9 +280,9 @@ func islandFindParent(parents []int, node int) int {
 }
 
 // islandUnion connects the components containing node1 and node2. Uses rank
-// to keep the tree balanced. Tracks per-component contact and joint counts
+// to keep the tree balanced. Tracks per-component contact counts
 // (upstream b2IslandUnion).
-func islandUnion(parents, ranks []int, node1, node2 int, contactCounts, jointCounts []int) {
+func islandUnion(parents, ranks []int, node1, node2 int, contactCounts []int) {
 	root1 := islandFindParent(parents, node1)
 
 	root2 := islandFindParent(parents, node2)
@@ -392,26 +291,23 @@ func islandUnion(parents, ranks []int, node1, node2 int, contactCounts, jointCou
 		case ranks[root1] < ranks[root2]:
 			parents[root1] = root2
 			contactCounts[root2] += contactCounts[root1]
-			jointCounts[root2] += jointCounts[root1]
 		case ranks[root1] > ranks[root2]:
 			parents[root2] = root1
 			contactCounts[root1] += contactCounts[root2]
-			jointCounts[root1] += jointCounts[root2]
 		default:
 			parents[root2] = root1
 			ranks[root1]++
 			contactCounts[root1] += contactCounts[root2]
-			jointCounts[root1] += jointCounts[root2]
 		}
 	}
 }
 
 // splitIsland splits an island into connected components using union-find
-// over the island body/contact/joint links (upstream b2SplitIsland).
+// over the island body/contact links (upstream b2SplitIsland).
 //
 // This is called during the solve while islands are not being touched. It
 // uses union find and touches a lot of memory, so it can be slow.
-// Note: contacts/joints connected to static bodies must belong to an island
+// Note: contacts connected to static bodies must belong to an island
 // but don't affect island connectivity.
 // Note: static bodies are never in an island.
 func (w *World) splitIsland(baseID int) {
@@ -429,23 +325,18 @@ func (w *World) splitIsland(baseID int) {
 	baseContactCount := len(baseIsland.contacts)
 	baseContacts := baseIsland.contacts
 
-	baseJointCount := len(baseIsland.joints)
-	baseJoints := baseIsland.joints
-
 	alloc := &w.arena
 
-	// Allocate contactCounts and jointCounts before ranks so ranks can be
+	// Allocate contactCounts before ranks so ranks can be
 	// freed first (LIFO arena upstream).
 	parents := alloc.allocInts(&alloc.splitParents, baseBodyCount)
 	contactCounts := alloc.allocInts(&alloc.splitContactCounts, baseBodyCount)
-	jointCounts := alloc.allocInts(&alloc.splitJointCounts, baseBodyCount)
 
 	ranks := alloc.allocInts(&alloc.splitRanks, baseBodyCount)
 	for i := range baseBodyCount {
 		parents[i] = i
 		ranks[i] = 0
 		contactCounts[i] = 0
-		jointCounts[i] = 0
 	}
 
 	bodies := w.bodies
@@ -461,7 +352,7 @@ func (w *World) splitIsland(baseID int) {
 
 		// Only connect non-static bodies
 		if islandIndexA != NullIndex && islandIndexB != NullIndex {
-			islandUnion(parents, ranks, islandIndexA, islandIndexB, contactCounts, jointCounts)
+			islandUnion(parents, ranks, islandIndexA, islandIndexB, contactCounts)
 			root := islandFindParent(parents, islandIndexA)
 			contactCounts[root]++
 		} else {
@@ -472,31 +363,6 @@ func (w *World) splitIsland(baseID int) {
 
 			root := islandFindParent(parents, islandIndex)
 			contactCounts[root]++
-		}
-	}
-
-	// Union over joints, tracking per-component joint counts
-	for i := range baseJointCount {
-		bodyIDA := baseJoints[i].bodyIDA
-		bodyIDB := baseJoints[i].bodyIDB
-		bodyA := &bodies[bodyIDA]
-		bodyB := &bodies[bodyIDB]
-		islandIndexA := bodyA.islandIndex
-		islandIndexB := bodyB.islandIndex
-
-		// Only connect non-static bodies
-		if islandIndexA != NullIndex && islandIndexB != NullIndex {
-			islandUnion(parents, ranks, islandIndexA, islandIndexB, contactCounts, jointCounts)
-			root := islandFindParent(parents, islandIndexA)
-			jointCounts[root]++
-		} else {
-			islandIndex := islandIndexB
-			if islandIndexA != NullIndex {
-				islandIndex = islandIndexA
-			}
-
-			root := islandFindParent(parents, islandIndex)
-			jointCounts[root]++
 		}
 	}
 
@@ -517,18 +383,16 @@ func (w *World) splitIsland(baseID int) {
 	if componentCount == 1 {
 		baseIsland.constraintRemoveCount = 0
 
-		alloc.freeInts(&alloc.splitJointCounts)
 		alloc.freeInts(&alloc.splitContactCounts)
 		alloc.freeInts(&alloc.splitParents)
 
 		return
 	}
 
-	// Detach body/contact/joint arrays from the base island so destroyIsland
+	// Detach body/contact arrays from the base island so destroyIsland
 	// won't touch them.
 	baseIsland.bodies = nil
 	baseIsland.contacts = nil
-	baseIsland.joints = nil
 
 	// Nil so code below doesn't accidentally use this.
 	baseIsland = nil
@@ -542,7 +406,6 @@ func (w *World) splitIsland(baseID int) {
 
 	componentBodyCounts := alloc.allocInts(&alloc.splitComponentBodyCounts, componentCount)
 	componentContactCounts := alloc.allocInts(&alloc.splitComponentContactCounts, componentCount)
-	componentJointCounts := alloc.allocInts(&alloc.splitComponentJointCounts, componentCount)
 	islandCount := 0
 
 	// Find the root body for each body and create islands as needed.
@@ -553,7 +416,6 @@ func (w *World) splitIsland(baseID int) {
 			rootMap[rootIndex] = islandCount
 			componentBodyCounts[islandCount] = 0
 			componentContactCounts[islandCount] = contactCounts[rootIndex]
-			componentJointCounts[islandCount] = jointCounts[rootIndex]
 			islandCount++
 		}
 
@@ -565,7 +427,7 @@ func (w *World) splitIsland(baseID int) {
 	// Map from new island index to island id
 	islandIDs := alloc.allocInts(&alloc.splitIslandIDs, islandCount)
 
-	// Create new islands and reserve body/contact/joint arrays
+	// Create new islands and reserve body/contact arrays
 	for i := range islandCount {
 		// WARNING: this invalidates the baseIsland pointer
 		newIsland := w.createIsland(awakeSet)
@@ -574,7 +436,6 @@ func (w *World) splitIsland(baseID int) {
 		// Reserve arrays to avoid wasteful growth.
 		newIsland.bodies = make([]int, 0, componentBodyCounts[i])
 		newIsland.contacts = make([]contactLink, 0, componentContactCounts[i])
-		newIsland.joints = make([]jointLink, 0, componentJointCounts[i])
 	}
 
 	// Assign bodies to new islands
@@ -613,27 +474,6 @@ func (w *World) splitIsland(baseID int) {
 		targetIsland.contacts = append(targetIsland.contacts, link)
 	}
 
-	// Assign joints to the island of their bodies
-	for i := range baseJointCount {
-		link := baseJoints[i]
-		j := &w.joints[link.jointID]
-
-		// Static bodies don't have an island id.
-		bodyA := &w.bodies[link.bodyIDA]
-		bodyB := &w.bodies[link.bodyIDB]
-
-		targetIslandID := bodyB.islandID
-		if bodyA.islandID != NullIndex {
-			targetIslandID = bodyA.islandID
-		}
-
-		targetIsland := &w.islands[targetIslandID]
-		j.islandID = targetIslandID
-		j.islandIndex = len(targetIsland.joints)
-
-		targetIsland.joints = append(targetIsland.joints, link)
-	}
-
 	// Destroy the base island
 	w.destroyIsland(baseID)
 
@@ -642,11 +482,9 @@ func (w *World) splitIsland(baseID int) {
 
 	// Free arena items in LIFO order
 	alloc.freeInts(&alloc.splitIslandIDs)
-	alloc.freeInts(&alloc.splitComponentJointCounts)
 	alloc.freeInts(&alloc.splitComponentContactCounts)
 	alloc.freeInts(&alloc.splitComponentBodyCounts)
 	alloc.freeInts(&alloc.splitRootMap)
-	alloc.freeInts(&alloc.splitJointCounts)
 	alloc.freeInts(&alloc.splitContactCounts)
 	alloc.freeInts(&alloc.splitParents)
 }
@@ -688,18 +526,6 @@ func (w *World) validateIsland(islandID int) {
 			assert(c.setIndex == isl.setIndex)
 			assert(c.islandID == islandID)
 			assert(c.islandIndex == i)
-		}
-	}
-
-	if len(isl.joints) > 0 {
-		assert(len(isl.joints) <= getIDCount(&w.jointIDPool))
-
-		for i := range isl.joints {
-			link := &isl.joints[i]
-			j := &w.joints[link.jointID]
-			assert(j.setIndex == isl.setIndex)
-			assert(j.islandID == islandID)
-			assert(j.islandIndex == i)
 		}
 	}
 }

@@ -82,10 +82,6 @@ type body struct {
 
 	headChainID int
 
-	// [31 : jointId | 1 : edgeIndex]
-	headJointKey int
-	jointCount   int
-
 	// All enabled dynamic and kinematic bodies are in an island.
 	islandID int
 
@@ -304,7 +300,6 @@ func (w *World) removeBodyFromIsland(b *body) {
 	if len(isl.bodies) == 0 {
 		// Destroy empty island
 		assert(len(isl.contacts) == 0)
-		assert(len(isl.joints) == 0)
 
 		// Free the island
 		w.destroyIsland(isl.islandID)
@@ -462,8 +457,6 @@ func (w *World) CreateBody(def *BodyDef) BodyID {
 	b.headChainID = NullIndex
 	b.headContactKey = NullIndex
 	b.contactCount = 0
-	b.headJointKey = NullIndex
-	b.jointCount = 0
 	b.islandID = NullIndex
 	b.islandIndex = NullIndex
 	b.bodyMoveIndex = NullIndex
@@ -489,7 +482,7 @@ func (w *World) CreateBody(def *BodyDef) BodyID {
 // wakeBody wakes a body's solver set if it is sleeping and reports whether
 // anything was woken (upstream b2WakeBody).
 //
-// Careful calling this because it can invalidate body, state, joint, and
+// Careful calling this because it can invalidate body, state, and
 // contact pointers.
 //
 //nolint:unparam // the bool result mirrors the upstream signature; E6+ call sites use it.
@@ -504,9 +497,9 @@ func (w *World) wakeBody(b *body) bool {
 	return false
 }
 
-// DestroyBody destroys a rigid body given an id. This destroys all shapes and
-// joints attached to the body. Do not keep references to the associated
-// shapes and joints (upstream b2DestroyBody).
+// DestroyBody destroys a rigid body given an id. This destroys all shapes
+// attached to the body. Do not keep references to the associated
+// shapes (upstream b2DestroyBody).
 func (w *World) DestroyBody(bodyID BodyID) {
 	if w.locked {
 		assert(false)
@@ -525,19 +518,6 @@ func (w *World) DestroyBody(bodyID BodyID) {
 
 	// Wake bodies attached to this body, even if this body is static.
 	wakeBodies := true
-
-	// Destroy the attached joints
-	edgeKey := b.headJointKey
-	for edgeKey != NullIndex {
-		jointID := edgeKey >> 1
-		edgeIndex := edgeKey & 1
-
-		j := &w.joints[jointID]
-		edgeKey = j.edges[edgeIndex].nextKey
-
-		// Careful because this modifies the list being traversed
-		w.destroyJointInternal(j, wakeBodies)
-	}
 
 	// Destroy all contacts attached to this body.
 	w.destroyBodyContacts(b, wakeBodies)
@@ -1066,34 +1046,21 @@ func (w *World) BodyType(bodyID BodyID) BodyType {
 // setting (upstream b2Body_SetType).
 //
 // This should follow similar steps as you would get destroying and recreating
-// the body, shapes, and joints. Contacts are difficult to preserve because
+// the body and shapes. Contacts are difficult to preserve because
 // the broad-phase pairs change, so upstream just destroys them.
 //
 // Revised steps (upstream comment):
 //  1. Skip disabled bodies
 //  2. Destroy all contacts on the body
 //  3. Wake the body
-//  4. For all joints attached to the body
-//     - wake attached bodies
-//     - remove from island
-//     - move to static set temporarily
-//  5. Change the body type and transfer the body
-//  6. If the body was static
+//  4. Change the body type and transfer the body
+//  5. If the body was static
 //     - create an island for the body
 //     Else if the body is becoming static
 //     - remove it from the island
-//  7. For all joints
-//     - if either body is non-static
-//     - link into island
-//     - transfer to constraint graph
-//  8. For all shapes
+//  6. For all shapes
 //     - Destroy proxy in old tree
 //     - Create proxy in new tree
-//
-// Notes:
-//   - the implementation below tries to minimize the number of predicates, so
-//     some operations may have no effect, such as transferring a joint to the
-//     same set
 func (w *World) SetBodyType(bodyID BodyID, bodyType BodyType) {
 	b := w.getBodyFullID(bodyID)
 
@@ -1129,41 +1096,7 @@ func (w *World) SetBodyType(bodyID BodyID, bodyType BodyType) {
 	// will also wake all bodies in the same sleeping solver set.
 	w.wakeBody(b)
 
-	// Stage 4: move joints to temporary storage
-	staticSolverSet := &w.solverSets[staticSet]
-
-	jointKey := b.headJointKey
-	for jointKey != NullIndex {
-		jointID := jointKey >> 1
-		edgeIndex := jointKey & 1
-
-		j := &w.joints[jointID]
-		jointKey = j.edges[edgeIndex].nextKey
-
-		// Joint may be disabled by other body
-		if j.setIndex == disabledSet {
-			continue
-		}
-
-		// Wake attached bodies. The wakeBody call above does not wake bodies
-		// attached to a static body. But it is necessary because the body may
-		// have no joints.
-		bodyA := &w.bodies[j.edges[0].bodyID]
-		bodyB := &w.bodies[j.edges[1].bodyID]
-		w.wakeBody(bodyA)
-		w.wakeBody(bodyB)
-
-		// Remove joint from island
-		w.unlinkJoint(j)
-
-		// It is necessary to transfer all joints to the static set so they
-		// can be added to the constraint graph below and acquire consistent
-		// colors.
-		jointSourceSet := &w.solverSets[j.setIndex]
-		w.transferJoint(staticSolverSet, jointSourceSet, j)
-	}
-
-	// Stage 5: change the body type and transfer body
+	// Stage 4: change the body type and transfer body
 	b.bodyType = bodyType
 
 	if bodyType == DynamicBody {
@@ -1172,6 +1105,7 @@ func (w *World) SetBodyType(bodyID BodyID, bodyType BodyType) {
 		b.flags &^= dynamicFlag
 	}
 
+	staticSolverSet := &w.solverSets[staticSet]
 	awakeSolverSet := &w.solverSets[awakeSet]
 	sourceSet := &w.solverSets[b.setIndex]
 
@@ -1183,7 +1117,7 @@ func (w *World) SetBodyType(bodyID BodyID, bodyType BodyType) {
 	// Transfer body
 	w.transferBody(targetSet, sourceSet, b)
 
-	// Stage 6: update island participation for the body
+	// Stage 5: update island participation for the body
 	if originalType == StaticBody {
 		// Create island for body
 		w.createIslandForBody(awakeSet, b)
@@ -1192,36 +1126,7 @@ func (w *World) SetBodyType(bodyID BodyID, bodyType BodyType) {
 		w.removeBodyFromIsland(b)
 	}
 
-	// Stage 7: Transfer joints to the target set
-	jointKey = b.headJointKey
-	for jointKey != NullIndex {
-		jointID := jointKey >> 1
-		edgeIndex := jointKey & 1
-
-		j := &w.joints[jointID]
-
-		jointKey = j.edges[edgeIndex].nextKey
-
-		// Joint may be disabled by other body
-		if j.setIndex == disabledSet {
-			continue
-		}
-
-		// All joints were transferred to the static set in an earlier stage
-		assert(j.setIndex == staticSet)
-
-		bodyA := &w.bodies[j.edges[0].bodyID]
-		bodyB := &w.bodies[j.edges[1].bodyID]
-
-		assert(bodyA.setIndex == staticSet || bodyA.setIndex == awakeSet)
-		assert(bodyB.setIndex == staticSet || bodyB.setIndex == awakeSet)
-
-		if bodyA.bodyType == DynamicBody || bodyB.bodyType == DynamicBody {
-			w.transferJoint(awakeSolverSet, staticSolverSet, j)
-		}
-	}
-
-	// Recreate shape proxies in broadphase
+	// Stage 6: recreate shape proxies in broadphase
 	transform := w.getBodyTransformQuick(b)
 
 	shapeID := b.headShapeID
@@ -1232,30 +1137,6 @@ func (w *World) SetBodyType(bodyID BodyID, bodyType BodyType) {
 
 		forcePairCreation := true
 		createShapeProxy(s, &w.broadPhase, bodyType, transform, forcePairCreation)
-	}
-
-	// Relink all joints
-	jointKey = b.headJointKey
-	for jointKey != NullIndex {
-		jointID := jointKey >> 1
-		edgeIndex := jointKey & 1
-
-		j := &w.joints[jointID]
-		jointKey = j.edges[edgeIndex].nextKey
-
-		otherEdgeIndex := edgeIndex ^ 1
-		otherBodyID := j.edges[otherEdgeIndex].bodyID
-		otherBody := &w.bodies[otherBodyID]
-
-		if otherBody.setIndex == disabledSet {
-			continue
-		}
-
-		if b.bodyType != DynamicBody && otherBody.bodyType != DynamicBody {
-			continue
-		}
-
-		w.linkJoint(j)
 	}
 
 	// Body type affects the mass
@@ -1436,10 +1317,6 @@ func (w *World) EnableBodySleep(bodyID BodyID, enableSleep bool) {
 
 // DisableBody disables a body by removing it completely from the simulation.
 // This is expensive (upstream b2Body_Disable).
-//
-// Disabling a body requires a lot of detailed bookkeeping, but it is a
-// valuable feature. The most challenging aspect is that joints may connect to
-// bodies that are not disabled.
 func (w *World) DisableBody(bodyID BodyID) {
 	if w.locked {
 		assert(false)
@@ -1459,32 +1336,8 @@ func (w *World) DisableBody(bodyID BodyID) {
 	// The current solver set of the body
 	set := &w.solverSets[b.setIndex]
 
-	// Disabled bodies and connected joints are moved to the disabled set
+	// Disabled bodies are moved to the disabled set
 	disabled := &w.solverSets[disabledSet]
-
-	// Unlink joints and transfer them to the disabled set
-	jointKey := b.headJointKey
-	for jointKey != NullIndex {
-		jointID := jointKey >> 1
-		edgeIndex := jointKey & 1
-
-		j := &w.joints[jointID]
-		jointKey = j.edges[edgeIndex].nextKey
-
-		// joint may already be disabled by other body
-		if j.setIndex == disabledSet {
-			continue
-		}
-
-		assert(j.setIndex == set.setIndex || set.setIndex == staticSet)
-
-		// Remove joint from island
-		w.unlinkJoint(j)
-
-		// Transfer joint to disabled set
-		jointSet := &w.solverSets[j.setIndex]
-		w.transferJoint(disabled, jointSet, j)
-	}
 
 	// Remove shapes from broad-phase
 	shapeID := b.headShapeID
@@ -1545,49 +1398,6 @@ func (w *World) EnableBody(bodyID BodyID) {
 
 	if setID != staticSet {
 		w.createIslandForBody(setID, b)
-	}
-
-	// Transfer joints. If the other body is disabled, don't transfer.
-	// If the other body is sleeping, wake it.
-	jointKey := b.headJointKey
-	for jointKey != NullIndex {
-		jointID := jointKey >> 1
-		edgeIndex := jointKey & 1
-
-		j := &w.joints[jointID]
-		assert(j.setIndex == disabledSet)
-		assert(j.islandID == NullIndex)
-
-		jointKey = j.edges[edgeIndex].nextKey
-
-		bodyA := &w.bodies[j.edges[0].bodyID]
-		bodyB := &w.bodies[j.edges[1].bodyID]
-
-		if bodyA.setIndex == disabledSet || bodyB.setIndex == disabledSet {
-			// one body is still disabled
-			continue
-		}
-
-		// Transfer joint first
-		var jointSetID int
-
-		switch {
-		case bodyA.setIndex == staticSet && bodyB.setIndex == staticSet:
-			jointSetID = staticSet
-		case bodyA.setIndex == staticSet:
-			jointSetID = bodyB.setIndex
-		default:
-			jointSetID = bodyA.setIndex
-		}
-
-		jointSet := &w.solverSets[jointSetID]
-		w.transferJoint(jointSet, disabled, j)
-
-		// Now that the joint is in the correct set, it can be linked in the
-		// island.
-		if jointSetID != staticSet {
-			w.linkJoint(j)
-		}
 	}
 
 	w.validateSolverSets()
@@ -1709,67 +1519,11 @@ func (w *World) BodyShapes(bodyID BodyID, shapeArray []ShapeID) int {
 	return shapeCount
 }
 
-// BodyJointCount returns the number of joints on this body
-// (upstream b2Body_GetJointCount).
-func (w *World) BodyJointCount(bodyID BodyID) int {
-	b := w.getBodyFullID(bodyID)
-	return b.jointCount
-}
-
-// BodyJoints fills jointArray with the joint ids for all joints on this body,
-// up to len(jointArray), and returns the number of ids stored
-// (upstream b2Body_GetJoints).
-func (w *World) BodyJoints(bodyID BodyID, jointArray []JointID) int {
-	b := w.getBodyFullID(bodyID)
-	jointKey := b.headJointKey
-
-	jointCount := 0
-	for jointKey != NullIndex && jointCount < len(jointArray) {
-		jointID := jointKey >> 1
-		edgeIndex := jointKey & 1
-
-		j := &w.joints[jointID]
-
-		jointArray[jointCount] = JointID{index1: int32(jointID + 1), world0: bodyID.world0, generation: j.generation}
-		jointCount++
-
-		jointKey = j.edges[edgeIndex].nextKey
-	}
-
-	return jointCount
-}
-
-// shouldBodiesCollide reports whether two bodies should collide, considering
-// joints with collideConnected == false (upstream b2ShouldBodiesCollide).
-func (w *World) shouldBodiesCollide(bodyA, bodyB *body) bool {
+// shouldBodiesCollide reports whether two bodies should collide
+// (upstream b2ShouldBodiesCollide).
+func (*World) shouldBodiesCollide(bodyA, bodyB *body) bool {
 	if bodyA.bodyType != DynamicBody && bodyB.bodyType != DynamicBody {
 		return false
-	}
-
-	var (
-		jointKey    int
-		otherBodyID int
-	)
-
-	if bodyA.jointCount < bodyB.jointCount {
-		jointKey = bodyA.headJointKey
-		otherBodyID = bodyB.id
-	} else {
-		jointKey = bodyB.headJointKey
-		otherBodyID = bodyA.id
-	}
-
-	for jointKey != NullIndex {
-		jointID := jointKey >> 1
-		edgeIndex := jointKey & 1
-		otherEdgeIndex := edgeIndex ^ 1
-
-		j := &w.joints[jointID]
-		if !j.collideConnected && j.edges[otherEdgeIndex].bodyID == otherBodyID {
-			return false
-		}
-
-		jointKey = j.edges[edgeIndex].nextKey
 	}
 
 	return true

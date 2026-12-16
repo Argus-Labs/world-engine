@@ -436,7 +436,6 @@ func (w *World) Step(timeStep float64, subStepCount int) {
 	w.sensorBeginEvents = w.sensorBeginEvents[:0]
 	w.contactBeginEvents = w.contactBeginEvents[:0]
 	w.contactHitEvents = w.contactHitEvents[:0]
-	w.jointEvents = w.jointEvents[:0]
 
 	if timeStep == 0.0 {
 		// Swap end event array buffers
@@ -578,18 +577,4 @@ func (w *World) ContactEvents() ContactEvents {
 		EndEvents:   w.contactEndEvents[endEventArrayIndex],
 		HitEvents:   w.contactHitEvents,
 	}
-}
-
-// JointEvents returns the joint events for the current time step. The event
-// data is transient — do not store references (upstream
-// b2World_GetJointEvents).
-func (w *World) JointEvents() JointEvents {
-	w.panicIfPoisoned()
-	assert(!w.locked)
-
-	if w.locked {
-		return JointEvents{}
-	}
-
-	return JointEvents{JointEvents: w.jointEvents}
 }

@@ -164,12 +164,4 @@ func TestDefaultEnumOrdinals(t *testing.T) {
 	assert.Equal(t, box2d.PolygonShape, box2d.ShapeType(3))
 	assert.Equal(t, box2d.ChainSegmentShape, box2d.ShapeType(4))
 	assert.Equal(t, box2d.ShapeTypeCount, box2d.ShapeType(5))
-
-	assert.Equal(t, box2d.DistanceJoint, box2d.JointType(0))
-	assert.Equal(t, box2d.FilterJoint, box2d.JointType(1))
-	assert.Equal(t, box2d.MotorJoint, box2d.JointType(2))
-	assert.Equal(t, box2d.PrismaticJoint, box2d.JointType(3))
-	assert.Equal(t, box2d.RevoluteJoint, box2d.JointType(4))
-	assert.Equal(t, box2d.WeldJoint, box2d.JointType(5))
-	assert.Equal(t, box2d.WheelJoint, box2d.JointType(6))
 }

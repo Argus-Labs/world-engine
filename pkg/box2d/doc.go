@@ -1,8 +1,8 @@
 // Package box2d is a native Go port of Box2D v3.2.0, the 2D physics engine
 // by Erin Catto (https://github.com/erincatto/box2d).
 //
-// The port targets full Box2D v3 feature parity: rigid bodies, the v3
-// TGS-soft solver with sub-stepping, all shape types, all seven joint types,
+// The port targets Box2D v3 rigid-body physics: rigid bodies, the v3
+// TGS-soft solver with sub-stepping, all shape types,
 // sensors, continuous collision (bullets), and world queries. Source files
 // mirror the upstream C files one-to-one so changes can be diffed against
 // upstream mechanically. Portions of the collision code are seeded from the
@@ -12,7 +12,7 @@
 //
 //   - All arithmetic is float64 (upstream is float32).
 //   - Worlds are values returned by NewWorld, not entries in a global
-//     registry; every b2World_*/b2Body_*/b2Shape_*/b2Joint_* function is a
+//     registry; every b2World_*/b2Body_*/b2Shape_* function is a
 //     method on *World.
 //   - The upstream task system is ported as an internal goroutine pool
 //     (worker_pool.go): WorldDef.WorkerCount selects how many workers
@@ -94,8 +94,8 @@
 //
 // The package ships a committed CPU profile, default.pgo, merged from the
 // step benchmarks in bench_test.go (mixed-shape rain at 1000 and 5000
-// bodies at WorkerCount 1 and the full core count; the pyramid stack and
-// the jointed chain at WorkerCount 1). Go applies PGO where the final binary is built,
+// bodies at WorkerCount 1 and the full core count, plus the pyramid stack
+// at WorkerCount 1). Go applies PGO where the final binary is built,
 // so the file does not act on this package by itself: library consumers who
 // want PGO-shaped codegen for the engine put a profile named default.pgo in
 // their own main package directory (ideally collected from production runs

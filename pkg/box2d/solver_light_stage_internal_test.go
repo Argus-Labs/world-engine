@@ -1,24 +1,21 @@
-// Coverage for the LIGHT per-color solver stages: prepare joints, prepare
-// contacts, warm start, apply restitution and store impulses. They dispatch at
+// Coverage for the LIGHT per-color solver stages: prepare contacts, warm
+// start, apply restitution and store impulses. They dispatch at
 // solverLightColorGrain (1024) rather than solverColorGrain (32), so a color
 // needs 2*solverLightColorGrain items before forRangeWorkers engages a second
 // worker — an order of magnitude more than any other test scene reaches. Every
-// other suite therefore runs these five stages inline on the dispatching
+// other suite therefore runs these four stages inline on the dispatching
 // goroutine, which leaves their parallel path untested (including under -race).
 //
 // The scene below exists solely to cross that threshold. Its construction
-// leans on the graph-coloring rule in addContactToGraph/addJointToGraph: a
+// leans on the graph-coloring rule in addContactToGraph: a
 // constraint between a static and a dynamic body claims only the DYNAMIC
 // body's bit in the color's body set, so any number of constraints sharing one
 // static body still pack into a single color as long as their dynamic ends are
-// distinct. Thousands of separate boxes resting on one ground, plus thousands
-// of separate pendulum bobs on static anchors, therefore all land in the same
-// color — which is what the light stages measure.
+// distinct. Thousands of separate boxes resting on one ground therefore all
+// land in the same color — which is what the light stages measure.
 //
 // This file is an internal test so the premise can be asserted against the
-// constraint graph directly (Counters().ColorCounts sums joints and contacts,
-// but prepare-joints reads only jointSims and restitution/store-impulses read
-// only contactSims, so the sum is not enough). It also exports the builder and
+// constraint graph directly. It also exports the builder and
 // the grain to the external golden test package, which runs the scene through
 // the serial-vs-parallel byte-identity check
 // (TestWorkerStressLightStageColorMatchesSerial in golden_workers_test.go).
@@ -36,17 +33,15 @@ import (
 const SolverLightColorGrainForTest = solverLightColorGrain
 
 const (
-	// lightStageColorItems is the number of constraints of EACH kind (ground
-	// contacts and pendulum joints) the scene puts into one color. It must
-	// exceed 2*solverLightColorGrain on its own, not summed, because the
-	// prepare-joints stage sees only the joints and the prepare-contacts,
-	// restitution and store-impulses stages see only the contacts. The margin
-	// over 2048 absorbs a box or two that has not settled into contact yet.
-	lightStageColorItems = 2200
+	// lightStageColorItems is the number of ground contacts the scene puts
+	// into one color. It exceeds 4*solverLightColorGrain (4096) so prepare-
+	// contacts, warm-start, restitution and store-impulses all fan out to 4
+	// workers at WorkerCount=8. The margin over 4096 absorbs a box or two that
+	// has not settled into contact yet.
+	lightStageColorItems = 4200
 
-	// lightStageSpacing keeps neighbours clear of each other: boxes are 1 wide
-	// and bobs orbit at radius 1 with a 0.5 diameter, so nothing in the scene
-	// touches anything but the ground.
+	// lightStageSpacing keeps neighbours clear of each other: boxes are 1 wide,
+	// so nothing in the scene touches anything but the ground.
 	lightStageSpacing = 1.5
 
 	// lightStageHalfSpan centres the row on the origin.
@@ -61,7 +56,7 @@ const (
 // in float64() before it reaches a +/-, so the layout arithmetic cannot fuse
 // into an FMA and diverge across architectures (see nofma_test.go).
 func BuildLightStageColorScene(w *World) []BodyID {
-	bodies := make([]BodyID, 0, 1+3*lightStageColorItems)
+	bodies := make([]BodyID, 0, 1+lightStageColorItems)
 
 	// One wide static ground. Its top edge is y = 0.
 	gd := DefaultBodyDef()
@@ -91,45 +86,15 @@ func BuildLightStageColorScene(w *World) []BodyID {
 		bodies = append(bodies, body)
 	}
 
-	// Pendulums, one static-vs-dynamic revolute joint each. The anchors carry
-	// no shape, so they cost a body slot and nothing in the broad phase.
-	for i := range lightStageColorItems {
-		fi := float64(i)
-		ax := float64(lightStageSpacing*fi) - lightStageHalfSpan
-
-		ad := DefaultBodyDef()
-		ad.Position = Vec2{X: ax, Y: 60.0}
-		anchor := w.CreateBody(&ad)
-		bodies = append(bodies, anchor)
-
-		bd := DefaultBodyDef()
-		bd.Type = DynamicBody
-		bd.Position = Vec2{X: ax + 1.0, Y: 60.0}
-		bob := w.CreateBody(&bd)
-		circle := Circle{Center: Vec2Zero, Radius: 0.25}
-		sd := DefaultShapeDef()
-		sd.Density = 1.0
-		w.CreateCircleShape(bob, &sd, &circle)
-		bodies = append(bodies, bob)
-
-		jd := DefaultRevoluteJointDef()
-		jd.Base.BodyIDA = anchor
-		jd.Base.BodyIDB = bob
-		jd.Base.LocalFrameB.P = Vec2{X: 1.0, Y: 0.0}
-		// Low threshold so the joint-event bit set path runs too.
-		jd.Base.ForceThreshold = 1.0
-		w.CreateRevoluteJoint(&jd)
-	}
-
 	return bodies
 }
 
 // TestLightStageColorSceneEngagesMultipleWorkers pins the PREMISE of
 // TestWorkerStressLightStageColorMatchesSerial: that its scene really does put
-// enough joints and enough contacts into a single color for the five light
-// stages to dispatch to the pool. Without this, a future retune of
-// solverLightColorGrain (or a scene edit) could silently drop that suite back
-// to the inline path and the -race run would still pass while proving nothing.
+// enough contacts into a single color for the four light stages to dispatch to
+// the pool. Without this, a future retune of solverLightColorGrain (or a scene
+// edit) could silently drop that suite back to the inline path and the -race
+// run would still pass while proving nothing.
 func TestLightStageColorSceneEngagesMultipleWorkers(t *testing.T) {
 	t.Parallel()
 
@@ -148,23 +113,17 @@ func TestLightStageColorSceneEngagesMultipleWorkers(t *testing.T) {
 	}
 
 	// Static-vs-dynamic constraints build colors from the end (see
-	// addContactToGraph), so both families land in the highest static color.
+	// addContactToGraph), so all contacts land in the highest static color.
 	color := &w.constraintGraph.colors[overflowIndex-1]
-	jointCount := len(color.jointSims)
 	contactCount := len(color.contactSims)
 
 	const need = 2 * solverLightColorGrain
-	require.GreaterOrEqualf(t, jointCount, need,
-		"prepare-joints dispatches on the per-color joint count alone; %d joints in the largest color "+
-			"is below the %d needed to engage a second worker at solverLightColorGrain=%d",
-		jointCount, need, solverLightColorGrain)
 	require.GreaterOrEqualf(t, contactCount, need,
-		"prepare-contacts, restitution and store-impulses dispatch on the per-color contact count alone; "+
-			"%d contacts in the largest color is below the %d needed to engage a second worker",
-		contactCount, need)
+		"prepare-contacts, warm-start, restitution and store-impulses dispatch on the per-color contact count; "+
+			"%d contacts in the largest color is below the %d needed to engage a second worker at solverLightColorGrain=%d",
+		contactCount, need, solverLightColorGrain)
 
-	// Warm start dispatches on joints+contacts together, so it fans wider.
 	const workerCount = 8
-	require.GreaterOrEqual(t, forRangeWorkers(jointCount+contactCount, solverLightColorGrain, workerCount), 4,
-		"warm start should reach at least 4 workers on this scene")
+	require.GreaterOrEqual(t, forRangeWorkers(contactCount, solverLightColorGrain, workerCount), 4,
+		"light contact stages should reach at least 4 workers on this scene")
 }

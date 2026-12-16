@@ -28,11 +28,10 @@ type identityScene struct {
 	body  box2d.BodyID
 	shape box2d.ShapeID
 	chain box2d.ChainID
-	joint box2d.JointID
 }
 
 // buildIdentityScene builds a fixed scene. Two calls produce two worlds whose
-// bodies, shapes, chains and joints occupy identical slots with identical
+// bodies, shapes and chains occupy identical slots with identical
 // generations, so any id from one is index/generation-compatible with the
 // other.
 func buildIdentityScene(t *testing.T) identityScene {
@@ -63,12 +62,7 @@ func buildIdentityScene(t *testing.T) identityScene {
 	box := box2d.MakeBox(0.5, 0.5)
 	shape := world.CreatePolygonShape(body, &shapeDef, &box)
 
-	jointDef := box2d.DefaultDistanceJointDef()
-	jointDef.Base.BodyIDA = ground
-	jointDef.Base.BodyIDB = body
-	joint := world.CreateDistanceJoint(&jointDef)
-
-	return identityScene{world: world, body: body, shape: shape, chain: chain, joint: joint}
+	return identityScene{world: world, body: body, shape: shape, chain: chain}
 }
 
 func TestIDsAreBoundToTheirOwningWorld(t *testing.T) {
@@ -81,11 +75,9 @@ func TestIDsAreBoundToTheirOwningWorld(t *testing.T) {
 	require.True(t, a.world.IsBodyValid(a.body))
 	require.True(t, a.world.IsShapeValid(a.shape))
 	require.True(t, a.world.IsChainValid(a.chain))
-	require.True(t, a.world.IsJointValid(a.joint))
 	require.True(t, b.world.IsBodyValid(b.body))
 	require.True(t, b.world.IsShapeValid(b.shape))
 	require.True(t, b.world.IsChainValid(b.chain))
-	require.True(t, b.world.IsJointValid(b.joint))
 
 	// The two scenes really are slot-for-slot identical: the packed ids agree
 	// once the owner token is masked out. Without the token, every assertion
@@ -99,9 +91,6 @@ func TestIDsAreBoundToTheirOwningWorld(t *testing.T) {
 	tassert.Equal(t,
 		box2d.PackChainID(a.chain)&^worldTokenMask,
 		box2d.PackChainID(b.chain)&^worldTokenMask)
-	tassert.Equal(t,
-		box2d.PackJointID(a.joint)&^worldTokenMask,
-		box2d.PackJointID(b.joint)&^worldTokenMask)
 
 	// ...and the tokens themselves differ.
 	tassert.NotEqual(t, box2d.PackBodyID(a.body), box2d.PackBodyID(b.body))
@@ -110,11 +99,9 @@ func TestIDsAreBoundToTheirOwningWorld(t *testing.T) {
 	tassert.False(t, b.world.IsBodyValid(a.body))
 	tassert.False(t, b.world.IsShapeValid(a.shape))
 	tassert.False(t, b.world.IsChainValid(a.chain))
-	tassert.False(t, b.world.IsJointValid(a.joint))
 	tassert.False(t, a.world.IsBodyValid(b.body))
 	tassert.False(t, a.world.IsShapeValid(b.shape))
 	tassert.False(t, a.world.IsChainValid(b.chain))
-	tassert.False(t, a.world.IsJointValid(b.joint))
 }
 
 func TestContactIDsAreBoundToTheirOwningWorld(t *testing.T) {

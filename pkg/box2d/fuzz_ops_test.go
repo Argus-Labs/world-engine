@@ -65,14 +65,6 @@ const (
 	// fuzzByteOpLength is the number of ops per Go native fuzz input.
 	fuzzByteOpLength = 150
 
-	// fuzzMaxJointsPerBody bounds the branching factor of the joint graph.
-	// See createJoint for why the graph is kept acyclic and sparse.
-	fuzzMaxJointsPerBody = 6
-
-	// fuzzJointReach is how far apart two bodies may be when a joint is
-	// created between them. See createJoint.
-	fuzzJointReach = 2.0
-
 	fuzzTimeStep     = 1.0 / 60.0
 	fuzzSubStepCount = 4
 )
@@ -165,24 +157,20 @@ const (
 	opTeleport
 	opImpulse
 	opSetBodyType
-	opCreateJoint
-	opDestroyJoint
 	opSetAwake
 	opSensorShape
 	opKindCount
 )
 
 var opNames = [opKindCount]string{
-	opCreateBody:   "create-body",
-	opDestroyBody:  "destroy-body",
-	opStep:         "step",
-	opTeleport:     "teleport",
-	opImpulse:      "impulse",
-	opSetBodyType:  "set-body-type",
-	opCreateJoint:  "create-joint",
-	opDestroyJoint: "destroy-joint",
-	opSetAwake:     "set-awake",
-	opSensorShape:  "sensor-shape",
+	opCreateBody:  "create-body",
+	opDestroyBody: "destroy-body",
+	opStep:        "step",
+	opTeleport:    "teleport",
+	opImpulse:     "impulse",
+	opSetBodyType: "set-body-type",
+	opSetAwake:    "set-awake",
+	opSensorShape: "sensor-shape",
 }
 
 func opName(kind int) string {
@@ -198,22 +186,18 @@ func opName(kind int) string {
 // real exercise between structural edits.
 func pickOp(s opSource) int {
 	switch roll := srcIntn(s, 100); {
-	case roll < 20:
+	case roll < 23:
 		return opCreateBody
-	case roll < 28:
+	case roll < 33:
 		return opDestroyBody
-	case roll < 53:
+	case roll < 62:
 		return opStep
-	case roll < 61:
-		return opTeleport
 	case roll < 71:
+		return opTeleport
+	case roll < 83:
 		return opImpulse
-	case roll < 77:
+	case roll < 90:
 		return opSetBodyType
-	case roll < 86:
-		return opCreateJoint
-	case roll < 91:
-		return opDestroyJoint
 	case roll < 96:
 		return opSetAwake
 	default:
@@ -231,7 +215,6 @@ func pickOp(s opSource) int {
 type opWorld struct {
 	world     *box2d.World
 	bodies    []box2d.BodyID
-	joints    []box2d.JointID
 	created   int
 	destroyed int
 }
@@ -247,7 +230,7 @@ type opWorld struct {
 // Every op world starts from the shared base scene (buildWorkerScene,
 // golden_workers_test.go) sized past every dispatch grain — a 15-row pyramid
 // (120 boxes; awake bodies and contacts past collideMinRange 64 and
-// solverBodyGrain 64), 20 pendulums, 40 sensors (past sensorMinRange 16 with
+// solverBodyGrain 64), 40 sensors (past sensorMinRange 16 with
 // capped engagement) and 4 bullets — so parallel-vs-serial replays exercise
 // the pool dispatches from the first step, not only when the random churn
 // happens to grow a big world. All base bodies join the interpreter's body
@@ -272,24 +255,11 @@ func newOpWorld(workerCount int) *opWorld {
 	o.bodies = append(o.bodies, ground)
 	o.created++
 
-	base := buildWorkerScene(o.world, 15, 20, 40, 4)
+	base := buildWorkerScene(o.world, 15, 40, 4)
 	o.bodies = append(o.bodies, base...)
 	o.created += len(base)
 
 	return o
-}
-
-// pruneJoints drops joint ids invalidated by body destruction. Iteration is
-// over a slice, never a map, so the surviving order is reproducible.
-func (o *opWorld) pruneJoints() {
-	kept := o.joints[:0]
-	for _, id := range o.joints {
-		if o.world.IsJointValid(id) {
-			kept = append(kept, id)
-		}
-	}
-
-	o.joints = kept
 }
 
 // pickBody returns a uniformly chosen live body, or false when none exist.
@@ -377,7 +347,7 @@ func (o *opWorld) createBody(s opSource, sensor bool) {
 	o.created++
 }
 
-// destroyBody removes one live body (and, implicitly, its shapes and joints).
+// destroyBody removes one live body (and, implicitly, its shapes).
 func (o *opWorld) destroyBody(s opSource) {
 	if len(o.bodies) == 0 {
 		return
@@ -389,114 +359,6 @@ func (o *opWorld) destroyBody(s opSource) {
 
 	o.world.DestroyBody(bodyID)
 	o.destroyed++
-	o.pruneJoints()
-}
-
-// createJoint connects two distinct live bodies with a distance or revolute
-// joint anchored at the midpoint between their origins.
-func (o *opWorld) createJoint(s opSource) {
-	if len(o.bodies) < 2 {
-		o.createBody(s, false)
-
-		return
-	}
-
-	indexA := srcIntn(s, len(o.bodies))
-
-	indexB := srcIntn(s, len(o.bodies))
-	if indexA == indexB {
-		indexB = (indexB + 1) % len(o.bodies)
-	}
-
-	bodyA := o.bodies[indexA]
-	bodyB := o.bodies[indexB]
-
-	// Only ever attach a body that currently carries no joints. That keeps
-	// the joint graph a forest. A random joint graph grows cycles almost
-	// immediately, and a cycle of rigid distance joints whose rest lengths
-	// violate the triangle inequality is a physically contradictory system:
-	// it blows up to NaN in any rigid-body solver, upstream Box2D included,
-	// so it says nothing about this port.
-	if o.world.BodyJointCount(bodyB) != 0 || o.world.BodyJointCount(bodyA) >= fuzzMaxJointsPerBody {
-		return
-	}
-
-	posA := o.world.BodyPosition(bodyA)
-	posB := o.world.BodyPosition(bodyB)
-
-	// A joint is only well conditioned when its anchor sits near both centres
-	// of mass; pinning two bodies tens of metres apart gives the anchor a
-	// lever arm whose r^2/I ratio dwarfs every other term in the solve. Body B
-	// carries no joints yet (forest rule above), so move it next to body A
-	// first — exactly how a real scene is assembled.
-	if box2d.Distance(posA, posB) > fuzzJointReach {
-		direction := box2d.Normalize(box2d.Sub(posB, posA))
-		if !box2d.IsNormalized(direction) {
-			direction = box2d.Vec2{X: 1.0, Y: 0.0}
-		}
-
-		posB = box2d.MulAdd(posA, fuzzJointReach, direction)
-		o.world.SetBodyTransform(bodyB, posB, o.world.BodyRotation(bodyB))
-		o.world.SetBodyLinearVelocity(bodyB, box2d.Vec2{})
-		o.world.SetBodyAngularVelocity(bodyB, 0.0)
-	}
-
-	var jointID box2d.JointID
-
-	if srcIntn(s, 2) == 0 {
-		// Distance joint: anchor at each body origin and take the current
-		// separation as the rest length, so the joint starts satisfied. (Both
-		// anchors at a shared midpoint would give a zero current length
-		// against a non-zero rest length — an enormous initial violation.)
-		identity := box2d.Transform{P: box2d.Vec2{}, Q: box2d.RotIdentity}
-
-		def := box2d.DefaultDistanceJointDef()
-		def.Base.BodyIDA = bodyA
-		def.Base.BodyIDB = bodyB
-		def.Base.LocalFrameA = identity
-		def.Base.LocalFrameB = identity
-		def.Base.CollideConnected = srcIntn(s, 2) == 0
-		def.Length = math.Max(0.1, box2d.Distance(posA, posB))
-		def.EnableSpring = srcIntn(s, 2) == 0
-		def.Hertz = srcRange(s, 0.5, 6.0)
-		def.DampingRatio = srcRange(s, 0.0, 1.0)
-		jointID = o.world.CreateDistanceJoint(&def)
-	} else {
-		// Revolute joint: both frames map to the same world point, so the
-		// joint also starts satisfied.
-		mid := box2d.Lerp(posA, posB, 0.5)
-
-		def := box2d.DefaultRevoluteJointDef()
-		def.Base.BodyIDA = bodyA
-		def.Base.BodyIDB = bodyB
-		def.Base.LocalFrameA = box2d.Transform{P: o.world.BodyLocalPoint(bodyA, mid), Q: box2d.RotIdentity}
-		def.Base.LocalFrameB = box2d.Transform{P: o.world.BodyLocalPoint(bodyB, mid), Q: box2d.RotIdentity}
-		def.Base.CollideConnected = srcIntn(s, 2) == 0
-		def.EnableLimit = srcIntn(s, 2) == 0
-		def.LowerAngle = -srcRange(s, 0.1, 1.5)
-		def.UpperAngle = srcRange(s, 0.1, 1.5)
-		def.EnableMotor = srcIntn(s, 4) == 0
-		def.MaxMotorTorque = srcRange(s, 0.0, 20.0)
-		def.MotorSpeed = srcRange(s, -4.0, 4.0)
-		jointID = o.world.CreateRevoluteJoint(&def)
-	}
-
-	o.joints = append(o.joints, jointID)
-}
-
-// destroyJoint removes one live joint.
-func (o *opWorld) destroyJoint(s opSource) {
-	o.pruneJoints()
-
-	if len(o.joints) == 0 {
-		return
-	}
-
-	index := srcIntn(s, len(o.joints))
-	jointID := o.joints[index]
-	o.joints = slices.Delete(o.joints, index, index+1)
-
-	o.world.DestroyJoint(jointID, true)
 }
 
 // apply executes one op against the world.
@@ -514,19 +376,8 @@ func (o *opWorld) apply(s opSource, kind int) {
 	case opTeleport:
 		if bodyID, ok := o.pickBody(s); ok {
 			rotation := box2d.MakeRot(srcRange(s, -box2d.Pi, box2d.Pi))
-
-			if o.world.BodyJointCount(bodyID) > 0 {
-				// A jointed body only gets nudged. Teleporting it across the
-				// world leaves its rigid constraints violated by tens of
-				// metres, and the recovery impulse for that overflows in any
-				// rigid-body solver — it is a property of the model, not of
-				// this port.
-				offset := box2d.Vec2{X: srcRange(s, -0.25, 0.25), Y: srcRange(s, -0.25, 0.25)}
-				o.world.SetBodyTransform(bodyID, box2d.Add(o.world.BodyPosition(bodyID), offset), rotation)
-			} else {
-				position := box2d.Vec2{X: srcRange(s, -25.0, 25.0), Y: srcRange(s, -4.0, 30.0)}
-				o.world.SetBodyTransform(bodyID, position, rotation)
-			}
+			position := box2d.Vec2{X: srcRange(s, -25.0, 25.0), Y: srcRange(s, -4.0, 30.0)}
+			o.world.SetBodyTransform(bodyID, position, rotation)
 		}
 
 	case opImpulse:
@@ -540,12 +391,6 @@ func (o *opWorld) apply(s opSource, kind int) {
 		if bodyID, ok := o.pickBody(s); ok {
 			o.world.SetBodyType(bodyID, box2d.BodyType(srcIntn(s, int(box2d.BodyTypeCount))))
 		}
-
-	case opCreateJoint:
-		o.createJoint(s)
-
-	case opDestroyJoint:
-		o.destroyJoint(s)
 
 	case opSetAwake:
 		if bodyID, ok := o.pickBody(s); ok {
@@ -620,7 +465,6 @@ func hashOpWorld(o *opWorld) uint32 {
 		counters.BodyCount,
 		counters.ShapeCount,
 		counters.ContactCount,
-		counters.JointCount,
 		counters.IslandCount,
 	} {
 		mixBits(uint64(count))
@@ -682,7 +526,6 @@ func checkOpCounters(t *testing.T, o *opWorld, seed uint64, opIndex int) {
 	require.GreaterOrEqual(t, counters.BodyCount, 0, "%s: negative body count", where)
 	require.GreaterOrEqual(t, counters.ShapeCount, 0, "%s: negative shape count", where)
 	require.GreaterOrEqual(t, counters.ContactCount, 0, "%s: negative contact count", where)
-	require.GreaterOrEqual(t, counters.JointCount, 0, "%s: negative joint count", where)
 	require.GreaterOrEqual(t, counters.IslandCount, 0, "%s: negative island count", where)
 	require.Equal(t, o.created-o.destroyed, counters.BodyCount,
 		"%s: body count drifted from create/destroy tally", where)

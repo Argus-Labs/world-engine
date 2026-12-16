@@ -914,3 +914,112 @@ func TestPreSolveDisabledContactRefreshesMaterialCallbacks(t *testing.T) {
 	require.InDelta(t, restingPreSolveBoxY, w.BodyPosition(body).Y, 0.0,
 		"the disabled contact must not move the box")
 }
+
+// createTestCircleBody creates a dynamic circle body (radius 0.25, density 1).
+func createTestCircleBody(w *box2d.World, pos box2d.Vec2) box2d.BodyID {
+	bd := box2d.DefaultBodyDef()
+	bd.Type = box2d.DynamicBody
+	bd.Position = pos
+	bodyID := w.CreateBody(&bd)
+
+	circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.25}
+	sd := box2d.DefaultShapeDef()
+	w.CreateCircleShape(bodyID, &sd, &circle)
+
+	return bodyID
+}
+
+func TestSetBodyTypeDynamicToStaticMidContact(t *testing.T) {
+	w := newTestWorld(t)
+
+	// Ground box.
+	gd := box2d.DefaultBodyDef()
+	gd.Position = box2d.Vec2{X: 0.0, Y: -1.0}
+	ground := w.CreateBody(&gd)
+	groundBox := box2d.MakeBox(10.0, 1.0)
+	gsd := box2d.DefaultShapeDef()
+	w.CreatePolygonShape(ground, &gsd, &groundBox)
+
+	box := createTestCircleBody(w, box2d.Vec2{X: 0.0, Y: 1.0})
+
+	// Let the circle land and rest on the ground (mid-contact).
+	for range 120 {
+		w.Step(stepDT, stepSubSteps)
+	}
+
+	require.Positive(t, w.BodyContactCapacity(box))
+
+	w.SetBodyType(box, box2d.StaticBody)
+	require.Equal(t, box2d.StaticBody, w.BodyType(box))
+
+	// Contacts destroyed by the type change.
+	require.Equal(t, 0, w.BodyContactCapacity(box))
+	require.InDelta(t, 0.0, w.BodyMass(box), 0)
+
+	// The now-static circle does not move and another body rests on it
+	// (proves the proxy moved to the static tree).
+	posBefore := w.BodyPosition(box)
+
+	ball := createTestCircleBody(w, box2d.Vec2{X: 0.0, Y: 1.5})
+	for range 180 {
+		w.Step(stepDT, stepSubSteps)
+	}
+
+	require.Equal(t, posBefore, w.BodyPosition(box))
+	require.Greater(t, w.BodyPosition(ball).Y, posBefore.Y+0.4)
+}
+
+func TestSetBodyTypeStaticToDynamicFalls(t *testing.T) {
+	w := newTestWorld(t)
+
+	bd := box2d.DefaultBodyDef()
+	bd.Position = box2d.Vec2{X: 0.0, Y: 5.0}
+	body := w.CreateBody(&bd)
+	circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.25}
+	sd := box2d.DefaultShapeDef()
+	w.CreateCircleShape(body, &sd, &circle)
+
+	for range 30 {
+		w.Step(stepDT, stepSubSteps)
+	}
+
+	require.InDelta(t, 5.0, w.BodyPosition(body).Y, 0)
+
+	w.SetBodyType(body, box2d.DynamicBody)
+	require.Equal(t, box2d.DynamicBody, w.BodyType(body))
+	require.Positive(t, w.BodyMass(body))
+
+	for range 30 {
+		w.Step(stepDT, stepSubSteps)
+	}
+
+	require.Less(t, w.BodyPosition(body).Y, 4.0)
+}
+
+func TestSetBodyTypeKinematic(t *testing.T) {
+	w := newTestWorld(t)
+
+	body := createTestCircleBody(w, box2d.Vec2{X: 0.0, Y: 2.0})
+
+	w.SetBodyType(body, box2d.KinematicBody)
+	require.Equal(t, box2d.KinematicBody, w.BodyType(body))
+	w.SetBodyLinearVelocity(body, box2d.Vec2{X: 1.0, Y: 0.0})
+
+	for range 60 {
+		w.Step(stepDT, stepSubSteps)
+	}
+
+	// Kinematic bodies ignore gravity and move with their velocity.
+	p := w.BodyPosition(body)
+	require.InDelta(t, 1.0, p.X, 1e-9)
+	require.InDelta(t, 2.0, p.Y, 1e-9)
+
+	// Back to dynamic: gravity applies again.
+	w.SetBodyType(body, box2d.DynamicBody)
+
+	for range 30 {
+		w.Step(stepDT, stepSubSteps)
+	}
+
+	require.Less(t, w.BodyPosition(body).Y, 2.0)
+}

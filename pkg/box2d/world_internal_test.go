@@ -32,7 +32,6 @@ func TestNewWorldDefaults(t *testing.T) {
 	tassert.Equal(t, 0, counters.BodyCount)
 	tassert.Equal(t, 0, counters.ShapeCount)
 	tassert.Equal(t, 0, counters.ContactCount)
-	tassert.Equal(t, 0, counters.JointCount)
 	tassert.Equal(t, 0, counters.IslandCount)
 
 	id := w.ID()
@@ -76,7 +75,6 @@ func TestWorldIDValidationRejectsGarbage(t *testing.T) {
 	tassert.False(t, w.IsBodyValid(BodyID{}))
 	tassert.False(t, w.IsShapeValid(ShapeID{}))
 	tassert.False(t, w.IsChainValid(ChainID{}))
-	tassert.False(t, w.IsJointValid(JointID{}))
 	tassert.False(t, w.IsContactValid(ContactID{}))
 
 	// Out of range indices. These carry this world's own owner token so the
@@ -330,10 +328,9 @@ func TestCountersMatchScene(t *testing.T) {
 	tassert.Equal(t, 60, counters.BodyCount)
 	tassert.Equal(t, 60, counters.ShapeCount)
 	tassert.Equal(t, 0, counters.ContactCount)
-	tassert.Equal(t, 0, counters.JointCount)
 
 	// Every enabled dynamic/kinematic body has exactly one island (no
-	// contacts or joints exist to merge them).
+	// contacts exist to merge them).
 	islands := 0
 
 	for i := range w.bodies {

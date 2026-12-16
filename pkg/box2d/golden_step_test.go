@@ -159,8 +159,6 @@ type goldenSceneDef struct {
 // hashes must be byte-identical for every worker count — the golden files are
 // only ever written from the serial world (see TestGoldenStep and friends)
 // and the worker matrix asserts against those same files.
-//
-//nolint:unparam // every suite currently steps 240, but the count is a deliberate per-suite constant that any one suite may change independently
 func computeGoldenScenes(scenes []goldenSceneDef, stepCount, workerCount int) []goldenStepScene {
 	out := make([]goldenStepScene, 0, len(scenes))
 	for _, scene := range scenes {

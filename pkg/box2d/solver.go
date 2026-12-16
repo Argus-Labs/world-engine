@@ -7,36 +7,28 @@
 // stage sequence, either as serial loops (no worker pool) or as static
 // contiguous range dispatches on the internal worker pool (worker_pool.go)
 // with a barrier per stage per color — NO stage machine, NO work stealing.
-// Within one color every constraint (joint or contact) touches disjoint
+// Within one color every contact touches disjoint
 // bodies by the graph coloring, so any partition of a color's item list is
-// byte-identical to the serial loop; a color's joints and contacts share one
-// dispatch (joint items first, matching the upstream block order) to halve
-// the barrier count. Mapping (upstream b2SolverStageType and the
+// byte-identical to the serial loop. Mapping (upstream b2SolverStageType and the
 // b2SolverTask main-thread flow → this port):
 //
-//	b2_stagePrepareJoints       → prepareJoint loop over active colors, then
-//	                              overflow (b2PrepareOverflowJoints)
 //	b2_stagePrepareContacts     → prepareContactsColor over active colors,
 //	                              then overflow (b2PrepareOverflowContacts)
 //	per sub-step:
 //	b2_stageIntegrateVelocities → integrateVelocitiesTask (all awake bodies)
-//	b2_stageWarmStart           → overflow joints, overflow contacts, then per
-//	                              active color: joints then contacts
-//	b2_stageSolve               → useBias=true: overflow joints, overflow
-//	                              contacts, then per color: joints, contacts
+//	b2_stageWarmStart           → overflow contacts, then active colors
+//	b2_stageSolve               → useBias=true: overflow contacts, then active colors
 //	b2_stageIntegratePositions  → integratePositionsTask (all awake bodies)
-//	b2_stageRelax               → useBias=false: overflow joints, overflow
-//	                              contacts, then per color: joints, contacts
+//	b2_stageRelax               → useBias=false: overflow contacts, then active colors
 //	end of sub-steps:
 //	b2_stageRestitution         → overflow restitution, then active colors
 //	b2_stageStoreImpulses       → overflow store, then active colors
 //
 // In the warm start, solve, relax, restitution and store stages the overflow
 // color runs before the active colors (the upstream main thread runs the
-// b2*Overflow* calls before executing those per-color stages); the two
-// prepare stages run the active colors first and overflow last, per the
-// mapping above (upstream b2SolverTask order, solver.c:1090-1108). Joint
-// blocks run before contact blocks within a color (upstream block order).
+// b2*Overflow* calls before executing those per-color stages); the
+// prepare stage runs the active colors first and overflow last, per the
+// mapping above (upstream b2SolverTask order, solver.c:1090-1108).
 // The overflow color ALWAYS runs serially on the
 // dispatching goroutine (worker 0), as upstream's main thread does — overflow
 // constraints share bodies, so they cannot be partitioned. Active colors run
@@ -52,13 +44,6 @@
 // keeps the serial bullet processing deterministic for every worker count.
 
 package box2d
-
-import "math"
-
-// maxJointEventThreshold is the upstream FLT_MAX sentinel used by the joint
-// event scan: joints with both thresholds at or above this value never
-// generate joint events (see b2SolveJointsTask in solver.c).
-const maxJointEventThreshold = math.MaxFloat32
 
 // softness is the soft-constraint coefficient bundle (upstream b2Softness).
 type softness struct {
@@ -106,7 +91,7 @@ func makeSoft(hertz, zeta, h float64) softness {
 // Deviations from upstream: the stage-machine/atomic machinery (stages,
 // blocks, atomicSyncBits, workerCount) is gone — the internal worker pool
 // dispatches plain ranges instead, see the file header. The flattened
-// joint/contact pointer arrays and the SIMD-wide constraint buffer are not
+// contact pointer arrays and the SIMD-wide constraint buffer are not
 // needed: the solver iterates the graph colors directly and the scalar
 // constraints live per color (graphColor.constraints).
 type stepContext struct {
@@ -193,10 +178,6 @@ type taskContext struct {
 	// Used to track islands that stay awake (bit index = island local index).
 	awakeIslandBitSet bitSet
 
-	// Used to report joints with force/torque events (bit index = joint id).
-	// Cleared before the solve; set by solveJointsColor.
-	jointStateBitSet bitSet
-
 	// Shapes that hit sensors during a continuous sweep, collected by
 	// solveContinuous, reported into the per-sensor hit arrays after the
 	// bullet stage, and cleared before body finalization each step.
@@ -236,7 +217,6 @@ func createTaskContext() taskContext {
 		contactStateBitSet: createBitSet(1024),
 		enlargedSimBitSet:  createBitSet(256),
 		awakeIslandBitSet:  createBitSet(256),
-		jointStateBitSet:   createBitSet(1024),
 		splitIslandID:      NullIndex,
 		sensorEventBits:    createBitSet(64),
 	}
@@ -246,106 +226,9 @@ func destroyTaskContext(tc *taskContext) {
 	destroyBitSet(&tc.contactStateBitSet)
 	destroyBitSet(&tc.enlargedSimBitSet)
 	destroyBitSet(&tc.awakeIslandBitSet)
-	destroyBitSet(&tc.jointStateBitSet)
 	destroyBitSet(&tc.sensorEventBits)
 	tc.bulletBodies = nil
 	*tc = taskContext{}
-}
-
-// solveJointsColor solves the joints [startIndex, endIndex) of one active
-// graph color and performs the joint event bookkeeping (upstream
-// b2SolveJointsTask). Note that upstream overflow joints run through
-// b2SolveOverflowJoints, which has no event bookkeeping — the overflow loops
-// in solve call solveJoint directly to match.
-//
-// The getBit read below makes the "already flagged" dedup PER-WORKER instead
-// of global. That cannot change any result: the per-worker bit sets are
-// bit-OR merged before the joint event drain (the emitted SET is identical),
-// a joint lives in exactly one color at a fixed index so the same worker
-// visits it every sub-step (the partition is a pure function of the fixed
-// color size), and getJointReaction is pure (it reads impulse fields and
-// returns two floats), so even a repeated evaluation could not diverge
-// state.
-func (w *World) solveJointsColor(ctx *stepContext, colorIndex int, useBias bool, workerIndex, startIndex, endIndex int) {
-	color := &ctx.graph.colors[colorIndex]
-	jointStateBitSet := &w.taskContexts[workerIndex].jointStateBitSet
-
-	assert(0 <= startIndex && startIndex <= endIndex && endIndex <= len(color.jointSims))
-
-	for i := startIndex; i < endIndex; i++ {
-		j := &color.jointSims[i]
-		w.solveJoint(j, ctx, useBias)
-
-		if useBias && (j.forceThreshold < maxJointEventThreshold || j.torqueThreshold < maxJointEventThreshold) &&
-			!getBit(jointStateBitSet, uint32(j.jointID)) {
-			force, torque := getJointReaction(j, ctx.invH)
-
-			// Check thresholds. A zero threshold means all awake joints get
-			// reported.
-			if force >= j.forceThreshold || torque >= j.torqueThreshold {
-				// Flag this joint for processing.
-				setBit(jointStateBitSet, uint32(j.jointID))
-			}
-		}
-	}
-}
-
-// prepareJointsColorRange prepares the joints [startIndex, endIndex) of one
-// graph color (upstream b2PrepareJointsTask over one color's joint blocks).
-// Writes are joint-owned, so any partition is byte-identical.
-func (w *World) prepareJointsColorRange(ctx *stepContext, colorIndex, startIndex, endIndex int) {
-	color := &ctx.graph.colors[colorIndex]
-	assert(0 <= startIndex && startIndex <= endIndex && endIndex <= len(color.jointSims))
-
-	for i := startIndex; i < endIndex; i++ {
-		w.prepareJoint(&color.jointSims[i], ctx)
-	}
-}
-
-// warmStartJointsColorRange warm-starts the joints [startIndex, endIndex) of
-// one graph color (upstream b2WarmStartJointsTask over one color's joint
-// blocks). Body writes are disjoint within a color by the graph coloring.
-func (w *World) warmStartJointsColorRange(ctx *stepContext, colorIndex, startIndex, endIndex int) {
-	color := &ctx.graph.colors[colorIndex]
-	assert(0 <= startIndex && startIndex <= endIndex && endIndex <= len(color.jointSims))
-
-	for i := startIndex; i < endIndex; i++ {
-		w.warmStartJoint(&color.jointSims[i], ctx)
-	}
-}
-
-// warmStartColorTask warm-starts the items [startIndex, endIndex) of one
-// color's combined item list: the color's joints (items [0, jointCount))
-// followed by its contacts (upstream: joint blocks precede contact blocks
-// within a color stage). Joints and contacts of one color are mutually
-// body-disjoint by the graph coloring — addContactToGraph and
-// assignJointColor test the same per-color bodySet — so one barrier covers
-// both and any partition of the combined list is byte-identical to the
-// serial full-range call.
-func (w *World) warmStartColorTask(ctx *stepContext, colorIndex, startIndex, endIndex int) {
-	jointCount := len(ctx.graph.colors[colorIndex].jointSims)
-	if startIndex < jointCount {
-		w.warmStartJointsColorRange(ctx, colorIndex, startIndex, min(endIndex, jointCount))
-	}
-
-	if endIndex > jointCount {
-		w.warmStartContactsColor(ctx, colorIndex, max(startIndex, jointCount)-jointCount, endIndex-jointCount)
-	}
-}
-
-// solveColorTask solves the items [startIndex, endIndex) of one color's
-// combined joint+contact item list (see warmStartColorTask for the layout
-// and the body-disjointness argument). Used for both the solve
-// (useBias=true) and relax (useBias=false) stages.
-func (w *World) solveColorTask(ctx *stepContext, colorIndex int, useBias bool, workerIndex, startIndex, endIndex int) {
-	jointCount := len(ctx.graph.colors[colorIndex].jointSims)
-	if startIndex < jointCount {
-		w.solveJointsColor(ctx, colorIndex, useBias, workerIndex, startIndex, min(endIndex, jointCount))
-	}
-
-	if endIndex > jointCount {
-		w.solveContactsColor(ctx, colorIndex, useBias, max(startIndex, jointCount)-jointCount, endIndex-jointCount)
-	}
 }
 
 // solverBodyGrain is the dispatch grain for body-range solver stages
@@ -360,8 +243,8 @@ func (w *World) solveColorTask(ctx *stepContext, colorIndex int, useBias bool, w
 const solverBodyGrain = 64
 
 // solverColorGrain is the dispatch grain for the HEAVY per-color constraint
-// stages — solve and relax: the minimum items (joints+contacts of one color)
-// per engaged worker (upstream uses block sizes of 4 for joint and
+// stages — solve and relax: the minimum contacts of one color
+// per engaged worker (upstream uses block sizes of 4 for
 // SIMD-contact blocks; this port dispatches whole ranges, so the threshold is
 // higher to amortize the barrier). Grain affects performance only; measured
 // together with solverBodyGrain above.
@@ -377,7 +260,7 @@ const solverBodyGrain = 64
 const solverColorGrain = 32
 
 // solverLightColorGrain is the dispatch grain for the LIGHT per-color
-// constraint stages — prepare joints, prepare contacts, warm start, apply
+// constraint stages — prepare contacts, warm start, apply
 // restitution and store impulses. Each runs a single cheap pass per color
 // (one pass per solve for prepare/restitution/store, one per sub-step for
 // warm start), so the whole stage can cost less than the ~6-10us barrier a
@@ -417,21 +300,11 @@ const solverColorGrain = 32
 // smallest tied candidate at that scale, and it still lets a color of 2048+
 // items dispatch.
 //
-// INVARIANT NOTE: retuning these stages is safe for the presize/merge bound
-// documented in taskContext under TWO conditions, both of which must survive
-// any future retune:
-//
-//  1. None of the light stages writes per-worker state — every write is
-//     item-owned. The only per-color stage with a per-worker output is
-//     solve/relax (taskContext.jointStateBitSet, written by solveJointsColor),
-//     and maxColorWorkers in solve() derives its bound from the SAME
-//     (itemCount, solverColorGrain) pair that the solve/relax dispatch uses.
-//  2. solverLightColorGrain >= solverColorGrain. forRangeWorkers is
-//     non-increasing in grain, so a light stage on the same itemCount can only
-//     engage FEWER workers than maxColorWorkers — never more. If the light
-//     grain ever dropped below the heavy one, a light stage could out-fan the
-//     presize bound. The declaration below makes that a compile error rather
-//     than a comment.
+// INVARIANT NOTE: retuning these stages is safe because none of the
+// per-color contact stages writes per-worker state — every write is
+// item-owned, and solverLightColorGrain >= solverColorGrain. The
+// declaration below makes any inversion a compile error rather than a
+// comment.
 const solverLightColorGrain = 1024
 
 // Compile-time assertion for condition 2 above: an untyped negative constant
@@ -770,16 +643,10 @@ func (w *World) solve(ctx *stepContext) {
 	// bound == presize bound, at every stage. finalizeWorkers bounds every
 	// output written by the finalize dispatch (enlargedSimBitSet,
 	// awakeIslandBitSet, sensorHits, bulletBodies, split candidates) exactly —
-	// same (itemCount, grain) pair as its dispatch. maxColorWorkers bounds the
-	// jointStateBitSet written by the per-color solve dispatches: it is exact
-	// for solve/relax, which dispatch at solverColorGrain, and an upper bound
-	// for the light per-color stages, which dispatch the same colors at the
-	// coarser solverLightColorGrain and so engage no more workers (see the
-	// INVARIANT NOTE on solverLightColorGrain). Overflow runs serially on slot
-	// 0, hence the floor of 1. Slots >= a stage's bound are never written this
-	// step and never merged this step, so stale content in them is harmless.
+	// same (itemCount, grain) pair as its dispatch. Slots >= a stage's bound
+	// are never written this step and never merged this step, so stale content
+	// in them is harmless.
 	finalizeWorkers := forRangeWorkers(awakeBodyCount, solverBodyGrain, w.workerCount)
-	maxColorWorkers := 1
 
 	// Solve constraints using graph coloring
 	{
@@ -798,14 +665,9 @@ func (w *World) solve(ctx *stepContext) {
 
 		var activeColorIndices [GraphColorCount]int
 		for i := range GraphColorCount - 1 {
-			occupancyCount := len(graph.colors[i].contactSims) + len(graph.colors[i].jointSims)
-			if occupancyCount > 0 {
+			if len(graph.colors[i].contactSims) > 0 {
 				activeColorIndices[activeColorCount] = i
 				activeColorCount++
-				// occupancyCount is exactly the itemCount the warm-start and
-				// solve dispatches below hand to forRange for this color.
-				maxColorWorkers = max(maxColorWorkers,
-					forRangeWorkers(occupancyCount, solverColorGrain, w.workerCount))
 			}
 		}
 
@@ -838,22 +700,9 @@ func (w *World) solve(ctx *stepContext) {
 
 		assert(base == totalContactCount)
 
-		// Clear the joint event bit set (upstream sizes it per worker before
-		// spawning the solver tasks). INVARIANT: presize bound == merge bound
-		// == maxColorWorkers >= dispatch bound — solveJointsColor is the only
-		// writer, it runs from the per-color solve/relax dispatch, and that
-		// dispatch uses the same (itemCount, solverColorGrain) pair
-		// maxColorWorkers was computed from. Slots >= maxColorWorkers are
-		// never written this step and never merged this step; stale bits or
-		// block counts in them are harmless.
-		jointIDCapacity := getIDCapacity(&w.jointIDPool)
-		for k := range maxColorWorkers {
-			setBitCountAndClear(&w.taskContexts[k].jointStateBitSet, uint32(jointIDCapacity))
-		}
-
 		// Split an awake island. This modifies:
 		// - world island array and solver set
-		// - island indices on bodies, contacts, and joints
+		// - island indices on bodies and contacts
 		// Upstream enqueues b2SplitIslandTask here; the default (serial) task
 		// system runs it immediately, before the solver stages.
 		// Note: cannot split islands in parallel with FinalizeBodies.
@@ -877,7 +726,6 @@ func (w *World) solve(ctx *stepContext) {
 		var (
 			integrateVelocitiesFn func(workerIndex, startIndex, endIndex int)
 			integratePositionsFn  func(workerIndex, startIndex, endIndex int)
-			prepareJointsFn       func(workerIndex, startIndex, endIndex int)
 			prepareContactsFn     func(workerIndex, startIndex, endIndex int)
 			warmStartColorFn      func(workerIndex, startIndex, endIndex int)
 			solveColorFn          func(workerIndex, startIndex, endIndex int)
@@ -892,17 +740,14 @@ func (w *World) solve(ctx *stepContext) {
 			integratePositionsFn = func(_, startIndex, endIndex int) {
 				integratePositionsTask(startIndex, endIndex, ctx)
 			}
-			prepareJointsFn = func(_, startIndex, endIndex int) {
-				w.prepareJointsColorRange(ctx, ctx.dispatchColorIndex, startIndex, endIndex)
-			}
 			prepareContactsFn = func(_, startIndex, endIndex int) {
 				w.prepareContactsColor(ctx, ctx.dispatchColorIndex, startIndex, endIndex)
 			}
 			warmStartColorFn = func(_, startIndex, endIndex int) {
-				w.warmStartColorTask(ctx, ctx.dispatchColorIndex, startIndex, endIndex)
+				w.warmStartContactsColor(ctx, ctx.dispatchColorIndex, startIndex, endIndex)
 			}
-			solveColorFn = func(workerIndex, startIndex, endIndex int) {
-				w.solveColorTask(ctx, ctx.dispatchColorIndex, ctx.dispatchUseBias, workerIndex, startIndex, endIndex)
+			solveColorFn = func(_, startIndex, endIndex int) {
+				w.solveContactsColor(ctx, ctx.dispatchColorIndex, ctx.dispatchUseBias, startIndex, endIndex)
 			}
 			restitutionFn = func(_, startIndex, endIndex int) {
 				w.applyRestitutionColor(ctx, ctx.dispatchColorIndex, startIndex, endIndex)
@@ -912,20 +757,6 @@ func (w *World) solve(ctx *stepContext) {
 			}
 			finalizeFn = func(workerIndex, startIndex, endIndex int) {
 				w.finalizeBodiesTask(startIndex, endIndex, workerIndex, ctx)
-			}
-		}
-
-		// -- b2_stagePrepareJoints ----------------------------------------
-		for i := range activeColorCount {
-			colorIndex := activeColorIndices[i]
-
-			jointCount := len(graph.colors[colorIndex].jointSims)
-			if w.pool == nil {
-				w.prepareJointsColorRange(ctx, colorIndex, 0, jointCount)
-			} else {
-				ctx.dispatchColorIndex = colorIndex
-
-				w.pool.forRange(jointCount, solverLightColorGrain, prepareJointsFn)
 			}
 		}
 
@@ -947,12 +778,8 @@ func (w *World) solve(ctx *stepContext) {
 		// constraints don't fit in the graph coloring and can share bodies,
 		// so they cannot be partitioned.
 		{
-			// b2PrepareOverflowJoints
-			overflowColor := &graph.colors[overflowIndex]
-			for j := range overflowColor.jointSims {
-				w.prepareJoint(&overflowColor.jointSims[j], ctx)
-			}
 			// b2PrepareOverflowContacts
+			overflowColor := &graph.colors[overflowIndex]
 			w.prepareContactsColor(ctx, overflowIndex, 0, len(overflowColor.contactSims))
 		}
 
@@ -969,27 +796,21 @@ func (w *World) solve(ctx *stepContext) {
 			// Overflow first, on the dispatching goroutine, exactly like
 			// upstream's main thread.
 			{
-				// b2WarmStartOverflowJoints
-				overflowColor := &graph.colors[overflowIndex]
-				for j := range overflowColor.jointSims {
-					w.warmStartJoint(&overflowColor.jointSims[j], ctx)
-				}
 				// b2WarmStartOverflowContacts
+				overflowColor := &graph.colors[overflowIndex]
 				w.warmStartContactsColor(ctx, overflowIndex, 0, len(overflowColor.contactSims))
 			}
 
 			for i := range activeColorCount {
 				colorIndex := activeColorIndices[i]
-				// joint blocks precede contact blocks within a color stage
-				color := &graph.colors[colorIndex]
 
-				itemCount := len(color.jointSims) + len(color.contactSims)
+				contactCount := len(graph.colors[colorIndex].contactSims)
 				if w.pool == nil {
-					w.warmStartColorTask(ctx, colorIndex, 0, itemCount)
+					w.warmStartContactsColor(ctx, colorIndex, 0, contactCount)
 				} else {
 					ctx.dispatchColorIndex = colorIndex
 
-					w.pool.forRange(itemCount, solverLightColorGrain, warmStartColorFn)
+					w.pool.forRange(contactCount, solverLightColorGrain, warmStartColorFn)
 				}
 			}
 
@@ -1000,27 +821,20 @@ func (w *World) solve(ctx *stepContext) {
 				// Overflow constraints have lower priority
 				{
 					overflowColor := &graph.colors[overflowIndex]
-					for j := range overflowColor.jointSims {
-						w.solveJoint(&overflowColor.jointSims[j], ctx, useBias)
-					}
-
 					w.solveContactsColor(ctx, overflowIndex, useBias, 0, len(overflowColor.contactSims))
 				}
 
 				for i := range activeColorCount {
 					colorIndex := activeColorIndices[i]
-					// b2SolveJointsTask: color joints carry the joint event
-					// bookkeeping.
-					color := &graph.colors[colorIndex]
 
-					itemCount := len(color.jointSims) + len(color.contactSims)
+					contactCount := len(graph.colors[colorIndex].contactSims)
 					if w.pool == nil {
-						w.solveColorTask(ctx, colorIndex, useBias, 0, 0, itemCount)
+						w.solveContactsColor(ctx, colorIndex, useBias, 0, contactCount)
 					} else {
 						ctx.dispatchColorIndex = colorIndex
 						ctx.dispatchUseBias = useBias
 
-						w.pool.forRange(itemCount, solverColorGrain, solveColorFn)
+						w.pool.forRange(contactCount, solverColorGrain, solveColorFn)
 					}
 				}
 			}
@@ -1038,35 +852,26 @@ func (w *World) solve(ctx *stepContext) {
 			for range solverRelaxIterations {
 				{
 					overflowColor := &graph.colors[overflowIndex]
-					for j := range overflowColor.jointSims {
-						w.solveJoint(&overflowColor.jointSims[j], ctx, useBias)
-					}
-
 					w.solveContactsColor(ctx, overflowIndex, useBias, 0, len(overflowColor.contactSims))
 				}
 
 				for i := range activeColorCount {
 					colorIndex := activeColorIndices[i]
-					// b2SolveJointsTask (relax): useBias is false so no joint
-					// event bookkeeping happens.
-					color := &graph.colors[colorIndex]
 
-					itemCount := len(color.jointSims) + len(color.contactSims)
+					contactCount := len(graph.colors[colorIndex].contactSims)
 					if w.pool == nil {
-						w.solveColorTask(ctx, colorIndex, useBias, 0, 0, itemCount)
+						w.solveContactsColor(ctx, colorIndex, useBias, 0, contactCount)
 					} else {
 						ctx.dispatchColorIndex = colorIndex
 						ctx.dispatchUseBias = useBias
 
-						w.pool.forRange(itemCount, solverColorGrain, solveColorFn)
+						w.pool.forRange(contactCount, solverColorGrain, solveColorFn)
 					}
 				}
 			}
 		}
 
 		// -- b2_stageRestitution ------------------------------------------
-		// Note: upstream mixes joint blocks into the restitution stages but
-		// only graph contact blocks are executed for restitution.
 		w.applyRestitutionColor(ctx, overflowIndex, 0, len(graph.colors[overflowIndex].contactSims))
 
 		for i := range activeColorCount {
@@ -1135,48 +940,6 @@ func (w *World) solve(ctx *stepContext) {
 		}
 
 		w.taskCount++
-	}
-
-	// Report joint events (upstream: the joint event assembly in b2Solve).
-	// First merge the per-worker joint state bits into slot 0 in ascending
-	// worker order (upstream: the bit-OR loop before the joint event scan).
-	// Bit-OR is order-free. INVARIANT: merge bound == presize bound ==
-	// dispatch bound == maxColorWorkers — only slots presized THIS step are
-	// unioned, satisfying inPlaceUnion's equal-blockCount contract (slots >=
-	// maxColorWorkers may hold stale block counts from earlier steps, but
-	// they were never written this step and are not merged). The drain below
-	// walks set bits in ascending joint-id order, so the emitted event order
-	// is identical for every worker count.
-	{
-		jointStateBitSet := &w.taskContexts[0].jointStateBitSet
-		for k := 1; k < maxColorWorkers; k++ {
-			inPlaceUnion(jointStateBitSet, &w.taskContexts[k].jointStateBitSet)
-		}
-
-		for k := range jointStateBitSet.blockCount {
-			word := jointStateBitSet.bits[k]
-			for word != 0 {
-				ctz := ctz64(word)
-				jointID := int(64*k + ctz)
-
-				j := &w.joints[jointID]
-				assert(j.setIndex == awakeSet)
-
-				event := JointEvent{
-					JointID: JointID{
-						index1:     int32(jointID + 1),
-						world0:     w.worldID,
-						generation: j.generation,
-					},
-					UserData: j.userData,
-				}
-
-				w.jointEvents = append(w.jointEvents, event)
-
-				// Clear the smallest set bit
-				word &= word - 1
-			}
-		}
 	}
 
 	// Report hit events

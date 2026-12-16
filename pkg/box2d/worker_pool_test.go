@@ -116,7 +116,7 @@ func TestPanicInCallbackPropagatesOriginalValue(t *testing.T) {
 	w2 := box2d.NewWorld(&def2)
 	defer w2.Destroy()
 
-	buildWorkerScene(w2, 6, 4, 4, 1)
+	buildWorkerScene(w2, 6, 4, 1)
 
 	for range 5 {
 		w2.Step(stepDT, stepSubSteps)

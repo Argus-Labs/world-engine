@@ -70,12 +70,10 @@ type arena struct {
 	// splitIsland scratch (island.c b2SplitIsland call sites, same names).
 	splitParents                arenaIntSlot // "parents"
 	splitContactCounts          arenaIntSlot // "contact counts"
-	splitJointCounts            arenaIntSlot // "joint counts"
 	splitRanks                  arenaIntSlot // "ranks"
 	splitRootMap                arenaIntSlot // "root map"
 	splitComponentBodyCounts    arenaIntSlot // "component body counts"
 	splitComponentContactCounts arenaIntSlot // "component contact counts"
-	splitComponentJointCounts   arenaIntSlot // "component joint counts"
 	splitIslandIDs              arenaIntSlot // "island ids"
 }
 

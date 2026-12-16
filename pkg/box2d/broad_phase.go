@@ -337,7 +337,7 @@ func pairQueryCallback(proxyID int, userData uint64, context any) bool {
 		return true
 	}
 
-	// Does a joint override collision?
+	// Check body-level collision filter (e.g. non-dynamic pairs do not collide).
 	bodyA := &w.bodies[bodyIDA]
 
 	bodyB := &w.bodies[bodyIDB]
