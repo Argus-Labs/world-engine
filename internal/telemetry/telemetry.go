@@ -3,24 +3,16 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"fmt"
 
-	sentrygo "github.com/getsentry/sentry-go"
-	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog"
-	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 type Telemetry struct {
 	Logger      zerolog.Logger
-	posthog     *posthogClient
 	serviceName string
-
-	// maxCommandLinks is the resolved OpenTelemetry span link limit (OTEL_SPAN_LINK_COUNT_LIMIT,
-	// default 128) the tracer provider enforces. World caps tick-span links at this value so the
-	// cap and the provider share one source of truth and no link is built only to be dropped.
-	maxCommandLinks int
 
 	shutdown func(context.Context) error
 }
@@ -28,47 +20,37 @@ type Telemetry struct {
 func New(opts Options) (Telemetry, error) {
 	envCfg, err := loadEnvConfig()
 	if err != nil {
-		return Telemetry{}, eris.Wrap(err, "failed to load telemetry config")
+		return Telemetry{}, fmt.Errorf("failed to load telemetry config: %w", err)
 	}
 
 	cfg, err := resolveConfig(envCfg, opts)
 	if err != nil {
-		return Telemetry{}, eris.Wrap(err, "invalid telemetry options")
+		return Telemetry{}, fmt.Errorf("invalid telemetry options: %w", err)
 	}
 
 	ctx := context.Background()
 
 	setup, err := setupOpenTelemetry(ctx, cfg)
 	if err != nil {
-		return Telemetry{}, eris.Wrap(err, "failed to setup telemetry")
+		return Telemetry{}, fmt.Errorf("failed to setup telemetry: %w", err)
 	}
 
 	if err := initSentry(cfg.sentry); err != nil {
-		_ = setup.shutdown(ctx)
-		return Telemetry{}, eris.Wrap(err, "failed to setup sentry")
+		err = fmt.Errorf("failed to setup sentry: %w", err)
+		if rollbackErr := rollbackShutdown(shutdownRollbackTimeout, setup.shutdown); rollbackErr != nil {
+			return Telemetry{}, errors.Join(err, fmt.Errorf("rollback telemetry: %w", rollbackErr))
+		}
+
+		return Telemetry{}, err
 	}
 
 	setup.install()
 
-	var posthog *posthogClient
-	if cfg.posthog.apiKey != "" {
-		posthog = newPosthogClient(cfg.posthog)
-	}
-
 	return Telemetry{
-		Logger:          setup.logger,
-		posthog:         posthog,
-		serviceName:     cfg.serviceName,
-		maxCommandLinks: setup.linkLimit,
-		shutdown:        setup.shutdown,
+		Logger:      setup.logger,
+		serviceName: cfg.serviceName,
+		shutdown:    setup.shutdown,
 	}, nil
-}
-
-// MaxCommandLinks returns the resolved span link limit the tracer provider enforces
-// (OTEL_SPAN_LINK_COUNT_LIMIT, default 128). Callers that pre-cap span links should cap at this
-// value so they never build links the SDK would drop.
-func (t *Telemetry) MaxCommandLinks() int {
-	return t.maxCommandLinks
 }
 
 // onlyContextSentinels reports whether err is nil or every branch of its error tree
@@ -82,10 +64,10 @@ func (t *Telemetry) MaxCommandLinks() int {
 // cannot traverse further), mixed [errors.Join](sentinel, real) trees are still
 // reported.
 //
-// A terminal [Unwrap] that returns nil (e.g. a bare [eris.New] error with no cause) is
-// treated as a leaf rather than recursing into nil, so a real causeless error is not
-// mistaken for an all-sentinel tree. The OTLP gRPC exporter surfaces a stalled-collector
-// timeout as a [codes.DeadlineExceeded] status that does not unwrap to
+// A terminal Unwrap that returns nil (e.g. a custom error implementing Unwrap with no
+// cause) is treated as a leaf rather than recursing into nil, so a real causeless error
+// is not mistaken for an all-sentinel tree. The OTLP gRPC exporter surfaces a
+// stalled-collector timeout as a [codes.DeadlineExceeded] status that does not unwrap to
 // [context.DeadlineExceeded], so gRPC cancellation/deadline statuses are recognized as
 // sentinel leaves to keep pure-timeout shutdowns out of Sentry.
 func onlyContextSentinels(err error) bool {
@@ -116,7 +98,7 @@ func onlyContextSentinels(err error) bool {
 
 // isGRPCContextCancellation reports whether err is a gRPC status whose code is a context
 // cancellation ([codes.Canceled] or [codes.DeadlineExceeded]). [status.FromError] follows
-// [errors.As] through wrappers, so an eris-wrapped gRPC status is still recognized.
+// [errors.As] through wrappers, so a wrapped gRPC status is still recognized.
 func isGRPCContextCancellation(err error) bool {
 	s, ok := status.FromError(err)
 	if !ok {
@@ -131,18 +113,12 @@ func (t *Telemetry) Shutdown(ctx context.Context) error {
 	var outErr error
 
 	if t.shutdown != nil {
-		err := t.shutdown(ctx)
-		if !onlyContextSentinels(err) {
-			t.CaptureException(ctx, err)
-		}
+		if err := t.shutdown(ctx); err != nil {
+			if !onlyContextSentinels(err) {
+				t.CaptureException(ctx, err)
+			}
 
-		outErr = errors.Join(outErr, eris.Wrap(err, "otel shutdown"))
-	}
-
-	if t.posthog != nil {
-		if err := t.posthog.shutdown(); err != nil {
-			t.CaptureException(ctx, err)
-			outErr = errors.Join(outErr, eris.Wrap(err, "posthog shutdown"))
+			outErr = errors.Join(outErr, fmt.Errorf("otel shutdown: %w", err))
 		}
 	}
 
@@ -156,57 +132,7 @@ func (t *Telemetry) GetLogger(component string) zerolog.Logger {
 	return t.Logger.With().Str("component", t.serviceName+"."+component).Logger()
 }
 
-// GetLoggerWithTrace returns a component-specific logger enriched with trace context.
-func (t *Telemetry) GetLoggerWithTrace(ctx context.Context, component string) zerolog.Logger {
-	span := trace.SpanFromContext(ctx)
-
-	logger := t.Logger.With().Str("component", t.serviceName+"."+component)
-
-	if span.IsRecording() {
-		spanCtx := span.SpanContext()
-		logger = logger.
-			Str("trace_id", spanCtx.TraceID().String()).
-			Str("span_id", spanCtx.SpanID().String())
-	}
-
-	return logger.Logger()
-}
-
 // CaptureException captures an exception and sends it to Sentry.
 func (t *Telemetry) CaptureException(ctx context.Context, err error) {
 	captureSentryException(ctx, err)
-}
-
-// RecoverAndFlush recovers from a panic, reports it to Sentry when initialized, and flushes
-// buffered events. If repanic is true, the panic is rethrown after flushing to preserve crash
-// semantics. Must be invoked directly from a defer statement so recover observes the panic.
-func (t *Telemetry) RecoverAndFlush(repanic bool) {
-	r := recover()
-	if r == nil {
-		return
-	}
-
-	if sentryIsInitialized() {
-		sentrygo.CurrentHub().Recover(r)
-		sentrygo.Flush(sentryFlushTimeout)
-	} else if !repanic {
-		t.Logger.Error().Interface("panic", r).Msg("recovered panic")
-	}
-
-	if repanic {
-		panic(r)
-	}
-}
-
-// CaptureEvent captures an event and sends it to PostHog.
-func (t *Telemetry) CaptureEvent(ctx context.Context, event string, properties map[string]any) {
-	if t.posthog == nil {
-		return
-	}
-
-	if err := t.posthog.capture(ctx, event, properties); err != nil {
-		// If we fail to capture the event, we still want to capture the exception.
-		// We can track the error in Sentry but not cause user to fail the application.
-		t.CaptureException(ctx, err)
-	}
 }

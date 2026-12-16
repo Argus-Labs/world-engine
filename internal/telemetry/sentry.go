@@ -2,10 +2,10 @@ package telemetry
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	sentrygo "github.com/getsentry/sentry-go"
-	"github.com/rotisserie/eris"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -30,7 +30,7 @@ func initSentry(opt sentryOptions) error {
 		Tags:        opt.tags,
 	})
 	if err != nil {
-		return eris.Wrap(err, "failed to initialize sentry")
+		return fmt.Errorf("failed to initialize sentry: %w", err)
 	}
 
 	return nil

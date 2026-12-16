@@ -1,27 +1,26 @@
 package telemetry
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"strings"
 
 	"github.com/caarlos0/env/v11"
-	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog"
 )
 
 // Options configures a [Telemetry] instance. Deployment settings (OTLP endpoints, Sentry DSN and
-// environment, PostHog API key, and defaults for logging and trace sampling) are loaded from
-// environment variables; non-zero fields here override those defaults where applicable.
+// environment, and defaults for logging and trace sampling) are loaded from environment variables;
+// non-zero fields here override those defaults where applicable.
 type Options struct {
-	ServiceName           string            // Name of the service for telemetry (required)
-	LogOutput             io.Writer         // Defaults to stdout
-	LogLevel              string            // Overrides LOG_LEVEL when non-empty
-	LogFormat             LogFormat         // Overrides LOG_FORMAT when non-zero
-	TraceSampleRate       *float64          // Overrides OTEL_TRACE_SAMPLE_RATE when non-nil
-	SentryTags            map[string]string // Default tags attached to Sentry events
-	PosthogDistinctID     string            // Distinct ID for PostHog events (required when POSTHOG_API_KEY is set)
-	PosthogBaseProperties map[string]any    // Base properties merged into every PostHog event
+	ServiceName     string            // Name of the service for telemetry (required)
+	LogOutput       io.Writer         // Defaults to stdout
+	LogLevel        string            // Overrides LOG_LEVEL when non-empty
+	LogFormat       LogFormat         // Overrides LOG_FORMAT when non-zero
+	TraceSampleRate *float64          // Overrides OTEL_TRACE_SAMPLE_RATE when non-nil
+	SentryTags      map[string]string // Default tags attached to Sentry events
 }
 
 type envConfig struct {
@@ -40,7 +39,7 @@ type envConfig struct {
 	TracesInsecure *bool `env:"OTEL_EXPORTER_OTLP_TRACES_INSECURE"`
 
 	// MetricsEndpoint is the OTLP gRPC endpoint for metrics, in the same forms as Endpoint. Metrics
-	// are exported only when it is set. Unlike traces they never fall back to Endpoint: the cardinal
+	// are exported only when it is set. Unlike traces they never fall back to Endpoint: the shard
 	// operator points Endpoint at a collector that accepts traces only, so falling back would fail
 	// every export from operator-managed shards.
 	MetricsEndpoint string `env:"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"`
@@ -51,7 +50,7 @@ type envConfig struct {
 	// TraceSampleRate is the sampling rate for traces (0.0 to 1.0).
 	TraceSampleRate float64 `env:"OTEL_TRACE_SAMPLE_RATE" envDefault:"1.0"`
 
-	// LogLevel is the log level ("debug", "info", "warn", "error").
+	// LogLevel is the log level ("trace", "debug", "info", "warn", "error").
 	LogLevel string `env:"LOG_LEVEL" envDefault:"info"`
 
 	// LogFormat is the log format ("json", "pretty").
@@ -62,15 +61,12 @@ type envConfig struct {
 
 	// SentryEnvironment indicates the deployment environment (e.g. DEV/PROD).
 	SentryEnvironment string `env:"SENTRY_ENVIRONMENT"`
-
-	// PosthogAPIKey is the PostHog API key.
-	PosthogAPIKey string `env:"POSTHOG_API_KEY"`
 }
 
 func loadEnvConfig() (envConfig, error) {
 	var cfg envConfig
 	if err := env.Parse(&cfg); err != nil {
-		return envConfig{}, eris.Wrap(err, "failed to parse telemetry config")
+		return envConfig{}, fmt.Errorf("failed to parse telemetry config: %w", err)
 	}
 
 	return cfg, nil
@@ -86,12 +82,11 @@ type resolvedConfig struct {
 	logLevel        zerolog.Level
 	logFormat       LogFormat
 	sentry          sentryOptions
-	posthog         posthogOptions
 }
 
 func resolveConfig(envCfg envConfig, opts Options) (resolvedConfig, error) {
 	if opts.ServiceName == "" {
-		return resolvedConfig{}, eris.New("service name cannot be empty")
+		return resolvedConfig{}, errors.New("service name cannot be empty")
 	}
 
 	logLevelStr := envCfg.LogLevel
@@ -99,26 +94,23 @@ func resolveConfig(envCfg envConfig, opts Options) (resolvedConfig, error) {
 		logLevelStr = opts.LogLevel
 	}
 
-	logLevel, err := zerolog.ParseLevel(strings.ToLower(logLevelStr))
+	logLevel, err := parseLogLevel(logLevelStr)
 	if err != nil {
-		return resolvedConfig{}, eris.Errorf(
-			"invalid log level: %s (must be 'debug', 'info', 'warn', or 'error')",
-			logLevelStr,
-		)
+		return resolvedConfig{}, err
 	}
 
 	var logFormat LogFormat
 
 	if opts.LogFormat != LogFormatUndefined {
 		if opts.LogFormat != LogFormatJSON && opts.LogFormat != LogFormatPretty {
-			return resolvedConfig{}, eris.Errorf("invalid log format: %d (must be 'json' or 'pretty')", opts.LogFormat)
+			return resolvedConfig{}, fmt.Errorf("invalid log format: %d (must be 'json' or 'pretty')", opts.LogFormat)
 		}
 
 		logFormat = opts.LogFormat
 	} else {
 		logFormat = ParseLogFormat(envCfg.LogFormat)
 		if logFormat == LogFormatUndefined {
-			return resolvedConfig{}, eris.Errorf(
+			return resolvedConfig{}, fmt.Errorf(
 				"invalid log format: %s (must be 'json' or 'pretty')",
 				envCfg.LogFormat,
 			)
@@ -133,7 +125,7 @@ func resolveConfig(envCfg envConfig, opts Options) (resolvedConfig, error) {
 	traces := envCfg.tracesExporterTarget()
 	if traces.Endpoint != "" {
 		if !(sampleRate >= 0.0 && sampleRate <= 1.0) {
-			return resolvedConfig{}, eris.New("trace sample rate must be between 0.0 and 1.0")
+			return resolvedConfig{}, errors.New("trace sample rate must be between 0.0 and 1.0")
 		}
 
 		if err := traces.validate(); err != nil {
@@ -144,10 +136,6 @@ func resolveConfig(envCfg envConfig, opts Options) (resolvedConfig, error) {
 	metrics := envCfg.metricsExporterTarget()
 	if err := metrics.validate(); err != nil {
 		return resolvedConfig{}, err
-	}
-
-	if envCfg.PosthogAPIKey != "" && opts.PosthogDistinctID == "" {
-		return resolvedConfig{}, eris.New("posthog distinctID is required")
 	}
 
 	return resolvedConfig{
@@ -163,12 +151,27 @@ func resolveConfig(envCfg envConfig, opts Options) (resolvedConfig, error) {
 			environment: envCfg.SentryEnvironment,
 			tags:        opts.SentryTags,
 		},
-		posthog: posthogOptions{
-			apiKey:         envCfg.PosthogAPIKey,
-			distinctID:     opts.PosthogDistinctID,
-			baseProperties: opts.PosthogBaseProperties,
-		},
 	}, nil
+}
+
+func parseLogLevel(raw string) (zerolog.Level, error) {
+	switch strings.ToLower(raw) {
+	case zerolog.TraceLevel.String():
+		return zerolog.TraceLevel, nil
+	case zerolog.DebugLevel.String():
+		return zerolog.DebugLevel, nil
+	case zerolog.InfoLevel.String():
+		return zerolog.InfoLevel, nil
+	case zerolog.WarnLevel.String():
+		return zerolog.WarnLevel, nil
+	case zerolog.ErrorLevel.String():
+		return zerolog.ErrorLevel, nil
+	default:
+		return zerolog.NoLevel, fmt.Errorf(
+			"invalid log level: %q (must be 'trace', 'debug', 'info', 'warn', or 'error')",
+			raw,
+		)
+	}
 }
 
 // exporterTarget is the resolved destination of one OTLP exporter.
@@ -192,11 +195,20 @@ func (t exporterTarget) validate() error {
 
 	u, err := url.Parse(t.Endpoint)
 	if err != nil {
-		return eris.Wrapf(err, "invalid OTLP endpoint URL %q", t.Endpoint)
+		return fmt.Errorf("invalid OTLP endpoint URL %q: %w", t.Endpoint, err)
+	}
+
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf(
+			"invalid OTLP endpoint URL %q: unsupported scheme %q (must be http or https)",
+			t.Endpoint,
+			u.Scheme,
+		)
 	}
 
 	if u.Host == "" {
-		return eris.Errorf("invalid OTLP endpoint URL %q: missing host", t.Endpoint)
+		return fmt.Errorf("invalid OTLP endpoint URL %q: missing host", t.Endpoint)
 	}
 
 	return nil

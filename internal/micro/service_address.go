@@ -1,11 +1,11 @@
 package micro
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	microv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/micro/v1"
-	"github.com/rotisserie/eris"
 )
 
 // This file contains the convention for naming service addresses for all Worldbase related services.
@@ -28,9 +28,8 @@ import (
 // ServiceID represents a unique identifier for a service.
 type ServiceID = string
 
-var (
-	ErrInvalidAddress = eris.New("invalid service address format")
-)
+// ErrInvalidAddress reports a service address that does not have the "<project>.<service_id>" form.
+var ErrInvalidAddress = errors.New("invalid service address format")
 
 // addressTokens is the number of subject tokens in a service address.
 const addressTokens = 2
@@ -53,7 +52,16 @@ func Endpoint(s *ServiceAddress, endpoint string) string {
 func ParseAddress(address string) (*ServiceAddress, error) {
 	parts := strings.Split(address, ".")
 	if len(parts) != addressTokens {
-		return nil, eris.Wrapf(ErrInvalidAddress, "address must have %d parts but got %d", addressTokens, len(parts))
+		return nil, fmt.Errorf(
+			"%w: address must have %d parts but got %d",
+			ErrInvalidAddress,
+			addressTokens,
+			len(parts),
+		)
+	}
+
+	if parts[0] == "" || parts[1] == "" {
+		return nil, fmt.Errorf("%w: project and service ID must be non-empty", ErrInvalidAddress)
 	}
 
 	return &ServiceAddress{
