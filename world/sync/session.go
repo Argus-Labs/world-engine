@@ -173,18 +173,11 @@ func (b *Builder) Reply(id SessionID, seq uint64, code worldv2.ReplyCode, messag
 func (b *Builder) Resync() {
 	b.resync()
 
-	// A restore can change positions without advancing the tick.
 	for _, s := range b.sessions {
 		if s.updates != nil {
 			clear(s.updates.pending)
 		}
 
-		if cache, ok := s.interest.(interface{ invalidate() }); ok {
-			cache.invalidate()
-		}
-	}
-
-	for _, s := range b.sessions {
 		if !s.all {
 			s.set.copyFrom(s.interest.Visible(s.ident.id))
 		}

@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"sync"
+	"weak"
 
 	"github.com/argus-labs/world-engine/world"
 )
@@ -13,7 +14,7 @@ import (
 // with a position qualify. Children follow their root. A spectator without a
 // center sees no public entities. Singletons and owner rows keep their routes.
 //
-// Supply the position of a component in game units. The radius must be
+// Supply a pure function of the component in game units. The radius must be
 // positive and finite. A grid is built at most once per tick for all viewers
 // of the same shard. The factory may be reused across shard instances.
 func Nearby[T any](radius float64, position func(T) (x, y float64)) func(*world.World) Interest {
@@ -21,22 +22,31 @@ func Nearby[T any](radius float64, position func(T) (x, y float64)) func(*world.
 		panic("sync: Nearby needs a positive finite radius and a position function")
 	}
 
-	// Sessions on a shard all run on its tick loop. Only binding a new
-	// instance to a shared definition can cross loops.
-	var (
-		mu   sync.Mutex
-		last *grid[T]
-	)
+	// A definition can outlive its shards. Keep an index only while viewers
+	// use it. Binding an instance can cross tick loops, querying it cannot.
+	var mu sync.Mutex
+
+	grids := make(map[weak.Pointer[world.World]]weak.Pointer[grid[T]])
 
 	return func(w *world.World) Interest {
 		mu.Lock()
 		defer mu.Unlock()
 
-		if last == nil || last.w != w {
-			last = &grid[T]{w: w, position: position, radius: radius, heads: make(map[cell]int)}
+		key := weak.Make(w)
+		if cached := grids[key].Value(); cached != nil {
+			return cached
 		}
 
-		return last
+		for k, ref := range grids {
+			if ref.Value() == nil {
+				delete(grids, k)
+			}
+		}
+
+		fresh := &grid[T]{w: w, position: position, radius: radius, heads: make(map[cell]int)}
+		grids[key] = weak.Make(fresh)
+
+		return fresh
 	}
 }
 
@@ -52,14 +62,12 @@ type grid[T any] struct {
 	w        *world.World
 	radius   float64
 	position func(T) (float64, float64)
-	tick     world.TickNum
+	digest   uint64
 	ready    bool
 	heads    map[cell]int
 	points   []point
 	visible  EntitySet
 }
-
-func (g *grid[T]) invalidate() { g.ready = false }
 
 // Limit cell coordinates to the interval where adjacent integer cells are
 // distinguishable. This also rejects infinities and NaNs before conversion.
@@ -75,7 +83,7 @@ func (g *grid[T]) locate(row T) (point, cell, bool) {
 }
 
 func (g *grid[T]) rebuild(view world.StateView) {
-	g.tick, g.ready = view.Tick(), true
+	g.digest, g.ready = g.w.Digest(), true
 	clear(g.heads)
 	g.points = g.points[:0]
 
@@ -109,9 +117,10 @@ func (g *grid[T]) rebuild(view world.StateView) {
 func (g *grid[T]) Visible(viewer world.Identity) EntitySet {
 	g.visible.Clear()
 
-	view := g.w.View()
-	if !g.ready || g.tick != view.Tick() {
-		g.rebuild(view)
+	// A restore can replace a tick even while no viewers are connected.
+	// The world maintains its digest incrementally across both ticks and edits.
+	if !g.ready || g.digest != g.w.Digest() {
+		g.rebuild(g.w.View())
 	}
 
 	for root := range g.w.OwnedBy(viewer) {

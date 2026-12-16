@@ -75,3 +75,34 @@ func TestNearbyDropsNonFinitePositions(t *testing.T) {
 	set := filter.Visible(alice)
 	assert.False(t, set.Has(aliceRoot))
 }
+
+func TestNearbyRebuildsWhenAllViewersLeftBeforeARestore(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	filter := sync.Nearby(5, func(row Pub) (float64, float64) { return float64(row.N), 0 })(w.shard)
+	require.NoError(t, world.Set(w.shard, freeRoot, Pub{N: 2}))
+	w.builder.Resync()
+	id, err := w.builder.Connect(alice, filter)
+	require.NoError(t, err)
+
+	before := filter.Visible(alice)
+	require.True(t, before.Has(freeRoot))
+	require.NoError(t, w.builder.Disconnect(id))
+	require.NoError(t, world.Set(w.shard, freeRoot, Pub{N: 15}))
+	w.builder.Resync()
+	_, err = w.builder.Connect(alice, filter)
+	require.NoError(t, err)
+
+	after := filter.Visible(alice)
+	require.False(t, after.Has(freeRoot))
+}
+
+func TestNearbySharesOneIndexPerActiveShard(t *testing.T) {
+	t.Parallel()
+	one, two := newWorld(t), newWorld(t)
+	near := sync.Nearby(5, func(row Pub) (float64, float64) { return float64(row.N), 0 })
+	a, b := near(one.shard), near(two.shard)
+	assert.NotSame(t, a, b)
+	assert.Same(t, a, near(one.shard))
+	assert.Same(t, b, near(two.shard))
+}
