@@ -50,6 +50,7 @@ export class CommandError extends Error {
 class Session extends Mirror {
   private pending = new Map<bigint, Pending>();
   get online() { return this.transport !== undefined; }
+  get uploading() { return this.sending; }
   private sequence = 1n;
   private queued: Command[] = [];
   private sending = false;

@@ -18,6 +18,7 @@ export interface ControlOptions<State extends object, Marker, Input> {
 type Link = {
   readonly tickRate: number;
   readonly online: boolean;
+  readonly uploading: boolean;
   readonly baselineId: number;
   readonly worldId: number;
 };
@@ -28,6 +29,7 @@ export function control<State extends object, Marker, Input>(
 ) {
   const createStream = () => new InputStream<State, Input>({
     simulate: options.simulate,
+    uploading: () => link.uploading,
     send: batch => options.send(batch[0].sequence, batch.map(f => f.input)),
     window: options.window,
   });

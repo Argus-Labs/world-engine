@@ -6,6 +6,8 @@ export interface InputOptions<State, Input> {
   simulate: (state: State, input: Input) => State;
   /** Send the whole pending prefix in sequence order. A reply does not retire any input. */
   send: (batch: readonly InputFrame<Input>[]) => Promise<void>;
+  /** True while the transport cannot dispatch a second batch. Coalesce until the next poll. */
+  uploading?: () => boolean;
   /** Speculative steps allowed by the server's catch-up budget. Defaults to 12. */
   window?: number;
   /** Reset an external physics solver to an authoritative pose before replay. */
@@ -74,6 +76,9 @@ export class InputStream<State, Input> {
 
   private flush() {
     if (this.uploads.size >= 4 || this.uploads.has(this.issued)) return;
+    // Leave one slot per avatar even on a busy shared connection. Once a
+    // request is in flight, wait to encode its successor until it can leave.
+    if (this.uploads.size && this.options.uploading?.()) return;
     this.quietTicks = 0;
     this.unsent = false;
     const uploads = this.uploads;

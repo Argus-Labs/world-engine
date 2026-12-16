@@ -571,8 +571,9 @@ const boat = driver.advance(dt, steering);
 
 `advance` follows the shard's tick rate. It returns the predicted pose or
 `undefined` before ownership arrives. It sends one batch per render even
-when several ticks elapsed. Once at rest, omit the input to retry outstanding
-steps without predicting new ones. The optional `corrected(before, after)`
+when several ticks elapsed. While a previous upload is blocked, the controller
+coalesces further steps into its next batch. Once at rest, omit the input to
+retry outstanding steps without predicting new ones. The optional `corrected(before, after)`
 callback is a good place to preserve a visual offset. Clear it in `reset()`
 on a new avatar, baseline or round. A stalled link holds the last pose.
 Release held keys on disconnect and focus loss.
