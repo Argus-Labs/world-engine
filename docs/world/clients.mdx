@@ -435,10 +435,9 @@ Close both clients for five seconds to release both seats before a new race.
 - `examples/arena/server/game` gets the sender's entity from the session roster.
   Only its owner receives the Local component. Both players receive the Prize
   singleton, even when the racers are out of sight.
-- `examples/arena/server/main.go` sets `server.Options.Interest` to a factory taking
-  the current `*world.World`. Read it only during `Visible(viewer)`.
-  The viewer ID is passed there. Return root entities to include their
-  children. This example scans two seats. Larger games can use a spatial index.
+- `examples/arena/server/main.go` uses `sync.Nearby` to select nearby racers.
+  The grid is shared across viewers of the same shard. A root entering range
+  brings its children. Leaving removes all their public rows.
 - `examples/tools/network.ts` simulates seeded one-way delay, jitter
   and stream loss. The arena test checks each client's actual tables, cuts
   the connection through Vite and verifies the same seat and winner on return.
@@ -609,3 +608,35 @@ accepts gaps, keeps arrival order for ties and discards reset frames. The
 second callback argument measures the original payload in bytes. Call
 `Dispose()` or `dispose()` to stop the feed. Use ordinary event handlers
 when the entity must still exist during delivery.
+
+### Choose visibility and update frequency
+
+For a match with one avatar per player, set `server.Options.Interest` to
+`sync.Nearby`. Pass the radius in game units and the position of a component.
+The first owned root with that component, in spawn order, is the center.
+A viewer without a center sees no public entities. Use a custom
+`sync.Interest` if your game needs spectator cameras or several centers.
+Owner rows and events with an explicit recipient always follow the identity.
+
+For a busy scene, optionally give remote poses a soft byte budget per player
+per tick. This example uses a radius of 24 and a budget of 900 bytes.
+
+```go
+near := sync.Nearby(24, func(p Pose) (float64, float64) { return p.X, p.Y })
+opts.Interest = func(w *world.World) sync.Interest {
+    return sync.LimitUpdates[Pose](near(w), 900, nil)
+}
+```
+
+Only select a public component that may arrive after an event or command
+reply. It must be sent every tick by default. A component already configured
+with `SyncEvery` cannot use this budget. The limit covers the selected
+component's remote update batch including its keys and headers. It leaves
+owner updates, initial values, urgent rows, removals, other data and the
+frame envelope outside that budget. One oversized row can travel alone.
+
+Pass a pure `func(viewer world.Identity, root world.Entity) uint8` instead
+of nil for priority. The value is a head start in ticks. Older updates catch
+up even when higher-priority objects move continuously. Only the latest
+value of a waiting row travels. Changes of visibility, removal and new
+baselines invalidate obsolete work.

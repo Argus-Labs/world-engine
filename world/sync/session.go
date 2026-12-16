@@ -35,6 +35,7 @@ type session struct {
 	id       SessionID
 	ident    *identity
 	interest Interest
+	updates  *updateQueue
 	// all is set when interest is Everything: the session's public part is the shared body.
 	all bool
 
@@ -81,9 +82,21 @@ func (b *Builder) Connect(id world.Identity, interest Interest) (SessionID, erro
 		interest = Everything{}
 	}
 
-	b.lastID++
+	s := &session{interest: interest}
+	if limit, ok := interest.(*limited); ok {
+		updates, err := b.newUpdateQueue(limit)
+		if err != nil {
+			return 0, err
+		}
 
-	s := &session{id: b.lastID, ident: b.identityOf(id), interest: interest}
+		s.interest = limit.Interest
+		s.updates = updates
+	}
+
+	b.lastID++
+	s.id = b.lastID
+	s.ident = b.identityOf(id)
+
 	if _, ok := interest.(Everything); ok {
 		s.all = true
 	} else {
@@ -159,6 +172,17 @@ func (b *Builder) Reply(id SessionID, seq uint64, code worldv2.ReplyCode, messag
 // before its next frame.
 func (b *Builder) Resync() {
 	b.resync()
+
+	// A restore can change positions without advancing the tick.
+	for _, s := range b.sessions {
+		if s.updates != nil {
+			clear(s.updates.pending)
+		}
+
+		if cache, ok := s.interest.(interface{ invalidate() }); ok {
+			cache.invalidate()
+		}
+	}
 
 	for _, s := range b.sessions {
 		if !s.all {
