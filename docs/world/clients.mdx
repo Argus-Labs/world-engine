@@ -626,41 +626,57 @@ the link, pass `{ retryOnReconnect: false }` in TypeScript or call
 This stops resends. An input may have reached the shard before the disconnect,
 so resume from the next baseline's cursor.
 
-For custom control loops, use `InputStream` directly. Call `Idle()` in C#
-or `idle()` in TypeScript on a fixed tick that produces no input. It retries
-any unconfirmed suffix and stops sending once the server confirms it.
+For a custom loop, keep one `FixedStepClock` and one `InputStream` per
+controlled avatar. Queue authoritative updates as they arrive. Call
+`Advance` once per render, even between ticks. It reconciles queued poses
+first, simulates as many steps as the prediction window allows, then sends
+at most one batch. Pass a zero direction to record a release.
 
-In this C# example, `Send` encodes a batch before returning a task. The
+In C#, `Send` encodes the batch before returning a task. The
 `ReadOnlySpan<InputFrame<int>>` passed to it is valid only during the call.
 
 ```csharp
+var clock = new FixedStepClock();
 var controls = new InputStream<int, int>((position, delta) => position + delta, Send, window: 10);
 
 // When an owner update arrives.
 controls.QueueSnapshot(lastProcessed, serverPosition);
 
-// Once per render frame, before stepping any elapsed ticks.
-while (controls.TryReconcile(out int corrected)) position = corrected;
-
-// Once per fixed tick, including a zero input after release.
-controls.TryStep(ref position, direction);
+// Once per render. Use seconds for both arguments.
+int ticks = clock.Advance(Time.deltaTime, 1d / session.TickRate);
+var frame = controls.Advance(position, direction, ticks);
+position = frame.Current;
 ```
+
+Use `frame.Previous` and `clock.Alpha` for interpolation. Keep the previous
+pair between steps unless you receive a correction. To customize corrections,
+pass `reconcile: (predicted, corrected) => ...` and return the pose to keep.
+Keep any external physics body aligned with that choice. If movement speed
+changes, pass `updatePending` to recompute pending inputs after reconciliation
+and before stepping. The callback runs only on a frame with a fixed tick.
 
 The TypeScript equivalent passes a read-only batch of `{ sequence, input }`
 pairs to `send`. Keep poses and inputs immutable so they can be replayed.
 
 ```ts
-import { InputStream } from "@argus-labs/world";
+import { FixedStepClock, InputStream } from "@argus-labs/world";
 
+const clock = new FixedStepClock();
 const controls = new InputStream<number, number>({
   simulate: (position, delta) => position + delta,
   send,
   window: 10,
 });
+
 controls.queueSnapshot(lastProcessed, serverPosition);
-for (let pose; (pose = controls.reconcile()); ) position = pose.state;
-position = controls.step(position, direction);
+const ticks = clock.advance(dt, 1 / game.tickRate);
+position = controls.advance(position, direction, ticks);
 ```
+
+For loops that sample different inputs each fixed tick, use `TryReconcile`
+and `TryStep` in C# or `reconcile` and `step` in TypeScript. Once at rest,
+call `Idle()` or `idle()` on ticks without new input to retry any unconfirmed
+steps. In TypeScript, `advance` accepts `undefined` input for this case.
 
 - Set the window to the number of steps the server permits in one catch-up.
   It defaults to 12. The stream holds position when full and retries the
@@ -673,10 +689,10 @@ position = controls.step(position, direction);
 - Replay runs the same movement function once per remaining step. Keep
   sounds, particles and other one-time effects outside that function.
   Supply `restore` to reposition an external physics solver before replay.
-  Use `UpdatePending` to recompute derived values such as velocity.
 - On a new baseline for the same avatar, take the server pose and call
-  `Resume(lastProcessed)`. This discards all speculation and continues above
-  both the client's issued sequence and the server's recovered cursor.
+  `controls.Resume(lastProcessed)` and `clock.Reset()` (lowercase in TypeScript).
+  This discards speculative input and fractional time. New sequences start
+  above both the last issued sequence and the recovered server cursor.
   `Discard()` skips through the last issued step on a local discontinuity.
   Neither withdraws commands already sent. Use a new stream for a new avatar.
 

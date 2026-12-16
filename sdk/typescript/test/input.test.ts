@@ -1,9 +1,22 @@
 /// <reference lib="es2024.promise" />
 import assert from "node:assert/strict";
 import test from "node:test";
-import { InputStream, type InputFrame } from "@argus-labs/world";
+import { FixedStepClock, InputStream, type InputFrame } from "@argus-labs/world";
 
 const simulate = (position: number, delta: number) => position + delta;
+
+test("fractional seconds survive rate changes but not an avatar reset", () => {
+  const clock = new FixedStepClock();
+  assert.equal(clock.advance(.12, .1), 1);
+  assert.equal(clock.advance(.02, .04), 1);
+  assert.equal(clock.advance(.333, .05), 6);
+  assert.ok(Math.abs(clock.alpha - .66) < .0001);
+  clock.reset();
+  assert.equal(clock.alpha, 0);
+  assert.equal(clock.advance(.02, .05), 0);
+  for (const delta of [NaN, Infinity, -1]) assert.throws(() => clock.advance(delta, .05), RangeError);
+  assert.throws(() => clock.advance(1, 0), RangeError);
+});
 
 test("snapshots retire prefixes independently of upload completion", async () => {
   const restored: number[] = [];
@@ -156,4 +169,51 @@ test("long render frames send one bounded batch and idle ticks retry only the mi
   assert.equal(sent.length, 2);
   assert.throws(() => stream.step(0,1,-1), RangeError);
   assert.throws(() => stream.idle(NaN), RangeError);
+});
+
+test("the first batch after congestion includes the new release", async () => {
+  const held = Promise.withResolvers<void>();
+  const batches: number[][] = [];
+  let blocked = true;
+  const stream = new InputStream({
+    simulate, uploading: () => blocked,
+    send: batch => {
+      batches.push(batch.map(step => step.input));
+      return held.promise;
+    },
+  });
+  let position = stream.advance(0, 1, 1);
+  position = stream.advance(position, 2, 1);
+  assert.deepEqual(batches, [[1]]);
+  blocked = false;
+  position = stream.advance(position, 0, 1);
+  assert.equal(position, 3);
+  assert.deepEqual(batches, [[1], [1, 2, 0]]);
+  held.resolve();
+  await held.promise;
+  stream.queueSnapshot(3, 3);
+  assert.equal(stream.advance(position, undefined, 0), 3);
+  assert.equal(stream.pending.length, 0);
+});
+
+test("a frame drains corrections before catch-up and survives synchronous send errors", () => {
+  const error = new Error("carrier busy");
+  const sends: number[][] = [];
+  const corrections: number[] = [];
+  const stream = new InputStream({
+    simulate,
+    send: batch => {
+      sends.push(batch.map(step => step.sequence));
+      if (sends.length === 1) throw error;
+      return Promise.resolve();
+    },
+  });
+  assert.equal(stream.advance(0, 1, 6), 6);
+  assert.equal(stream.lastSendError, error);
+  stream.queueSnapshot(2, 3);
+  stream.queueSnapshot(5, 6);
+  assert.equal(stream.advance(6, 2, 6, (_, after) => corrections.push(after)), 19);
+  assert.deepEqual(corrections, [7, 7]);
+  assert.deepEqual(sends, [[1, 2, 3, 4, 5, 6], [6, 7, 8, 9, 10, 11, 12]]);
+  assert.throws(() => stream.advance(0, 1, -1), RangeError);
 });

@@ -33,6 +33,7 @@ namespace WorldEngine.World
         private int _count, _window, _quietTicks;
         private uint _issued, _queued;
         private bool _unsent;
+        private Exception? _lastSendError;
 
         /// <param name="simulate">Advance one fixed tick, without one-time effects. Also called during replay.</param>
         /// <param name="send">Send the pending prefix in sequence order, including unconfirmed steps.</param>
@@ -63,51 +64,110 @@ namespace WorldEngine.World
         public ReadOnlySpan<InputFrame<TInput>> Pending => _pending.AsSpan(0, _count);
         public int DroppedSnapshots { get; private set; }
         public int CoalescedBatches { get; private set; }
-        public Exception? LastSendError { get; private set; }
+        /// <summary>Includes late failures even if no new input has been sent. Reset on Resume.</summary>
+        public Exception? LastSendError
+        {
+            get
+            {
+                CollectUploads();
+                return _lastSendError;
+            }
+        }
+
+        /// <summary>
+        /// Run one render frame. Drain every queued pose, then simulate all available
+        /// ticks, sending at most one batch. Pass zero ticks between simulation steps.
+        /// Previous and Current are the final two poses for interpolation. Hold the
+        /// old interpolation pair between steps unless a correction replaced it.
+        /// </summary>
+        /// <param name="reconcile">Choose the pose to keep after replay, given the old prediction
+        /// and the corrected pose. By default accept the correction.</param>
+        /// <param name="updatePending">Optional change to the remaining inputs after replay,
+        /// before the next fixed step, for example when movement speed changes.</param>
+        public (TState Previous, TState Current, int Advanced) Advance(TState state, TInput input, int ticks,
+            Func<TState, TState, TState>? reconcile = null, Func<TInput, TInput>? updatePending = null)
+        {
+            if (ticks < 0) throw new ArgumentOutOfRangeException(nameof(ticks));
+            // A newly available upload slot should include this frame's input.
+            // Don't send a stale prefix while draining the last snapshot.
+            while (_snapshots.Count != 0 && TryReconcile(out var corrected))
+                state = reconcile == null ? corrected : reconcile(state, corrected);
+
+            if (ticks > 0 && updatePending != null) UpdatePending(updatePending);
+            return Step(state, input, ticks);
+        }
 
         /// <summary>Run one step, or hold position and retry the outstanding batch under backpressure.</summary>
         public bool TryStep(ref TState state, TInput input)
         {
-            bool advanced = _count < _window;
-            if (advanced)
+            var frame = Step(state, input, 1);
+            state = frame.Current;
+            return frame.Advanced != 0;
+        }
+
+        private (TState Previous, TState Current, int Advanced) Step(TState state, TInput input, int ticks)
+        {
+            int advanced = Math.Clamp(_window - _count, 0, ticks);
+            if (advanced > uint.MaxValue - _issued) throw new InvalidOperationException("Input sequence exhausted.");
+            TState previous = state;
+            for (int i = 0; i < advanced; i++)
             {
-                if (_issued == uint.MaxValue) throw new InvalidOperationException("Input sequence exhausted.");
+                previous = state;
                 state = _simulate(state, input);
                 _pending[_count++] = new InputFrame<TInput>(++_issued, input);
                 if (_unsent) CoalescedBatches++;
                 _unsent = true;
             }
 
-            Idle();
-            return advanced;
+            if (advanced < ticks) previous = state;
+            Idle(advanced == 0 ? ticks : 0);
+            return (previous, state, advanced);
         }
 
         /// <summary>Retry pending input on fixed ticks that produce no new movement.</summary>
-        public void Idle()
+        public void Idle() => Idle(1);
+
+        private void Idle(int ticks)
         {
-            if (_count != 0 && (_unsent || ++_quietTicks >= 4)) Flush();
+            if (_count == 0) return;
+            _quietTicks += Math.Min(4, ticks);
+            if (_unsent || _quietTicks >= 4) Flush();
         }
 
-        private void Flush()
+        private void CollectUploads()
         {
-            for (int i = _uploads.Count - 1; i >= 0; --i)
+            for (int i = 0; i < _uploads.Count;)
             {
                 var task = _uploads[i].Send;
                 if (!task.IsCompleted)
                 {
-                    if (_uploads[i].Through == _issued) return;
+                    i++;
                     continue;
                 }
-                if (task.IsFaulted) LastSendError = task.Exception!.GetBaseException();
+                if (task.IsFaulted) _lastSendError = task.Exception!.GetBaseException();
                 _uploads.RemoveAt(i);
             }
+        }
 
+        private void Flush()
+        {
+            CollectUploads();
             // The next batch covers every skipped upload. Never build an unbounded
             // transport queue or retire inputs just because their send completed.
-            if (_uploads.Count == MaxUploads) return;
+            if (_uploads.Count == MaxUploads || (_uploads.Count != 0 && _uploads[^1].Through == _issued)) return;
             _quietTicks = 0;
             _unsent = false;
-            _uploads.Add((_issued, _send(Pending)));
+            try
+            {
+                var task = _send(Pending);
+                if (!task.IsCompletedSuccessfully) _uploads.Add((_issued, task));
+            }
+            catch (Exception error)
+            {
+                // A synchronous encoder or transport failure must not lose the
+                // simulation result or reuse the sequence on the next attempt.
+                _lastSendError = error;
+            }
         }
 
         /// <summary>Keep the first pose for each advancing input sequence. Repeated and stale poses are ignored.</summary>
@@ -177,8 +237,16 @@ namespace WorldEngine.World
             Array.Clear(_pending, 0, _count);
             _count = _quietTicks = 0;
             _unsent = false;
+            foreach (var upload in _uploads) _ = ObserveDiscarded(upload.Send);
             _uploads.Clear();
-            LastSendError = null;
+            _lastSendError = null;
+        }
+
+        private static async Task ObserveDiscarded(Task upload)
+        {
+            // Observe a late fault without letting an old baseline change the new one's diagnostics.
+            try { await upload.ConfigureAwait(false); }
+            catch (Exception) { }
         }
 
         /// <summary>Discard inputs through the last locally issued step, for example on a teleport.</summary>

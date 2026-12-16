@@ -10,7 +10,7 @@ import { Mirror } from "./mirror.js";
 import type { Limits } from "./payload.js";
 
 export type { Message, ControlOptions };
-export type { NetworkClock } from "./clock.js";
+export { FixedStepClock, type NetworkClock } from "./clock.js";
 export type { Sample, TableView } from "./mirror.js";
 export { ReplyCode };
 

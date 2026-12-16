@@ -46,3 +46,24 @@ export class SessionClock {
 }
 
 export type NetworkClock = Pick<SessionClock, "commandLatencyMs" | "jitterMs" | "jitterTicks" | "estimatedTick">;
+
+/** Convert render deltas to whole simulation steps, preserving fractional time across frames. */
+export class FixedStepClock {
+  private remaining = 0;
+  private fraction = 0;
+
+  get alpha() { return this.fraction; }
+
+  advance(elapsedSeconds: number, stepSeconds: number): number {
+    if (elapsedSeconds < 0 || !Number.isFinite(elapsedSeconds) || stepSeconds <= 0 || !Number.isFinite(stepSeconds))
+      throw new RangeError("Expected a non-negative delta and positive tick duration");
+    const total = this.remaining + elapsedSeconds;
+    const steps = Math.floor(total / stepSeconds + 1e-7);
+    if (!Number.isSafeInteger(steps)) throw new RangeError("Tick count out of range");
+    this.remaining = Math.max(0, total - steps * stepSeconds);
+    this.fraction = this.remaining / stepSeconds;
+    return steps;
+  }
+
+  reset() { this.remaining = this.fraction = 0; }
+}

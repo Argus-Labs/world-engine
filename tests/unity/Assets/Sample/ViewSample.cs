@@ -50,6 +50,7 @@ namespace WorldEngine.World.UnitySample
                 await Pause();
 
                 if (!predicted || !local.IsOwner(ids[0])) throw new Exception("No local rendering");
+                CheckMovement();
                 var smoothing = new PositionCorrection();
                 smoothing.Preserve(Vector3.right * 4, Vector3.zero, 2);
                 if (smoothing.Apply(Vector3.zero, .05f, .05f) != Vector3.right)
@@ -78,6 +79,33 @@ namespace WorldEngine.World.UnitySample
                 SampleMain.Say("SAMPLE failed: " + error);
                 Application.Quit(1);
             }
+        }
+
+        // Exercise the value-type prediction and playback paths in an IL2CPP player.
+        private static void CheckMovement()
+        {
+            var clock = new FixedStepClock();
+            int batches = 0, sent = 0;
+            var controls = new InputStream<Vector3, Vector3>((pose, step) => pose + step, batch =>
+            {
+                batches++;
+                sent += batch.Length;
+                return Task.CompletedTask;
+            });
+            var frame = controls.Advance(Vector3.zero, Vector3.right, clock.Advance(.3f, .05));
+            if (batches != 1 || sent != 6 || frame.Previous.x != 5 || frame.Current.x != 6)
+                throw new Exception("Expected six predicted steps in one upload");
+            controls.QueueSnapshot(5, Vector3.right * 4);
+            frame = controls.Advance(frame.Current, Vector3.zero, clock.Advance(.025, .05));
+            if (frame.Current.x != 5 || frame.Advanced != 0 || batches != 1)
+                throw new Exception("Expected a correction between steps");
+
+            var motion = new MotionBuffer<Vector3>();
+            motion.Track(1, Vector3.zero, 0);
+            motion.Track(2, Vector3.right, .05);
+            var (from, to, alpha) = motion.SampleAt(.075, .05);
+            if (!Mathf.Approximately(Vector3.Lerp(from, to, alpha).x, .5f))
+                throw new Exception("Expected playback between two source ticks");
         }
 
         private static async Task Pause()

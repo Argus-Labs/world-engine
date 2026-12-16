@@ -50,6 +50,24 @@ export class InputStream<State, Input> {
   get coalescedBatches() { return this.coalesced; }
   get lastSendError() { return this.failure; }
 
+  /** Drain snapshots, then send at most one prefix including this render's input.
+   * Pass zero ticks between steps, or undefined input while at rest. */
+  advance(state: State, input: Input | undefined, ticks: number,
+    corrected?: (before: State, after: State) => void): State {
+    if (!Number.isSafeInteger(ticks) || ticks < 0) throw new RangeError("Expected a non-negative tick count");
+    while (this.snapshots.length) {
+      const snapshot = this.reconcile();
+      if (snapshot) {
+        corrected?.(state, snapshot.state);
+        state = snapshot.state;
+      }
+    }
+    if (ticks && input !== undefined) return this.step(state, input, ticks);
+    if (ticks) this.idle(ticks);
+    else if (this.unsent && this.frames.length) this.flush();
+    return state;
+  }
+
   /** Sample one input for the elapsed fixed ticks. Send one batch, even after a long frame. */
   step(state: State, input: Input, ticks = 1): State {
     if (!Number.isSafeInteger(ticks) || ticks < 1) throw new RangeError("Expected a positive tick count");
@@ -70,7 +88,7 @@ export class InputStream<State, Input> {
   idle(ticks = 1) {
     if (!Number.isSafeInteger(ticks) || ticks < 1) throw new RangeError("Expected a positive tick count");
     if (!this.frames.length) return;
-    this.quietTicks += ticks;
+    this.quietTicks += Math.min(ticks, 4);
     if (this.unsent || this.quietTicks >= 4) this.flush();
   }
 
@@ -83,7 +101,13 @@ export class InputStream<State, Input> {
     this.unsent = false;
     const uploads = this.uploads;
     const through = this.issued;
-    const task = this.options.send(this.frames.slice());
+    let task: Promise<void>;
+    try {
+      task = this.options.send(this.frames.slice());
+    } catch (error) {
+      this.failure = error;
+      return;
+    }
     uploads.add(through);
     void task.then(
       () => uploads.delete(through),

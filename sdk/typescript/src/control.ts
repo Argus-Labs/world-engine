@@ -1,4 +1,5 @@
 import { InputStream } from "./input.js";
+import { FixedStepClock } from "./clock.js";
 import type { TableView } from "./mirror.js";
 
 export interface ControlOptions<State extends object, Marker, Input> {
@@ -39,7 +40,7 @@ export function control<State extends object, Marker, Input>(
   let baseline = -1;
   let world = -1;
   let key: ReturnType<NonNullable<typeof options.resetKey>> | undefined;
-  let fraction = 0;
+  const clock = new FixedStepClock();
 
   function advance(seconds: number, input?: Input): State | undefined {
     if (!Number.isFinite(seconds) || seconds < 0) throw new RangeError("Expected a non-negative render delta");
@@ -66,28 +67,19 @@ export function control<State extends object, Marker, Input>(
       baseline = link.baselineId;
       world = link.worldId;
       key = nextKey;
-      fraction = 0;
+      clock.reset();
       current = pose;
       options.reset?.();
     } else {
       inputs.queueSnapshot(through, pose);
-      const correction = inputs.reconcile();
-      if (correction) {
-        options.corrected?.(current, correction.state);
-        current = correction.state;
-      } else if (inputs.pending.length === 0 && through === inputs.confirmed && current !== pose) {
+      if (inputs.pending.length === 0 && through === inputs.confirmed && current !== pose) {
         current = pose;
       }
     }
 
     // A background tab may resume seconds later. Never burst beyond the server window.
-    fraction += seconds * link.tickRate;
-    const due = Math.floor(fraction);
-    fraction -= due;
-    if (due > 0) {
-      if (input === undefined) inputs.idle(Math.min(due, inputs.window));
-      else current = inputs.step(current, input, Math.min(due, inputs.window));
-    }
+    const due = clock.advance(seconds, 1 / link.tickRate);
+    current = inputs.advance(current, input, Math.min(due, inputs.window), options.corrected);
     return current;
   }
 
