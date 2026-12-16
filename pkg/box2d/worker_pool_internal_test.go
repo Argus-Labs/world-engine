@@ -137,7 +137,7 @@ func TestPoolForRangeFanOut(t *testing.T) {
 // creates a live pool at exactly that width, and 0/1 stay serial (pool ==
 // nil). This is the test that makes a future silently-ignored WorkerCount
 // loud — if NewWorld ever starts clamping or dropping the value, this fails
-// before any golden matrix can go vacuously green.
+// even if the serial and parallel runs still match.
 func TestPoolEngagementCanary(t *testing.T) {
 	t.Parallel()
 

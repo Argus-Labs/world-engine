@@ -141,7 +141,7 @@ func srcUnit(s opSource) float64 {
 
 // srcRange returns a value in [lo, hi).
 func srcRange(s opSource, lo, hi float64) float64 {
-	return lo + float64((hi-lo)*srcUnit(s))
+	return lo + (hi-lo)*srcUnit(s)
 }
 
 // ---------------------------------------------------------------------------
@@ -228,7 +228,7 @@ type opWorld struct {
 // seed at 1 vs 4.
 //
 // Every op world starts from the shared base scene (buildWorkerScene,
-// golden_workers_test.go) sized past every dispatch grain — a 15-row pyramid
+// worker_determinism_test.go) sized past every dispatch grain — a 15-row pyramid
 // (120 boxes; awake bodies and contacts past collideMinRange 64 and
 // solverBodyGrain 64), 40 sensors (past sensorMinRange 16 with
 // capped engagement) and 4 bullets — so parallel-vs-serial replays exercise
@@ -580,7 +580,7 @@ func runOpSequence(t *testing.T, seed uint64, workerCount int) opRun {
 // (WorkerCount 4) — and requires the two replays to agree on the world-state
 // hash at every checkpoint and at the end. On top of run-to-run determinism
 // this makes the whole 25-seed, 300-op structural-churn table a
-// parallel-vs-serial gate: any partition-dependent merge the fixed golden
+// parallel-vs-serial gate: any partition-dependent merge the fixed
 // scenes cannot reach fails here with the op range that first diverged.
 func TestWorldOpSequenceDeterminism(t *testing.T) {
 	t.Parallel()
@@ -649,7 +649,7 @@ func TestWorldOpSequenceCoverage(t *testing.T) {
 // WorkerCount 4 (internal worker pool, worker_pool.go) — in lockstep, and the
 // two world-state hashes must agree at every checkpoint and at the end: the
 // arbitrary structural churn here catches partition-dependent merges that the
-// fixed golden scenes cannot reach. On top of that it asserts the safety
+// fixed scenes cannot reach. On top of that it asserts the safety
 // properties that hold for any input: no panic, and every live body keeps a
 // finite position and velocity. In CI this runs as an ordinary unit test over
 // the seed corpus.

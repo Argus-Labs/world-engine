@@ -31,10 +31,6 @@
 //   - When forRangeWorkers returns 1 (fewer than 2*grain items) the dispatch
 //     runs inline on worker 0. That is just the single-worker partition, so
 //     it cannot change results.
-//
-// DETERMINISM: this file contains no floating-point arithmetic — the pool
-// moves only ints, funcs and captured panics. The no-FMA assembly gate
-// (nofma_test.go) covers it for free.
 
 package box2d
 
@@ -59,9 +55,7 @@ type workerPanicSlot struct {
 // Synchronization contract: only the Step goroutine (worker 0) dispatches,
 // one job at a time. The job fields (n, jobWorkers, fn) are published before
 // the channel sends and read by workers after the receive, so the channel
-// gives the happens-before edge in; wg.Done/wg.Wait gives the edge out. The
-// race detector understands both, which makes the -race golden runs a genuine
-// synchronization proof.
+// gives the happens-before edge in and wg.Done/wg.Wait gives the edge out.
 type workerPool struct {
 	// jobs carries worker indices. Each dispatch sends indices
 	// 1..jobWorkers-1; the receiving goroutine executes that worker's range

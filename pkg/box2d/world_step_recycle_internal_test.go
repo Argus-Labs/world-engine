@@ -221,7 +221,7 @@ func requireDistanceMetricPasses(t *testing.T, w *World, sim *contactSim, msg st
 		tolerance = recycleDistance
 	}
 
-	wouldRecycle := distance+float64(maxExtent*absFloat(qr.S)) < tolerance
+	wouldRecycle := distance+maxExtent*absFloat(qr.S) < tolerance
 	require.True(t, wouldRecycle, "%s: distance/sine predicate must pass so recycling would happen without the guard", msg)
 }
 
@@ -607,7 +607,7 @@ func TestContactRecycleSpinningBody(t *testing.T) {
 		// same value the guard compares against ContactRecycleCosAngle.
 		bodySim := w.getBodySim(w.getBodyFullID(body))
 		cachedRot := dynamicCachedRotation(sim, w, body)
-		cosBody := dot2(bodySim.transform.Q.C, cachedRot.C, bodySim.transform.Q.S, cachedRot.S)
+		cosBody := bodySim.transform.Q.C*cachedRot.C + bodySim.transform.Q.S*cachedRot.S
 
 		sim = stepFindNotNil(t, w, body, "contact must survive the spin")
 		if cached := dynamicCachedRotation(sim, w, body); cached != cachedRot {

@@ -14,29 +14,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
 )
 
-// xorshift64 is a tiny deterministic PRNG so the randomized-but-hardcoded
-// scenarios reproduce bit-identically on every run and architecture.
-type xorshift64 struct {
-	state uint64
-}
-
-func (x *xorshift64) next() uint64 {
-	x.state ^= x.state << 13
-	x.state ^= x.state >> 7
-	x.state ^= x.state << 17
-
-	return x.state
-}
-
-// rangeFloat returns a float64 in [lo, hi) derived from the top 53 bits of
-// the generator state. The explicit float64 conversion keeps the product from
-// fusing into an FMA (see math_fma.go) so golden inputs are bit-identical on
-// every architecture.
-func (x *xorshift64) rangeFloat(lo, hi float64) float64 {
-	u := float64(float64(x.next()>>11) / float64(uint64(1)<<53))
-	return lo + float64((hi-lo)*u)
-}
-
 // makeWallWorld creates a zero-gravity world with a thin static wall centered
 // at x = 0 (total thickness 0.1) spanning the given half height.
 func makeWallWorld(t *testing.T, halfHeight float64) *box2d.World {
@@ -87,24 +64,24 @@ func TestBulletNoTunnelThroughThinWall(t *testing.T) {
 	)
 
 	// One lane per bullet, 1 m apart, so projectiles never interact.
-	w := makeWallWorld(t, float64(0.5*float64(bulletCount))+10.0)
+	w := makeWallWorld(t, 0.5*float64(bulletCount)+10.0)
 	defer w.Destroy()
 
-	rng := xorshift64{state: 0x9E3779B97F4A7C15}
+	rng := newSeedSource(0x9E3779B97F4A7C15)
 
 	bodies := make([]box2d.BodyID, 0, bulletCount)
 	starts := make([]box2d.Vec2, 0, bulletCount)
 
 	vels := make([]box2d.Vec2, 0, bulletCount)
 	for i := range bulletCount {
-		lane := float64(i) - float64(0.5*float64(bulletCount))
+		lane := float64(i) - 0.5*float64(bulletCount)
 		pos := box2d.Vec2{
-			X: rng.rangeFloat(-6.0, -4.0),
-			Y: lane + rng.rangeFloat(-0.2, 0.2),
+			X: srcRange(rng, -6.0, -4.0),
+			Y: lane + srcRange(rng, -0.2, 0.2),
 		}
 		vel := box2d.Vec2{
-			X: rng.rangeFloat(150.0, 250.0),
-			Y: rng.rangeFloat(-2.0, 2.0),
+			X: srcRange(rng, 150.0, 250.0),
+			Y: srcRange(rng, -2.0, 2.0),
 		}
 		bodies = append(bodies, spawnBulletCircle(w, pos, vel, radius, true))
 		starts = append(starts, pos)
@@ -140,16 +117,16 @@ func TestFastNonBulletNoTunnelThroughStatic(t *testing.T) {
 		radius = 0.05
 	)
 
-	w := makeWallWorld(t, float64(0.5*float64(count))+10.0)
+	w := makeWallWorld(t, 0.5*float64(count)+10.0)
 	defer w.Destroy()
 
-	rng := xorshift64{state: 0xDEADBEEFCAFEF00D}
+	rng := newSeedSource(0xDEADBEEFCAFEF00D)
 
 	bodies := make([]box2d.BodyID, 0, count)
 	for i := range count {
-		lane := float64(i) - float64(0.5*float64(count))
-		pos := box2d.Vec2{X: rng.rangeFloat(-6.0, -4.0), Y: lane}
-		vel := box2d.Vec2{X: rng.rangeFloat(150.0, 250.0), Y: 0.0}
+		lane := float64(i) - 0.5*float64(count)
+		pos := box2d.Vec2{X: srcRange(rng, -6.0, -4.0), Y: lane}
+		vel := box2d.Vec2{X: srcRange(rng, 150.0, 250.0), Y: 0.0}
 		bodies = append(bodies, spawnBulletCircle(w, pos, vel, radius, false))
 	}
 
@@ -182,22 +159,22 @@ func TestDisabledContinuousDoesTunnel(t *testing.T) {
 
 	gd := box2d.DefaultBodyDef()
 	ground := w.CreateBody(&gd)
-	wall := box2d.MakeBox(0.05, float64(0.5*float64(count))+10.0)
+	wall := box2d.MakeBox(0.05, 0.5*float64(count)+10.0)
 	sd := box2d.DefaultShapeDef()
 	w.CreatePolygonShape(ground, &sd, &wall)
 
-	rng := xorshift64{state: 0x9E3779B97F4A7C15}
+	rng := newSeedSource(0x9E3779B97F4A7C15)
 
 	bodies := make([]box2d.BodyID, 0, count)
 	for i := range count {
-		lane := float64(i) - float64(0.5*float64(count))
+		lane := float64(i) - 0.5*float64(count)
 		pos := box2d.Vec2{
-			X: rng.rangeFloat(-6.0, -4.0),
-			Y: lane + rng.rangeFloat(-0.2, 0.2),
+			X: srcRange(rng, -6.0, -4.0),
+			Y: lane + srcRange(rng, -0.2, 0.2),
 		}
 		vel := box2d.Vec2{
-			X: rng.rangeFloat(150.0, 250.0),
-			Y: rng.rangeFloat(-2.0, 2.0),
+			X: srcRange(rng, 150.0, 250.0),
+			Y: srcRange(rng, -2.0, 2.0),
 		}
 		bodies = append(bodies, spawnBulletCircle(w, pos, vel, radius, true))
 	}
@@ -378,7 +355,7 @@ func TestBulletSlidesAlongChainWithoutSnagging(t *testing.T) {
 }
 
 // buildBulletStormScene fills a closed static box with high-speed bouncy
-// bullets. Shared by the determinism test and the golden continuous test.
+// bullets, shared by the serial and parallel replay tests.
 func buildBulletStormScene(w *box2d.World, count int) []box2d.BodyID {
 	gd := box2d.DefaultBodyDef()
 	ground := w.CreateBody(&gd)
@@ -399,19 +376,19 @@ func buildBulletStormScene(w *box2d.World, count int) []box2d.BodyID {
 		w.CreatePolygonShape(ground, &gsd, &wallBox)
 	}
 
-	rng := xorshift64{state: 0x0123456789ABCDEF}
+	rng := newSeedSource(0x0123456789ABCDEF)
 
 	bodies := make([]box2d.BodyID, 0, count)
 	for range count {
 		bd := box2d.DefaultBodyDef()
 		bd.Type = box2d.DynamicBody
 		bd.Position = box2d.Vec2{
-			X: rng.rangeFloat(-8.0, 8.0),
-			Y: rng.rangeFloat(-8.0, 8.0),
+			X: srcRange(rng, -8.0, 8.0),
+			Y: srcRange(rng, -8.0, 8.0),
 		}
 		bd.LinearVelocity = box2d.Vec2{
-			X: rng.rangeFloat(-80.0, 80.0),
-			Y: rng.rangeFloat(-80.0, 80.0),
+			X: srcRange(rng, -80.0, 80.0),
+			Y: srcRange(rng, -80.0, 80.0),
 		}
 		bd.IsBullet = true
 		body := w.CreateBody(&bd)

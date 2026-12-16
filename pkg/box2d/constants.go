@@ -49,11 +49,7 @@ const (
 	maxAABBMarginPerMeter          = 0.05
 )
 
-// The length-scaled tolerances. Each variable is its per-meter constant
-// multiplied by lengthUnitsPerMeter (1.0). At the default unit of 1.0 that
-// product is exact (IEEE-754 guarantees x*1.0 == x for finite x), so every
-// default is bit-identical to the untyped constant it replaced and the golden
-// traces are unaffected.
+// The length-scaled tolerances equal their per-meter constants at the default scale of 1.
 var (
 	// LinearSlop is B2_LINEAR_SLOP (0.005f * b2GetLengthUnitsPerMeter()).
 	LinearSlop = linearSlopPerMeter * lengthUnitsPerMeter

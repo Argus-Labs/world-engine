@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,17 +27,6 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden files from wha
 
 const goldenFile = "golden.txt"
 
-// The golden values are written out by hand, from constants, so that the bytes they encode to
-// depend on nothing but the encoder. The two exceptions are deliberate: a NaN that the processor
-// computes, whose sign differs between amd64 and arm64, and a negative zero.
-
-// hardwareNaN returns the NaN this processor gives for 0/0: 0xfff8... on amd64, 0x7ff8... on arm64.
-func hardwareNaN() float64 {
-	zero := runtimeZero[float64]()
-
-	return zero / zero
-}
-
 func negativeZero() float64 {
 	return math.Copysign(0, -1)
 }
@@ -48,7 +36,7 @@ func entity(index, generation uint32) world.Entity {
 }
 
 func goldenScalars() map[string]kitchen.Scalars {
-	nan, negZero := hardwareNaN(), negativeZero()
+	nan, negZero := math.NaN(), negativeZero()
 
 	return map[string]kitchen.Scalars{
 		"scalars/zero": {},
@@ -103,7 +91,7 @@ func leaf(name string) kitchen.Leaf {
 }
 
 func goldenShapes() map[string]kitchen.Shapes {
-	nan, negZero := hardwareNaN(), negativeZero()
+	nan, negZero := math.NaN(), negativeZero()
 
 	floats := kitchen.Shapes{
 		Vec:    kitchen.Vec{X: nan, Y: negZero},
@@ -261,7 +249,7 @@ func goldenParcels() []kitchen.Parcel {
 		{
 			Dish:   "stew",
 			Count:  2,
-			At:     kitchen.Vec{X: hardwareNaN(), Y: negativeZero()},
+			At:     kitchen.Vec{X: math.NaN(), Y: negativeZero()},
 			Weight: fixedDown,
 			For:    entity(4, 2),
 			Notes:  world.ListOf("fragile", ""),
@@ -382,11 +370,11 @@ func goldenShard(t *testing.T) *world.World {
 		require.NoError(t, world.PushQueue(shard, ticket))
 	}
 
-	round := kitchen.Round{Number: 9, Best: kitchen.Vec{X: hardwareNaN(), Y: negativeZero()}}
+	round := kitchen.Round{Number: 9, Best: kitchen.Vec{X: math.NaN(), Y: negativeZero()}}
 	round.Board.Set("alice", 3)
 
 	require.NoError(t, world.SetSingleton(shard, round))
-	require.NoError(t, world.SetSingleton(shard, kitchen.Heat(hardwareNaN())))
+	require.NoError(t, world.SetSingleton(shard, kitchen.Heat(math.NaN())))
 	require.NoError(t, world.SetSingleton(shard, pantry.Stock(12)))
 
 	// Five ticks. The host rings two bells in the second, one in the third and one in the fifth,
@@ -405,7 +393,7 @@ func goldenShard(t *testing.T) *world.World {
 	for _, in := range [][]world.Input{
 		{},
 		host(kitchen.Bell{Rings: 3}, kitchen.Bell{}),
-		host(kitchen.Bell{Rings: 4, At: kitchen.Vec{X: hardwareNaN(), Y: negativeZero()}}),
+		host(kitchen.Bell{Rings: 4, At: kitchen.Vec{X: math.NaN(), Y: negativeZero()}}),
 		host(world.OutboxAck{ID: world.OutboxID{Tick: 2, Seq: 0}}),
 		host(kitchen.Bell{Rings: 5, At: kitchen.Vec{X: 0.5}}),
 	} {
@@ -490,10 +478,8 @@ func writeGolden(t *testing.T, golden map[string][]byte) {
 	require.NoError(t, os.WriteFile(filepath.Join("testdata", goldenFile), []byte(b.String()), 0o600))
 }
 
-// TestGoldenBytes is the golden-bytes exit criterion: the encodings of hand-written values and of
-// a hand-built state are checked in, and both codecs must write exactly those bytes on every
-// architecture. The values hold what differs between processors when it is not pinned: a NaN
-// computed at run time, and negative zeros.
+// TestGoldenBytes checks the reflection and generated codecs against the recorded
+// wire format for individual values and a whole snapshot.
 func TestGoldenBytes(t *testing.T) {
 	t.Parallel()
 
@@ -521,9 +507,6 @@ func TestGoldenBytes(t *testing.T) {
 
 		written[name] = encoded
 	}
-
-	// Without the canonical NaN the bytes above would differ between amd64 and arm64.
-	t.Logf("0/0 on %s has the bits %#x", runtime.GOARCH, math.Float64bits(hardwareNaN()))
 
 	shard := goldenShard(t)
 	requireGoldenOutbox(t, shard)

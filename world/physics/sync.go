@@ -107,7 +107,7 @@ func (e *engine) update(b *body, en *entry, log world.Log) {
 
 	if !sameTransform(prev.transform, en.transform) {
 		e.world.SetBodyTransform(b.id,
-			box2d.Vec2{X: en.transform.Position.X, Y: en.transform.Position.Y}, makeRot(en.transform.Rotation))
+			box2d.Vec2{X: en.transform.Position.X, Y: en.transform.Position.Y}, box2d.MakeRot(en.transform.Rotation))
 	}
 
 	if e.applyShapes(b, prev.def.Shapes, pb.Shapes) {

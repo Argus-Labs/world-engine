@@ -12,15 +12,14 @@ import (
 )
 
 // The tests check every operation against exact arithmetic in math/big, over explicit edge
-// operands and a fixed pseudo-random sweep. The generator is integer-only and seeded with a
-// constant, so amd64, amd64 at GOAMD64=v3 and arm64 all run the same cases.
+// operands and a seeded pseudo-random sweep.
 
 const (
 	fracBits    = 32
 	randomPairs = 20000
 )
 
-// splitMix is an integer-only generator: the operand stream is identical on every target.
+// splitMix generates the same operand stream on every run.
 type splitMix struct{ state uint64 }
 
 func (r *splitMix) next() uint64 {

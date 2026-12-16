@@ -16,9 +16,9 @@
 //
 // This file is an internal test so the premise can be asserted against the
 // constraint graph directly. It also exports the builder and
-// the grain to the external golden test package, which runs the scene through
+// the grain to the external test package, which runs the scene through
 // the serial-vs-parallel byte-identity check
-// (TestWorkerStressLightStageColorMatchesSerial in golden_workers_test.go).
+// (TestWorkerStressLightStageColorMatchesSerial in worker_determinism_test.go).
 
 package box2d
 
@@ -51,10 +51,6 @@ const (
 // BuildLightStageColorScene builds the single-color scene described in the file
 // header and returns every body it creates (statics included) so callers can
 // hash the whole scene.
-//
-// Float discipline matches the other scene builders: every product is wrapped
-// in float64() before it reaches a +/-, so the layout arithmetic cannot fuse
-// into an FMA and diverge across architectures (see nofma_test.go).
 func BuildLightStageColorScene(w *World) []BodyID {
 	bodies := make([]BodyID, 0, 1+lightStageColorItems)
 
@@ -72,7 +68,7 @@ func BuildLightStageColorScene(w *World) []BodyID {
 	// step instead of after a settling delay.
 	for i := range lightStageColorItems {
 		fi := float64(i)
-		x := float64(lightStageSpacing*fi) - lightStageHalfSpan
+		x := lightStageSpacing*fi - lightStageHalfSpan
 
 		bd := DefaultBodyDef()
 		bd.Type = DynamicBody

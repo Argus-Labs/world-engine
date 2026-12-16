@@ -394,16 +394,12 @@ func driveMatrix(t testing.TB, s *world.World, cfg matrixConfig, tick world.Tick
 			tr, _ := world.Get[physics.Transform2D](s, e)
 			dx, dy := tr.Position.X-centre.X, tr.Position.Y-centre.Y
 
-			// Every product is rounded before it is added to: left to itself the compiler fuses a
-			// multiply and an add on arm64 and not on amd64, and the driver would then feed the two
-			// architectures different scenes. Game code has the same trap; see world/vet.
-			if d2 := float64(dx*dx) + float64(dy*dy); d2 < 64 {
+			if d2 := dx*dx + dy*dy; d2 < 64 {
 				push := 12 / (1 + d2)
-				kickX, kickY := float64(dx*push), float64(dy*push)
 
 				matrixEdit(t, s, e, func(v *physics.Velocity2D) {
-					v.Linear.X += kickX
-					v.Linear.Y += kickY + 4
+					v.Linear.X += dx * push
+					v.Linear.Y += dy*push + 4
 				})
 			}
 		}
@@ -965,11 +961,8 @@ func TestContactGatherShortcutChangesNothing(t *testing.T) {
 
 // TestMatrixSceneGolden pins the busy and the quiet scene of the restore matrix, with their
 // world dropped every twenty ticks, to a checked-in trace: one line a tick with the state digest,
-// the hash of the signals and the hashes of the query results. The file is written on amd64 and
-// must be reproduced bit for bit there; arm64 and GOAMD64=v3 give other bits, because the angles
-// go through package math. These are the scenes with everything in them (stacks, sleepers woken
-// after a rebuild, sensors, every edit the driver makes), so this is the check of the whole module
-// and not of a simple scene.
+// the hash of the signals and the hashes of the query results. Like TestGoldenTrace, these
+// fixtures record the output of plain amd64.
 func TestMatrixSceneGolden(t *testing.T) {
 	skipUnlessGoldenBuild(t)
 
@@ -1003,8 +996,7 @@ func TestMatrixSceneGolden(t *testing.T) {
 			}
 
 			requireSameTrace(t, readGolden(t, name), lines, "golden trace "+goldenPath(name),
-				"If the module or the scene was meant to change, regenerate on plain amd64 and rerun on "+
-					"the other architectures:\n    "+goldenRegenerate)
+				"If the module or the scene was meant to change, regenerate on plain amd64:\n    "+goldenRegenerate)
 		})
 	}
 }

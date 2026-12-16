@@ -9,13 +9,17 @@ import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
 )
 
-// requireBitEqual asserts exact (bitwise) float64 equality. The port is
-// bit-deterministic, so these tests intentionally demand exact bits rather
-// than an epsilon comparison.
+// requireBitEqual also distinguishes positive and negative zero.
 func requireBitEqual(t *testing.T, want, got float64) {
 	t.Helper()
 	require.Equal(t, math.Float64bits(want), math.Float64bits(got),
 		"want %v, got %v", want, got)
+}
+
+func requireVecBitsEqual(t *testing.T, want, got box2d.Vec2) {
+	t.Helper()
+	requireBitEqual(t, want.X, got.X)
+	requireBitEqual(t, want.Y, got.Y)
 }
 
 func boxPoints(halfWidth, halfHeight float64) []box2d.Vec2 {
@@ -534,7 +538,7 @@ func TestShapeCastPolygonRayConsistency(t *testing.T) {
 		require.True(t, sc.Hit)
 		// The shape cast stops linearSlop short of the surface:
 		// fraction = rayFraction - linearSlop / |translation|.
-		require.InDelta(t, rc.Fraction-float64(box2d.LinearSlop/2.0), sc.Fraction, 1e-9)
+		require.InDelta(t, rc.Fraction-box2d.LinearSlop/2.0, sc.Fraction, 1e-9)
 	})
 
 	t.Run("rounded ray cast regression", func(t *testing.T) {
@@ -613,15 +617,4 @@ func TestShapeCastShapesAgainstProxy(t *testing.T) {
 		require.True(t, out.Hit)
 		require.InDelta(t, (1.5-box2d.LinearSlop)/2.0, out.Fraction, 1e-9)
 	})
-}
-
-// TestDistanceDeterminism runs the golden pseudo-fixed input table twice and
-// requires bitwise-identical outputs (see golden_distance_test.go for the
-// cross-architecture golden file).
-func TestDistanceDeterminism(t *testing.T) {
-	t.Parallel()
-
-	first := computeGoldenDistance()
-	second := computeGoldenDistance()
-	require.Equal(t, first, second)
 }

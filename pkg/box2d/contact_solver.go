@@ -201,7 +201,7 @@ func (w *World) prepareContactsColor(ctx *stepContext, colorIndex, startIndex, e
 			rnA := Cross(rA, normal)
 			rnB := Cross(rB, normal)
 			// kNormal = mA + mB + iA * rnA * rnA + iB * rnB * rnB
-			kNormal := mA + mB + float64(iA*rnA*rnA) + float64(iB*rnB*rnB)
+			kNormal := mA + mB + iA*rnA*rnA + iB*rnB*rnB
 			if kNormal > 0.0 {
 				cp.normalMass = 1.0 / kNormal
 			} else {
@@ -211,7 +211,7 @@ func (w *World) prepareContactsColor(ctx *stepContext, colorIndex, startIndex, e
 			rtA := Cross(rA, tangent)
 			rtB := Cross(rB, tangent)
 			// kTangent = mA + mB + iA * rtA * rtA + iB * rtB * rtB
-			kTangent := mA + mB + float64(iA*rtA*rtA) + float64(iB*rtB*rtB)
+			kTangent := mA + mB + iA*rtA*rtA + iB*rtB*rtB
 			if kTangent > 0.0 {
 				cp.tangentMass = 1.0 / kTangent
 			} else {
@@ -290,16 +290,16 @@ func (w *World) warmStartContactsColor(ctx *stepContext, colorIndex, startIndex,
 			cp.totalNormalImpulse += cp.normalImpulse
 
 			// wA -= iA * cross(rA, P)
-			wA -= float64(iA * Cross(rA, p))
+			wA -= iA * Cross(rA, p)
 			vA = MulAdd(vA, -mA, p)
 			// wB += iB * cross(rB, P)
-			wB += float64(iB * Cross(rB, p))
+			wB += iB * Cross(rB, p)
 			vB = MulAdd(vB, mB, p)
 		}
 
 		// wA -= iA * rollingImpulse; wB += iB * rollingImpulse
-		wA -= float64(iA * constraint.rollingImpulse)
-		wB += float64(iB * constraint.rollingImpulse)
+		wA -= iA * constraint.rollingImpulse
+		wB += iB * constraint.rollingImpulse
 
 		if stateA.flags&dynamicFlag != 0 {
 			stateA.linearVelocity = vA
@@ -415,7 +415,7 @@ func (w *World) solveContactsColor(ctx *stepContext, colorIndex int, useBias boo
 
 			// incremental normal impulse
 			// impulse = -normalMass * (massScale * vn + velocityBias) - impulseScale * normalImpulse
-			impulse := float64(-cp.normalMass*mulAdd(massScale, vn, velocityBias)) - float64(impulseScale*cp.normalImpulse)
+			impulse := -cp.normalMass*(massScale*vn+velocityBias) - impulseScale*cp.normalImpulse
 
 			// clamp the accumulated impulse
 			newImpulse := maxFloat(cp.normalImpulse+impulse, 0.0)
@@ -428,10 +428,10 @@ func (w *World) solveContactsColor(ctx *stepContext, colorIndex int, useBias boo
 			// apply normal impulse
 			p := MulSV(impulse, normal)
 			vA = MulSub(vA, mA, p)
-			wA -= float64(iA * Cross(rA, p))
+			wA -= iA * Cross(rA, p)
 
 			vB = MulAdd(vB, mB, p)
-			wB += float64(iB * Cross(rB, p))
+			wB += iB * Cross(rB, p)
 		}
 
 		// Friction
@@ -451,7 +451,7 @@ func (w *World) solveContactsColor(ctx *stepContext, colorIndex int, useBias boo
 			vt := Dot(Sub(vrB, vrA), tangent) - constraint.tangentSpeed
 
 			// incremental tangent impulse
-			impulse := float64(cp.tangentMass * -vt)
+			impulse := cp.tangentMass * -vt
 
 			// clamp the accumulated force
 			maxFriction := friction * cp.normalImpulse
@@ -462,21 +462,21 @@ func (w *World) solveContactsColor(ctx *stepContext, colorIndex int, useBias boo
 			// apply tangent impulse
 			p := MulSV(impulse, tangent)
 			vA = MulSub(vA, mA, p)
-			wA -= float64(iA * Cross(rA, p))
+			wA -= iA * Cross(rA, p)
 			vB = MulAdd(vB, mB, p)
-			wB += float64(iB * Cross(rB, p))
+			wB += iB * Cross(rB, p)
 		}
 
 		// Rolling resistance
 		{
-			deltaLambda := float64(-constraint.rollingMass * (wB - wA))
+			deltaLambda := -constraint.rollingMass * (wB - wA)
 			lambda := constraint.rollingImpulse
 			maxLambda := constraint.rollingResistance * totalNormalImpulse
 			constraint.rollingImpulse = clampFloat(lambda+deltaLambda, -maxLambda, maxLambda)
 			deltaLambda = constraint.rollingImpulse - lambda
 
-			wA -= float64(iA * deltaLambda)
-			wB += float64(iB * deltaLambda)
+			wA -= iA * deltaLambda
+			wB += iB * deltaLambda
 		}
 
 		if stateA.flags&dynamicFlag != 0 {
@@ -573,7 +573,7 @@ func (w *World) applyRestitutionColor(ctx *stepContext, colorIndex, startIndex, 
 
 			// compute normal impulse
 			// impulse = -normalMass * (vn + restitution * relativeVelocity)
-			impulse := float64(-cp.normalMass * (vn + float64(restitution*cp.relativeVelocity)))
+			impulse := -cp.normalMass * (vn + restitution*cp.relativeVelocity)
 
 			// clamp the accumulated impulse
 			newImpulse := maxFloat(cp.normalImpulse+impulse, 0.0)
@@ -584,9 +584,9 @@ func (w *World) applyRestitutionColor(ctx *stepContext, colorIndex, startIndex, 
 			// apply contact impulse
 			p := MulSV(impulse, normal)
 			vA = MulSub(vA, mA, p)
-			wA -= float64(iA * Cross(rA, p))
+			wA -= iA * Cross(rA, p)
 			vB = MulAdd(vB, mB, p)
-			wB += float64(iB * Cross(rB, p))
+			wB += iB * Cross(rB, p)
 		}
 
 		if stateA.flags&dynamicFlag != 0 {

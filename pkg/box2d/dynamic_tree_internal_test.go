@@ -11,8 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// treeRand is a tiny deterministic PRNG. The package forbids math/rand so that
-// test data is reproducible across runs, platforms and architectures.
+// treeRand generates repeatable tree operations from a fixed seed.
 type treeRand struct {
 	state uint32
 }
@@ -29,7 +28,7 @@ func (r *treeRand) next() uint32 {
 
 func (r *treeRand) float(lo, hi float64) float64 {
 	unit := float64(r.next()>>8) / float64(uint32(1)<<24)
-	return lo + float64((hi-lo)*unit)
+	return lo + (hi-lo)*unit
 }
 
 func (r *treeRand) intn(n int) int {

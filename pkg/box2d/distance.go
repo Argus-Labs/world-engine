@@ -1,6 +1,4 @@
 // Ported to Go from Box2D v3.2.0 (https://github.com/erincatto/box2d) — file src/distance.c.
-// This port uses float64 where upstream uses float; all multiply-accumulate
-// expressions are explicitly rounded (see math_fma.go).
 //
 // The upstream file also contains b2ShapeCastMerged inside an `#if 0` block
 // (dead experimental GJK-raycast) and the B2_SNOOP_TOI_COUNTERS globals inside
@@ -12,17 +10,10 @@ package box2d
 // b2GetSweepTransform).
 func GetSweepTransform(sweep *Sweep, time float64) Transform {
 	// https://fgiesen.wordpress.com/2012/08/15/linear-interpolation-past-present-and-future/
-	var xf Transform
-
-	xf.P = Add(MulSV(1.0-time, sweep.C1), MulSV(time, sweep.C2))
-
-	// upstream: (1.0f - time) * sweep->q1.c + time * sweep->q2.c (and .s)
-	q := Rot{
-		dot2(1.0-time, sweep.Q1.C, time, sweep.Q2.C),
-		dot2(1.0-time, sweep.Q1.S, time, sweep.Q2.S),
+	xf := Transform{
+		P: Lerp(sweep.C1, sweep.C2, time),
+		Q: NLerp(sweep.Q1, sweep.Q2, time),
 	}
-
-	xf.Q = NormalizeRot(q)
 
 	// Shift to origin
 	xf.P = Sub(xf.P, RotateVector(xf.Q, sweep.LocalCenter))
@@ -68,19 +59,19 @@ func SegmentDistance(p1, q1, p2, q2 Vec2) SegmentDistanceResult {
 		d12 := Dot(d1, d2)
 
 		// upstream: dd1 * dd2 - d12 * d12
-		denominator := cross2(dd1, dd2, d12, d12)
+		denominator := dd1*dd2 - d12*d12
 
 		// Fraction on segment 1
 		f1 := 0.0
 		if denominator != 0.0 {
 			// not parallel
 			// upstream: ( d12 * rd2 - rd1 * dd2 ) / denominator
-			f1 = clampFloat(cross2(d12, rd2, rd1, dd2)/denominator, 0.0, 1.0)
+			f1 = clampFloat((d12*rd2-rd1*dd2)/denominator, 0.0, 1.0)
 		}
 
 		// Compute point on segment 2 closest to p1 + f1 * d1
 		// upstream: ( d12 * f1 + rd2 ) / dd2
-		f2 := mulAdd(d12, f1, rd2) / dd2
+		f2 := (d12*f1 + rd2) / dd2
 
 		// Clamping of segment 2 requires a do over on segment 1
 		if f2 < 0.0 {
@@ -121,15 +112,15 @@ func MakeProxy(points []Vec2, count int, radius float64) ShapeProxy {
 // weight2 is upstream b2Weight2.
 func weight2(a1 float64, w1 Vec2, a2 float64, w2 Vec2) Vec2 {
 	// upstream: a1 * w1.x + a2 * w2.x (and .y)
-	return Vec2{dot2(a1, w1.X, a2, w2.X), dot2(a1, w1.Y, a2, w2.Y)}
+	return Vec2{a1*w1.X + a2*w2.X, a1*w1.Y + a2*w2.Y}
 }
 
 // weight3 is upstream b2Weight3.
 func weight3(a1 float64, w1 Vec2, a2 float64, w2 Vec2, a3 float64, w3 Vec2) Vec2 {
 	// upstream: a1 * w1.x + a2 * w2.x + a3 * w3.x (and .y), left associative
 	return Vec2{
-		dot2(a1, w1.X, a2, w2.X) + float64(a3*w3.X),
-		dot2(a1, w1.Y, a2, w2.Y) + float64(a3*w3.Y),
+		a1*w1.X + a2*w2.X + a3*w3.X,
+		a1*w1.Y + a2*w2.Y + a3*w3.Y,
 	}
 }
 
@@ -371,9 +362,9 @@ func solveSimplex3(s *Simplex) Vec2 {
 	// Triangle123
 	n123 := Cross(e12, e13)
 
-	d1231 := float64(n123 * Cross(w2, w3)) // upstream d123_1
-	d1232 := float64(n123 * Cross(w3, w1)) // upstream d123_2
-	d1233 := float64(n123 * Cross(w1, w2)) // upstream d123_3
+	d1231 := n123 * Cross(w2, w3) // upstream d123_1
+	d1232 := n123 * Cross(w3, w1) // upstream d123_2
+	d1233 := n123 * Cross(w1, w2) // upstream d123_3
 
 	// w1 region
 	if d122 <= 0.0 && d132 <= 0.0 {
@@ -650,7 +641,7 @@ func ShapeCast(input *ShapeCastPairInput) CastOutput {
 	linearSlop := LinearSlop
 	totalRadius := input.ProxyA.Radius + input.ProxyB.Radius
 	target := maxFloat(linearSlop, totalRadius-linearSlop)
-	tolerance := float64(0.25 * linearSlop)
+	tolerance := 0.25 * linearSlop
 
 	assert(target > tolerance)
 
@@ -975,7 +966,7 @@ func TimeOfImpact(input *TOIInput) TOIOutput {
 	// Setup target distance and tolerance
 	totalRadius := proxyA.Radius + proxyB.Radius
 	target := maxFloat(LinearSlop, totalRadius-LinearSlop)
-	tolerance := float64(0.25 * LinearSlop)
+	tolerance := 0.25 * LinearSlop
 	assert(target > tolerance)
 
 	t1 := 0.0
@@ -1096,7 +1087,7 @@ func TimeOfImpact(input *TOIInput) TOIOutput {
 				if rootIterationCount&1 == 1 {
 					// False position to improve convergence.
 					// upstream: a1 + ( target - s1 ) * ( a2 - a1 ) / ( s2 - s1 )
-					t = a1 + float64((target-s1)*(a2-a1))/(s2-s1)
+					t = a1 + (target-s1)*(a2-a1)/(s2-s1)
 				} else {
 					// Bisection to guarantee progress.
 					t = 0.5 * (a1 + a2)

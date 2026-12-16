@@ -4,10 +4,9 @@ package physics_test
 //
 // Each scene below is run tick by tick and its trace (see helpers_golden_test.go: tick number,
 // state digest and observation hash, one line per tick) is compared with a file checked in under
-// testdata/golden/. The files are the reference for what the module computes on plain amd64: the
-// same text must come out there for every worker count. arm64 and GOAMD64=v3 give other bits,
-// because rotations go through package math. A difference in the last bit of any body, contact
-// point or query result changes a line.
+// testdata/golden/. These files catch changes between revisions on plain amd64. A difference in
+// the last bit of any body, contact point or query result changes a line. Worker comparisons
+// use a serial run of the current build on every target.
 //
 // Every scene has two files. <scene>.txt is the scene left alone. <scene>_rebuilt.txt is the same
 // scene with the Box2D world dropped after every goldenRebuildEvery physics ticks, always right
@@ -17,18 +16,9 @@ package physics_test
 //
 // Regenerate the files, on plain amd64, with:
 //
-//	PHYSICS2D_UPDATE_GOLDEN=1 go test -count=1 -run '^TestGoldenTrace$' ./world/physics/
+//	PHYSICS2D_UPDATE_GOLDEN=1 go test -count=1 -run '^(TestGoldenTrace|TestMatrixSceneGolden)$' ./world/physics/
 //
-// and then compare all three targets with them, without the variable (the arm64 binary needs an
-// arm64 machine or qemu-aarch64 registered with binfmt_misc):
-//
-//	go test -count=1 -run 'TestGolden' ./world/physics/
-//	GOAMD64=v3 go test -count=1 -run 'TestGolden' ./world/physics/
-//	GOARCH=arm64 go test -count=1 -timeout 20m -run 'TestGolden' ./world/physics/
-//
-// Regenerate only for a change that is meant to change what the module computes or what a scene
-// observes, never to make a failure go away: a trace that differs between two architectures is a
-// determinism bug.
+// Regenerate only for a deliberate change to the simulation or the observations.
 //
 // The scenes are the ones the old plugin's golden test ran, field for field. Its fixtures were
 // JSON of sampled positions recorded from the C build of Box2D in float32; the module computes in
@@ -213,29 +203,23 @@ func TestGoldenTrace(t *testing.T) {
 			}
 
 			requireSameTrace(t, readGolden(t, c.name), got, "golden trace "+goldenPath(c.name),
-				"If the module or the scene was meant to change, regenerate on plain amd64 and rerun on "+
-					"the other architectures:\n    "+goldenRegenerate)
+				"If the module or the scene was meant to change, regenerate on plain amd64:\n    "+goldenRegenerate)
 		})
 	}
 }
 
-// TestGoldenTraceWorkers runs every scene with a parallel Box2D step and requires the trace of the
-// serial run, the golden file: Config.Workers may change how long a step takes and nothing else.
-// It never writes the files.
+// TestGoldenTraceWorkers compares the parallel and serial steps of this build.
 func TestGoldenTraceWorkers(t *testing.T) {
-	skipUnlessGoldenBuild(t)
 	t.Parallel()
 
 	for _, c := range goldenCases() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 
+			_, want := runGoldenScene(t, c, 0)
 			_, got := runGoldenScene(t, c, goldenWorkers)
 
-			requireSameTrace(t, readGolden(t, c.name), got,
-				"trace with "+strconv.Itoa(goldenWorkers)+" workers against golden trace "+goldenPath(c.name),
-				"TestGoldenTrace compares the serial run with the same file: if it passes, the worker "+
-					"count changed the trace.")
+			requireSameTrace(t, want, got, "changing the worker count changed the trace", "")
 		})
 	}
 }
@@ -266,24 +250,13 @@ func goldenMat(s physics.ColliderShape, density, friction, restitution float64) 
 	return withFilter(s, goldenFilterBits, goldenFilterBits, 0)
 }
 
-// skipUnlessGoldenBuild skips a golden test on any build but plain amd64, where the files are
-// recorded. A journal only replays on the build that recorded it, and rotations go through package
-// math, which gives other bits on arm64 and at GOAMD64=v3.
+// Only the plain amd64 build has recorded regression traces.
 func skipUnlessGoldenBuild(t *testing.T) {
 	t.Helper()
 
 	if !goldenBuild {
-		t.Skip("the golden files are recorded on plain amd64; this build rounds package math differently")
+		t.Skip("the golden files are recorded on plain amd64")
 	}
-}
-
-// goldenAt returns base + step*i, rounded after the multiplication and again after the addition
-// on every architecture. Written inline, the two may be fused into one operation that rounds once
-// where the CPU has one (arm64, GOAMD64=v3), which can give another last bit: a scene would then
-// start from a different state there, and its trace would differ for a reason that has nothing to
-// do with the module.
-func goldenAt(base, step float64, i int) float64 {
-	return base + float64(step*float64(i))
 }
 
 // (a) Eight dynamic circles with varied radii and restitution dropped onto a static box floor.
@@ -295,9 +268,9 @@ func goldenFallingCirclesFloor() goldenScene {
 			h.spawn("floor", 0, 0, body(physics.BodyTypeStatic, goldenMat(box(20, 0.5), 0, 0.4, 0)))
 
 			for i := range 8 {
-				h.spawn("circle_"+strconv.Itoa(i), goldenAt(-7, 2, i), goldenAt(5, 0.5, i),
+				h.spawn("circle_"+strconv.Itoa(i), -7+2*float64(i), 5+0.5*float64(i),
 					body(physics.BodyTypeDynamic,
-						goldenMat(circle(goldenAt(0.2, 0.05, i)), 1, 0.3, goldenAt(0, 0.1, i))))
+						goldenMat(circle(0.2+0.05*float64(i)), 1, 0.3, 0.1*float64(i))))
 			}
 		},
 		oldFinal: []goldenFinal{
@@ -325,7 +298,7 @@ func goldenBoxStack() goldenScene {
 			for i := range 5 {
 				// A small alternating X offset, so that the stack has to settle and does not start
 				// in a perfectly symmetric pose.
-				h.spawn("box_"+strconv.Itoa(i), goldenAt(0, 0.03, i)*float64(1-2*(i%2)), goldenAt(1.05, 1.05, i),
+				h.spawn("box_"+strconv.Itoa(i), 0.03*float64(i)*float64(1-2*(i%2)), 1.05+1.05*float64(i),
 					body(physics.BodyTypeDynamic, goldenMat(box(0.5, 0.5), 1, 0.6, 0)))
 			}
 		},
@@ -352,15 +325,15 @@ func goldenCapsuleChainGround() goldenScene {
 				chain(vec(14, 1), vec(7, -1), vec(0, -2), vec(-7, -1), vec(-14, 1)), 0, 0.5, 0)))
 
 			for i := range 4 {
-				h.spawn("capsule_"+strconv.Itoa(i), goldenAt(-6, 4, i), goldenAt(6, 0.7, i),
+				h.spawn("capsule_"+strconv.Itoa(i), -6+4*float64(i), 6+0.7*float64(i),
 					body(physics.BodyTypeDynamic, goldenMat(capsule(vec(0, -0.4), vec(0, 0.4), 0.25), 1, 0.4, 0.05)))
 			}
 
 			for i := range 2 {
 				h.spawnFull("poly_"+strconv.Itoa(i),
 					physics.Transform2D{
-						Position: vec(goldenAt(-4, 8, i), goldenAt(10, 1, i)),
-						Rotation: goldenAt(0.2, 0.3, i),
+						Position: vec(-4+8*float64(i), 10+float64(i)),
+						Rotation: 0.2 + 0.3*float64(i),
 					},
 					physics.Velocity2D{},
 					body(physics.BodyTypeDynamic, goldenMat(

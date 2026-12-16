@@ -22,7 +22,7 @@
 // object is unrecoverable.
 //
 // The token is creation-time bookkeeping only: it never reaches the solver,
-// the broad phase or any golden hash, so it cannot affect determinism.
+// the broad phase or any simulation hash, so it cannot affect determinism.
 // Upstream's B2_MAX_WORLDS bound on world0 is dropped — it existed to keep
 // world0 inside the registry array, and the token equality check is strictly
 // stronger. See nextWorldToken for the wrap-around behavior.
@@ -74,7 +74,7 @@ const worldTokenCount = 0xFFFF
 //
 // This is not simulation state. It is read once per NewWorld and never enters
 // the solver, the broad phase, the event data used by callers for stepping, or
-// any golden hash, so the package's determinism guarantee is untouched. It is
+// any simulation hash, so the package's determinism guarantee is untouched. It is
 // atomic so concurrent NewWorld calls still get distinct tokens; the ban on
 // goroutines and shared mutable state applies to the simulation path only.
 //

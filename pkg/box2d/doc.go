@@ -30,15 +30,13 @@
 // no work stealing), per-item arithmetic is unchanged by the split, and every
 // per-worker output is merged either order-free (bit-set OR) or in ascending
 // worker order, which equals the serial order. WorkerCount is therefore
-// purely a throughput knob; it can differ between machines, or between a live
-// run and a replay, without affecting determinism. The count is taken as
+// purely a throughput knob. It can differ between a live run and a replay
+// of the same build on the same architecture. The count is taken as
 // given (upstream does not clamp it either): values above the machine's core
 // count oversubscribe the scheduler and cost throughput, never correctness.
 // Small dispatches engage fewer workers than WorkerCount — each stage has a
 // minimum items-per-worker grain (upstream minRange) — so tiny worlds run
-// mostly inline no matter how many workers were requested. The golden suites
-// enforce determinism by re-running every scene at WorkerCount 2/4/8 against
-// the serial golden files (golden_workers_test.go).
+// mostly inline no matter how many workers were requested.
 //
 // Everything outside Step keeps the single-goroutine contract: a World must
 // not be stepped, mutated, or queried from two goroutines at once, nor
@@ -58,24 +56,11 @@
 //
 // # Determinism
 //
-// The port is bit-deterministic for identical inputs across runs, platforms,
-// and architectures (amd64/arm64). This relies on package-wide coding rules:
+// Identical inputs produce bit-identical simulation results across runs
+// of the same build on the same architecture, regardless of worker count.
+// Floating-point operations and trigonometric functions may round differently
+// on another architecture or with different build settings, including PGO.
 //
-//   - No *unrounded* product may reach a + or -. The Go compiler may fuse
-//     such a pair into a single FMA instruction, which rounds once instead
-//     of twice and so produces different bits on targets that have FMA
-//     (arm64 always, amd64 at GOAMD64=v3) than on targets that do not. The
-//     product does not have to be written inline to be fusable: it also
-//     fuses when it arrives through a local, a struct field, or a function
-//     parameter that is later inlined. Products are therefore rounded with
-//     float64(...) where they are formed, and the arithmetic helpers in
-//     math_fma.go additionally round the operands they receive.
-//     This rule is enforced mechanically by TestNoFusedMultiplyAdd, which
-//     compiles the package for FMA-capable targets and fails if any FMA
-//     instruction is emitted — reviewing source for this is not reliable.
-//   - Transcendentals use the ported upstream approximations (Atan2,
-//     ComputeCosSin). Only exactly-rounded stdlib math functions are used
-//     otherwise (Sqrt, Remainder, Floor, Abs).
 //   - No Go maps or time sources in the simulation path; iteration orders
 //     are explicit and match upstream data structures. The only goroutines
 //     are the internal worker pool's (worker_pool.go), whose static
@@ -86,9 +71,6 @@
 //     comparator is a total order over the (shapeID, generation) visitor key,
 //     so the unstable sort still produces a unique result. No other code in
 //     the step may sort.
-//
-// Cross-architecture equivalence is enforced in CI by golden-trace hash
-// tests (see testdata/golden).
 //
 // # Profile-guided optimization
 //
@@ -103,10 +85,4 @@
 // -pgo=<file>. This package's own tests and benchmarks opt in the same way:
 // go test -pgo=default.pgo — the profile is not picked up automatically for
 // a library's test binary.
-//
-// PGO cannot change simulation results: it only steers inlining and code
-// layout, the float64(...) roundings that forbid FMA fusion are semantic and
-// survive any inlining decision, and TestNoFusedMultiplyAdd repeats its
-// FMA-instruction scan with -pgo=default.pgo on every checked architecture
-// to prove it.
 package box2d

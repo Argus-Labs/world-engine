@@ -91,8 +91,8 @@ func (w *World) collideTask(startIndex, endIndex, workerIndex int, ctx *stepCont
 			if recycleDistance > 0.0 && contactSim.simFlags&simRelativeTransformValid != 0 {
 				// Check each body's rotation since the cache; relative
 				// rotation alone misses bodies that rotate together.
-				cosA := dot2(transformA.Q.C, contactSim.cachedTransformA.Q.C, transformA.Q.S, contactSim.cachedTransformA.Q.S)
-				cosB := dot2(transformB.Q.C, contactSim.cachedTransformB.Q.C, transformB.Q.S, contactSim.cachedTransformB.Q.S)
+				cosA := transformA.Q.C*contactSim.cachedTransformA.Q.C + transformA.Q.S*contactSim.cachedTransformA.Q.S
+				cosB := transformB.Q.C*contactSim.cachedTransformB.Q.C + transformB.Q.S*contactSim.cachedTransformB.Q.S
 				minCos := minFloat(cosA, cosB)
 
 				if minCos > ContactRecycleCosAngle {
@@ -122,7 +122,7 @@ func (w *World) collideTask(startIndex, endIndex, workerIndex int, ctx *stepCont
 						tolerance = recycleDistance
 					}
 
-					if distance+float64(maxExtent*absFloat(qr.S)) < tolerance {
+					if distance+maxExtent*absFloat(qr.S) < tolerance {
 						dqA := MulRot(transformA.Q, InvertRot(contactSim.cachedTransformA.Q))
 						dqB := MulRot(transformB.Q, InvertRot(contactSim.cachedTransformB.Q))
 						normal := contactSim.manifold.Normal

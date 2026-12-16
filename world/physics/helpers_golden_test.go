@@ -21,7 +21,7 @@ import (
 // produces that is not state: the contact signals of a physics tick with their normals and points,
 // and the results of the queries of a query tick. Two runs computed the same thing exactly when
 // their traces are the same text, so a trace is what the golden files pin and what the
-// determinism tests compare between runs, worker counts and architectures.
+// determinism tests compare between runs and worker counts.
 
 // Tags that open each query result in a goldenObs. Contact signals open with their eventKind,
 // which stays below these.

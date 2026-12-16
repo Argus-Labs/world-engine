@@ -181,12 +181,10 @@ func (s step) writeBack(e *engine) {
 // Validate is written as it is, and the body is taken out of Box2D: the entity's components are
 // no longer valid, so a rebuild would leave it out too. This is what happens to a body that falls
 // out of the world. Numbers that are not finite are never written: the body is made inactive
-// where it last validly was. Validate's limits exist so that this cannot happen, and it is here
-// in case it does: a number that is not finite has no one bit pattern, so one in a table could
-// split the digests of two machines.
+// where it last validly was, so a rebuild can still use its last finite pose.
 func (s step) writeMotion(e *engine, b *body, transform box2d.Transform) bool {
 	linear := e.world.BodyLinearVelocity(b.id)
-	tr := Transform2D{Position: Vec2{X: transform.P.X, Y: transform.P.Y}, Rotation: angleOf(transform.Q)}
+	tr := Transform2D{Position: Vec2{X: transform.P.X, Y: transform.P.Y}, Rotation: box2d.RotGetAngle(transform.Q)}
 	vel := Velocity2D{Linear: Vec2{X: linear.X, Y: linear.Y}, Angular: e.world.BodyAngularVelocity(b.id)}
 
 	if !finiteMotion(tr, vel) {

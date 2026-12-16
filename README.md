@@ -140,11 +140,11 @@ becomes `world-engine:test-ci`. C# `rebuild` cleans before building, and `update
 reports outdated dependencies without changing them. Formatting and analysis
 failures propagate to the caller.
 
-CI runs the same Go tasks as local development. The Box2D workflow retains
-its separate architecture matrix and explicit `determinism-*` targets. Workflows select
-explicit targets instead of `moon ci`, keeping the expensive determinism checks
-in their dedicated matrix. Generated clients can be selected explicitly
-on runners with their SDKs installed. Cleanup and formatting never run automatically.
+CI runs the same Go tasks as local development. Physics replay requires the same build
+and CPU architecture. Each runner compares serial and parallel simulations locally.
+The Box2D workflow runs the additional `determinism-*` checks for races, fuzz cases and
+internal assertions. Workflows select explicit targets so cleanup and formatting never
+run automatically.
 
 ### Amp orbs
 
