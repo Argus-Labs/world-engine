@@ -13,8 +13,6 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/rotisserie/eris"
-
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
@@ -85,6 +83,10 @@ func (c *Cmd) Run(ctx context.Context) error {
 // schedule is Run with the place the output goes.
 func (c *Cmd) schedule(ctx context.Context, stdout io.Writer) error {
 	if err := c.print(ctx, stdout); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
 		return clierr.WithExitCode(err, clierr.ExitUsage)
 	}
 
@@ -94,7 +96,7 @@ func (c *Cmd) schedule(ctx context.Context, stdout io.Writer) error {
 func (c *Cmd) print(ctx context.Context, stdout io.Writer) error {
 	target, err := shardbin.Resolve(c.Dir, c.Shard)
 	if err != nil {
-		return err //nolint:wrapcheck // it says which shard and why already
+		return err
 	}
 
 	run := c.run
@@ -105,6 +107,9 @@ func (c *Cmd) print(ctx context.Context, stdout io.Writer) error {
 	var out, stderr bytes.Buffer
 
 	runErr := run(ctx, target, &out, &stderr, "schedule", "--json")
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 
 	// The answer is the document the binary printed. Without one, what it wrote to standard
 	// error says why: the build's errors, or the host refusing the manifest.
@@ -117,7 +122,7 @@ func (c *Cmd) print(ctx context.Context, stdout io.Writer) error {
 	if c.JSON {
 		// As the binary states it, byte for byte: the document is the host's to define.
 		if _, err := stdout.Write(out.Bytes()); err != nil {
-			return eris.Wrap(err, "write the schedule")
+			return fmt.Errorf("write the schedule: %w", err)
 		}
 
 		return nil
@@ -132,12 +137,12 @@ func couldNotRun(target shardbin.Target, runErr, decodeErr error, stderr []byte)
 
 	switch {
 	case detail != "":
-		return eris.Errorf("world schedule could not run the schedule mode of %s:\n%s", target.Package, detail)
+		return fmt.Errorf("world schedule could not run the schedule mode of %s:\n%s", target.Package, detail)
 	case runErr != nil:
-		return eris.Wrapf(runErr, "world schedule could not run the schedule mode of %s", target.Package)
+		return fmt.Errorf("world schedule could not run the schedule mode of %s: %w", target.Package, runErr)
 	default:
-		return eris.Wrapf(decodeErr, "world schedule: %s printed no schedule; does the shard start with "+
-			"world.Main or server.Main?", target.Package)
+		return fmt.Errorf("world schedule: %s printed no schedule; does the shard start with "+
+			"world.Main or server.Main?: %w", target.Package, decodeErr)
 	}
 }
 
@@ -164,7 +169,7 @@ func render(stdout io.Writer, target shardbin.Target, schedule *Schedule) error 
 	}
 
 	if _, err := stdout.Write(out.Bytes()); err != nil {
-		return eris.Wrap(err, "write the schedule")
+		return fmt.Errorf("write the schedule: %w", err)
 	}
 
 	return nil
@@ -192,7 +197,7 @@ func table(out io.Writer, heading string, systems []System) error {
 	}
 
 	if err := w.Flush(); err != nil {
-		return eris.Wrap(err, "lay out the schedule")
+		return fmt.Errorf("lay out the schedule: %w", err)
 	}
 
 	return nil

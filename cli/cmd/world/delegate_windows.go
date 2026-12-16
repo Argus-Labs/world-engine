@@ -18,11 +18,11 @@ func runGoTool(goBin string, argv, env []string) {
 		argv[1:]...) // #nosec G204 G702 -- argv is `go tool world` plus the user's own arguments
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, env
 	err := cmd.Run()
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
+	if err == nil {
 		os.Exit(0)
-	case errors.As(err, &exitErr):
+	}
+
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		os.Exit(exitErr.ExitCode())
 	}
 }

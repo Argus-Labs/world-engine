@@ -909,3 +909,15 @@ func TestReplayVerifiesAJournalItsBuildWrote(t *testing.T) {
 	require.NoError(t, text.replay(t.Context(), &out), out.String())
 	assert.Contains(t, out.String(), "✔ Replay verified all 50 ticks (50 to 99), final digest ")
 }
+
+func TestReplayCanceledExitsWithInterrupted(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	cmd := command(t, &canned{err: context.Canceled})
+	err := cmd.replay(ctx, io.Discard)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(err))
+}

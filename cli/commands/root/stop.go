@@ -6,7 +6,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/rotisserie/eris"
 	"golang.org/x/term"
 
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
@@ -30,7 +29,7 @@ func (c *StopCmd) Run(ctx context.Context) error {
 		return stopWorld(ctx, rt, cfg)
 	})
 	if err != nil {
-		return eris.Wrap(err, "stop world")
+		return fmt.Errorf("stop world: %w", err)
 	}
 
 	printer.Notificationln("(database and NATS state kept; `world start` brings the shards back)")

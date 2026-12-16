@@ -74,6 +74,9 @@ type InspectCmd struct {
 }
 
 func (c *InspectCmd) Run(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, shardclient.RPCTimeout)
+	defer cancel()
+
 	client, err := c.client(ctx, "")
 	if err != nil {
 		return err
@@ -113,6 +116,9 @@ type StateCmd struct {
 }
 
 func (c *StateCmd) Run(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, shardclient.RPCTimeout)
+	defer cancel()
+
 	client, err := c.client(ctx, "")
 	if err != nil {
 		return err

@@ -10,9 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
-
-	"github.com/rotisserie/eris"
 
 	worldvet "github.com/argus-labs/world-engine/world/vet"
 
@@ -61,7 +58,11 @@ func (c *Cmd) run(ctx context.Context, stdout io.Writer) error {
 
 	result, err := worldvet.Run(ctx, worldvet.Options{Dir: dir, Enforce: c.Enforce}, patterns...)
 	if err != nil {
-		return clierr.WithExitCode(eris.Wrap(err, "world vet could not check the packages"), clierr.ExitUsage)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		return clierr.WithExitCode(fmt.Errorf("world vet could not check the packages: %w", err), clierr.ExitUsage)
 	}
 
 	if c.JSON {
@@ -71,7 +72,7 @@ func (c *Cmd) run(ctx context.Context, stdout io.Writer) error {
 	}
 
 	if err != nil {
-		return clierr.WithExitCode(eris.Wrap(err, "world vet could not print its result"), clierr.ExitUsage)
+		return clierr.WithExitCode(fmt.Errorf("world vet could not print its result: %w", err), clierr.ExitUsage)
 	}
 
 	if result.Err() != nil {
@@ -129,7 +130,7 @@ func rules() []string {
 
 func newReport(result *worldvet.Result) Report {
 	relative := func(name string) string {
-		if rel, err := filepath.Rel(result.Dir, name); err == nil && !strings.HasPrefix(rel, "..") {
+		if rel, err := filepath.Rel(result.Dir, name); err == nil && filepath.IsLocal(rel) {
 			return filepath.ToSlash(rel)
 		}
 
@@ -166,7 +167,7 @@ func writeJSON(w io.Writer, result *worldvet.Result) error {
 	enc.SetIndent("", "  ")
 
 	if err := enc.Encode(newReport(result)); err != nil {
-		return eris.Wrap(err, "encode the result")
+		return fmt.Errorf("encode the result: %w", err)
 	}
 
 	return nil

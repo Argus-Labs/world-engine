@@ -17,8 +17,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rotisserie/eris"
-
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
@@ -97,7 +95,7 @@ type worldJournals interface {
 func openDocker() (worldJournals, error) {
 	dc, err := docker.NewClient(&service.Config{}, nil)
 	if err != nil {
-		return nil, eris.Wrap(err, "connect to Docker, which keeps the journals of 'world start'")
+		return nil, fmt.Errorf("connect to Docker, which keeps the journals of 'world start': %w", err)
 	}
 
 	return dc, nil
@@ -188,6 +186,10 @@ func (c *Cmd) Execute(ctx context.Context, stdout io.Writer) error {
 func (c *Cmd) replay(ctx context.Context, stdout io.Writer) error {
 	replayer, err := c.replayer(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
 		return clierr.WithExitCode(err, clierr.ExitUsage)
 	}
 	defer replayer.close()
@@ -220,11 +222,15 @@ func (c *Cmd) replay(ctx context.Context, stdout io.Writer) error {
 	_ = writer.Close()
 	outcome := <-parsed
 
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
 	// The answer is what the binary printed. `go run` reports every failure of the binary with
 	// the same status, so the status says nothing about which answer it is.
 	switch {
 	case outcome.err != nil:
-		return clierr.WithExitCode(eris.Wrap(outcome.err, "world replay"), clierr.ExitUsage)
+		return clierr.WithExitCode(fmt.Errorf("world replay: %w", outcome.err), clierr.ExitUsage)
 	case outcome.result == nil:
 		return clierr.WithExitCode(couldNotRun(runErr, stderr.Bytes()), clierr.ExitUsage)
 	}
@@ -317,7 +323,7 @@ func (c *Cmd) replayer(ctx context.Context) (replayer, error) {
 	}
 
 	if target.Instance == "" {
-		return replayer{}, eris.Errorf(
+		return replayer{}, fmt.Errorf(
 			"--docker needs a shard from %s. Use --journal DIR for the Go package %s",
 			worldtoml.FileName, target.Package,
 		)
@@ -360,7 +366,7 @@ func (c *Cmd) localJournal(target shardbin.Target) (string, error) {
 
 	dir := target.DevJournal()
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		return "", eris.Errorf("no local journal at %s. Record a run with 'world dev' without --watch or --ephemeral. "+
+		return "", fmt.Errorf("no local journal at %s. Record a run with 'world dev' without --watch or --ephemeral. "+
 			"For a stopped Docker shard, add --docker to 'world replay'", dir)
 	}
 
@@ -372,15 +378,15 @@ func (c *Cmd) localJournal(target shardbin.Target) (string, error) {
 func worldJournalError(instance string, err error) error {
 	switch {
 	case errors.Is(err, docker.ErrShardRunning):
-		return eris.Errorf("world replay: %s is running and holds its journal: stop it first (world stop)", instance)
+		return fmt.Errorf("world replay: %s is running and holds its journal: stop it first (world stop)", instance)
 	case errors.Is(err, docker.ErrNoShardContainer):
-		return eris.Errorf("world replay: %s has no container, so no journal from 'world start': "+
+		return fmt.Errorf("world replay: %s has no container, so no journal from 'world start': "+
 			"run it with 'world start', or replay a journal directory with --journal DIR", instance)
 	case errors.Is(err, docker.ErrNoShardJournal):
-		return eris.Errorf("world replay: the container of %s keeps no journal volume (an older world CLI "+
+		return fmt.Errorf("world replay: the container of %s keeps no journal volume (an older world CLI "+
 			"created it): run 'world start' again with this one", instance)
 	default:
-		return eris.Wrapf(err, "world replay: the journal of %s", instance)
+		return fmt.Errorf("world replay: the journal of %s: %w", instance, err)
 	}
 }
 
@@ -427,7 +433,7 @@ func (c *Cmd) report(stdout io.Writer, result *Result) error {
 		enc.SetIndent("", "  ")
 
 		if err := enc.Encode(result); err != nil {
-			return eris.Wrap(err, "encode the result")
+			return fmt.Errorf("encode the result: %w", err)
 		}
 
 		return nil
@@ -511,11 +517,11 @@ func couldNotRun(runErr error, stderr []byte) error {
 
 	switch {
 	case detail != "":
-		return eris.Errorf("world replay could not run the shard's replay mode:\n%s", detail)
+		return fmt.Errorf("world replay could not run the shard's replay mode:\n%s", detail)
 	case runErr != nil:
-		return eris.Wrap(runErr, "world replay could not run the shard's replay mode")
+		return fmt.Errorf("world replay could not run the shard's replay mode: %w", runErr)
 	default:
-		return eris.New("world replay: the shard's replay mode printed no result; " +
+		return errors.New("world replay: the shard's replay mode printed no result; " +
 			"does the shard start with world.Main or server.Main?")
 	}
 }

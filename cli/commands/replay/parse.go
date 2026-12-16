@@ -1,12 +1,11 @@
 package replay
 
 import (
+	"fmt"
 	"io"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/rotisserie/eris"
 )
 
 // counts is how the replay mode's summary says how each tick was checked.
@@ -53,47 +52,35 @@ func parse(r io.Reader, observe func(tick uint64, digest string, count uint64)) 
 		line := scanner.Text()
 
 		switch {
-		case tickLine.MatchString(line):
-			m := tickLine.FindStringSubmatch(line)
-			count++
-
-			observe(number(m[1]), m[2], count)
-		case openTailLine.MatchString(line):
-			m := openTailLine.FindStringSubmatch(line)
-			openTail = &OpenTail{Tick: number(m[1]), Reason: unquote(m[2])}
-		case divergenceLine.MatchString(line):
-			m := divergenceLine.FindStringSubmatch(line)
-			divergence = &Divergence{Tick: number(m[1]), Want: m[2], Got: m[3], Reason: unquote(m[4])}
-		case checkedLine.MatchString(line):
-			m := checkedLine.FindStringSubmatch(line)
-			result = &Result{
-				Outcome: m[1], Journal: m[2], From: number(m[3]), To: number(m[4]),
-				Ticks: number(m[5]), Verified: number(m[6]), Reconstructed: number(m[7]), Unverified: number(m[8]),
-				Digest: m[9],
+		case strings.HasPrefix(line, "tick="):
+			if m := tickLine.FindStringSubmatch(line); m != nil {
+				count++
+				observe(number(m[1]), m[2], count)
 			}
-		case emptyLine.MatchString(line):
-			m := emptyLine.FindStringSubmatch(line)
-			result = &Result{Outcome: m[1], Journal: m[2]}
-		case divergedLine.MatchString(line):
-			m := divergedLine.FindStringSubmatch(line)
-
-			result = &Result{
-				Outcome: OutcomeDiverged, Journal: m[1], From: number(m[2]), To: number(m[3]),
-				Ticks: number(m[4]), Verified: number(m[5]), Reconstructed: number(m[6]), Unverified: number(m[7]),
-				Divergence: &Divergence{Tick: number(m[8])},
+		case strings.HasPrefix(line, "open tail "):
+			if m := openTailLine.FindStringSubmatch(line); m != nil {
+				openTail = &OpenTail{Tick: number(m[1]), Reason: unquote(m[2])}
 			}
-		case isSummary(line):
-			unread = line
+		case strings.HasPrefix(line, "divergence "):
+			if m := divergenceLine.FindStringSubmatch(line); m != nil {
+				divergence = &Divergence{Tick: number(m[1]), Want: m[2], Got: m[3], Reason: unquote(m[4])}
+			}
+		case strings.HasPrefix(line, "replay "):
+			if parsed, ok := parseSummaryLine(line); ok {
+				result = parsed
+			} else if isSummary(line) {
+				unread = line
+			}
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
-		return nil, eris.Wrap(err, "read the replay's output")
+		return nil, fmt.Errorf("read the replay's output: %w", err)
 	}
 
 	if result == nil {
 		if unread != "" {
-			return nil, eris.Errorf("the shard's replay mode printed a result this CLI does not read (%q): "+
+			return nil, fmt.Errorf("the shard's replay mode printed a result this CLI does not read (%q): "+
 				"build the shard and the CLI from the same version of World Engine", unread)
 		}
 
@@ -108,6 +95,30 @@ func parse(r io.Reader, observe func(tick uint64, digest string, count uint64)) 
 	}
 
 	return result, nil
+}
+
+func parseSummaryLine(line string) (*Result, bool) {
+	if m := checkedLine.FindStringSubmatch(line); m != nil {
+		return &Result{
+			Outcome: m[1], Journal: m[2], From: number(m[3]), To: number(m[4]),
+			Ticks: number(m[5]), Verified: number(m[6]), Reconstructed: number(m[7]), Unverified: number(m[8]),
+			Digest: m[9],
+		}, true
+	}
+
+	if m := emptyLine.FindStringSubmatch(line); m != nil {
+		return &Result{Outcome: m[1], Journal: m[2]}, true
+	}
+
+	if m := divergedLine.FindStringSubmatch(line); m != nil {
+		return &Result{
+			Outcome: OutcomeDiverged, Journal: m[1], From: number(m[2]), To: number(m[3]),
+			Ticks: number(m[4]), Verified: number(m[5]), Reconstructed: number(m[6]), Unverified: number(m[7]),
+			Divergence: &Divergence{Tick: number(m[8])},
+		}, true
+	}
+
+	return nil, false
 }
 
 // isSummary reports whether a line has the form of the replay mode's summary, whether or not this

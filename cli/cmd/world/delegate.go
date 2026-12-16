@@ -57,7 +57,7 @@ func projectPinsOtherCLI(dir, running string, env []string) bool {
 	}
 
 	if mod.WorkFile != "" {
-		if other, ok := workspacePinsOther(mod, running, env); ok {
+		if other, decided := workspacePinsOther(mod, running, env); decided {
 			return other
 		}
 	}

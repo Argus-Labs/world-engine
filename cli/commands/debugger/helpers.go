@@ -12,7 +12,6 @@ import (
 	"sync"
 
 	"github.com/alecthomas/kong"
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/debug"
@@ -23,6 +22,8 @@ import (
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
+
+const telemetryInstancesKey = "instances"
 
 // debugTarget is one shard instance and where its DebugService answers.
 type debugTarget struct {
@@ -41,17 +42,6 @@ type debugTarget struct {
 // managementLookup finds the management listener of an instance of a project's world.
 type managementLookup func(ctx context.Context, project, instance string) (shardclient.Management, error)
 
-// dockerManagement reads an instance's management listener from its container.
-func dockerManagement(ctx context.Context, project, instance string) (shardclient.Management, error) {
-	dc, err := docker.NewClient(&service.Config{WorldToml: worldtoml.Config{Project: project}}, nil)
-	if err != nil {
-		return shardclient.Management{}, err
-	}
-	defer dc.Close()
-
-	return local.ShardManagement(ctx, dc, project, instance)
-}
-
 // resolveTargets pairs selected instances with where their DebugService answers. An instance
 // whose management listener lookup cannot find (no container, or one an older CLI created) is
 // asked at its edge address only.
@@ -65,7 +55,7 @@ func resolveTargets(
 
 	cfg, err := worldtoml.LoadDir(root)
 	if err != nil {
-		return nil, eris.Wrapf(err, "failed to load %s", worldtoml.FileName)
+		return nil, fmt.Errorf("failed to load %s: %w", worldtoml.FileName, err)
 	}
 
 	instances, err := cfg.ResolveInstanceIDs(instanceIDs)
@@ -74,16 +64,33 @@ func resolveTargets(
 	}
 
 	if lookup == nil {
-		lookup = dockerManagement
+		// Open one Docker client for every instance instead of dialing per instance.
+		dc, err := docker.NewClient(&service.Config{WorldToml: worldtoml.Config{Project: cfg.Project}}, nil)
+		if err == nil {
+			defer dc.Close()
+
+			lookup = func(ctx context.Context, project, instance string) (shardclient.Management, error) {
+				return local.ShardManagement(ctx, dc, project, instance)
+			}
+		}
 	}
 
 	targets := make([]debugTarget, 0, len(instances))
 	for _, instance := range instances {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
 		api := local.ShardAPIURL(cfg.Project, instance.InstanceID)
 		target := debugTarget{instanceID: instance.InstanceID, url: api, api: api}
 
-		if at, err := lookup(ctx, cfg.Project, instance.InstanceID); err == nil {
-			target.url, target.at = at.URL, at
+		if lookup != nil {
+			at, err := lookup(ctx, cfg.Project, instance.InstanceID)
+			if err == nil {
+				target.url, target.at = at.URL, at
+			} else if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 		}
 
 		targets = append(targets, target)
@@ -116,6 +123,27 @@ type Endpoint struct {
 // AfterApply preserves the Docker default of debug and db after Kong has
 // checked the explicit targets. Only legacy tick controls may label a URL.
 func (c *Endpoint) AfterApply(vars kong.Vars, ctx *kong.Context) error {
+	if err := validateNonEmptyFlags(ctx); err != nil {
+		return err
+	}
+
+	if err := c.normalizeInstances(); err != nil {
+		return err
+	}
+
+	legacy := vars["legacyDebug"] == "true"
+	if c.Local || c.URL != "" {
+		if len(c.Instances) > 0 && !legacy {
+			return errors.New("--instance selects a Docker shard and cannot be combined with --url or --local")
+		}
+	} else if legacy || len(c.Instances) > 0 {
+		c.Docker = true
+	}
+
+	return nil
+}
+
+func validateNonEmptyFlags(ctx *kong.Context) error {
 	for _, arg := range ctx.Path {
 		if arg.Flag == nil || arg.Resolved {
 			continue
@@ -124,30 +152,27 @@ func (c *Endpoint) AfterApply(vars kong.Vars, ctx *kong.Context) error {
 		switch arg.Flag.Name {
 		case "url", "api", "player":
 			if value, ok := ctx.FlagValue(arg.Flag).(string); ok && strings.TrimSpace(value) == "" {
-				return eris.Errorf("--%s needs a value", arg.Flag.Name)
+				return fmt.Errorf("--%s needs a value", arg.Flag.Name)
 			}
 		}
 	}
 
-	// Kong drops empty comma-separated values. An empty --instance must
-	// never turn a targeted reset into a reset of every Docker instance.
-	if len(c.Instances) > 0 {
-		c.Instances = strings.Split(strings.Join(c.Instances, ","), ",")
-		for i, id := range c.Instances {
-			c.Instances[i] = strings.TrimSpace(id)
-			if c.Instances[i] == "" {
-				return eris.New("--instance needs a Docker instance ID")
-			}
-		}
+	return nil
+}
+
+// Kong drops empty comma-separated values. An empty --instance must
+// never turn a targeted reset into a reset of every Docker instance.
+func (c *Endpoint) normalizeInstances() error {
+	if len(c.Instances) == 0 {
+		return nil
 	}
 
-	legacy := vars["legacyDebug"] == "true"
-	if c.Local || c.URL != "" {
-		if len(c.Instances) > 0 && !legacy {
-			return eris.New("--instance selects a Docker shard and cannot be combined with --url or --local")
+	c.Instances = strings.Split(strings.Join(c.Instances, ","), ",")
+	for i, id := range c.Instances {
+		c.Instances[i] = strings.TrimSpace(id)
+		if c.Instances[i] == "" {
+			return errors.New("--instance needs a Docker instance ID")
 		}
-	} else if legacy || len(c.Instances) > 0 {
-		c.Docker = true
 	}
 
 	return nil
@@ -201,7 +226,7 @@ func (c *Endpoint) targets(ctx context.Context) ([]debugTarget, error) {
 
 	// Legacy tick controls accepted one instance name as a label for a URL.
 	if len(c.Instances) > 1 {
-		return nil, eris.Errorf("--url addresses one shard, and %d were named", len(c.Instances))
+		return nil, fmt.Errorf("--url addresses one shard, and %d were named", len(c.Instances))
 	}
 
 	id := url
@@ -221,8 +246,15 @@ func (c *Endpoint) managementError(err error) error {
 	return err
 }
 
+type targetResult struct {
+	debug.Result
+
+	Instance string `json:"instance"`
+	OK       bool   `json:"ok"`
+}
+
 // run runs action in parallel on the command's shards and reports results in target order.
-func (c Connection) run(ctx context.Context, verb string, action debug.Action) error {
+func (c *Connection) run(ctx context.Context, verb string, action debug.Action) error {
 	protocol, err := debug.ParseProtocol(c.Protocol)
 	if err != nil {
 		return err
@@ -233,14 +265,18 @@ func (c Connection) run(ctx context.Context, verb string, action debug.Action) e
 		return err
 	}
 
-	type result struct {
-		debug.Result
+	results := c.runTargets(ctx, targets, protocol, action)
 
-		Instance string `json:"instance"`
-		OK       bool   `json:"ok"`
-	}
+	return c.reportResults(results, verb)
+}
 
-	results := make([]result, len(targets))
+func (c *Connection) runTargets(
+	ctx context.Context,
+	targets []debugTarget,
+	protocol debug.Protocol,
+	action debug.Action,
+) []targetResult {
+	results := make([]targetResult, len(targets))
 
 	var wg sync.WaitGroup
 	for i, target := range targets {
@@ -256,12 +292,16 @@ func (c Connection) run(ctx context.Context, verb string, action debug.Action) e
 				outcome.Message = c.managementError(err).Error()
 			}
 
-			results[i] = result{Result: outcome, Instance: target.instanceID, OK: err == nil}
+			results[i] = targetResult{Result: outcome, Instance: target.instanceID, OK: err == nil}
 		})
 	}
 
 	wg.Wait()
 
+	return results
+}
+
+func (c *Connection) reportResults(results []targetResult, verb string) error {
 	if c.JSON {
 		if err := json.NewEncoder(os.Stdout).Encode(results); err != nil {
 			return err
@@ -287,7 +327,7 @@ func (c Connection) run(ctx context.Context, verb string, action debug.Action) e
 	}
 
 	if failures > 0 {
-		return eris.Errorf("%d of %d instance(s) failed to %s", failures, len(targets), verb)
+		return fmt.Errorf("%d of %d instance(s) failed to %s", failures, len(results), verb)
 	}
 
 	return nil

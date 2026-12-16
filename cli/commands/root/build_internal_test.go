@@ -182,7 +182,7 @@ func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 	err := buildShards(ctx, dash, fake, testShardServices())
 	require.Error(t, err)
 	assert.ErrorIs(t, err, buildErr)
-	assert.Contains(t, err.Error(), "Failed to build World images")
+	assert.Contains(t, err.Error(), "failed to build World images")
 }
 
 // TestBuildShards_OnlyPullsWorldServices verifies that non-World services

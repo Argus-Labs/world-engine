@@ -2,13 +2,13 @@ package debugger
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 
-	"github.com/rotisserie/eris"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -249,7 +249,7 @@ func TestRunDebugAction(t *testing.T) {
 			mu.Unlock()
 
 			if instanceID == "meta" {
-				return debug.Result{}, eris.New("timeout")
+				return debug.Result{}, errors.New("timeout")
 			}
 
 			return debug.Result{Message: "OK"}, nil

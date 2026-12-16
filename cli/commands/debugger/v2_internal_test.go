@@ -92,7 +92,7 @@ func TestConnectionTargets(t *testing.T) {
 	_, err = noContainers.targets(t.Context())
 	require.ErrorContains(t, err, "world.toml")
 
-	require.ErrorContains(t, Connection{Protocol: "v3"}.run(t.Context(), "pause", debug.Pause), "protocol must be")
+	require.ErrorContains(t, (&Connection{Protocol: "v3"}).run(t.Context(), "pause", debug.Pause), "protocol must be")
 }
 
 // TestDebugCommandsOnAV2Shard: `world pause|step|resume|reset --url` drive a shard on the

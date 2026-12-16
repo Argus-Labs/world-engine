@@ -2,9 +2,9 @@ package root
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
-
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
@@ -56,14 +56,14 @@ func (c *BuildCmd) services(cfg *service.Config) ([]service.Service, error) {
 	if c.Shard != "" {
 		dockerServices = service.ShardBuildServices(cfg, c.Shard)
 		if len(dockerServices) == 0 {
-			return nil, eris.Errorf("shard %q not found in world.toml", c.Shard)
+			return nil, fmt.Errorf("shard %q not found in world.toml", c.Shard)
 		}
 	} else {
 		dockerServices = append(service.ShardBuildServices(cfg), service.SourceGameServices(cfg)...)
 	}
 
 	if !slices.ContainsFunc(dockerServices, docker.IsWorldService) {
-		return nil, eris.New("no World shards found in this project")
+		return nil, errors.New("no World shards found in this project")
 	}
 
 	if c.LDFlags != "" {
@@ -96,7 +96,7 @@ func buildShards(
 	}
 
 	if err := buildShardImages(dash.Open("Build"), b, dockerServices); err != nil {
-		return eris.Wrap(err, "Failed to build World images")
+		return fmt.Errorf("failed to build World images: %w", err)
 	}
 
 	return nil
