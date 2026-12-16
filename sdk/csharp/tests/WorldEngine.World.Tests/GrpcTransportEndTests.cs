@@ -106,9 +106,9 @@ namespace WorldEngine.World.Tests
         {
             foreach ((StatusCode code, StreamEnd end) in Ends)
             {
-                // A Send that ends OK took the commands. One that ends "cancelled" was cancelled by
-                // the transport, whose stream had ended first. "Failed precondition" is below.
-                if (code == StatusCode.OK || code == StatusCode.Cancelled || code == StatusCode.FailedPrecondition)
+                // A Send that ends OK took the commands. "Failed precondition" is below.
+                // A remote cancellation is independent of the still-open Subscribe.
+                if (code == StatusCode.OK || code == StatusCode.FailedPrecondition)
                 {
                     continue;
                 }
@@ -162,6 +162,122 @@ namespace WorldEngine.World.Tests
             }
         }
 
+        [TestCase("cancelled", false)]
+        [TestCase("invalid", false)]
+        [TestCase("io", false)]
+        [TestCase("cancellation", false)]
+        [TestCase("cancelled", true)]
+        [TestCase("invalid", true)]
+        [TestCase("io", true)]
+        [TestCase("cancellation", true)]
+        public async Task AnIndependentSendFailureAllowsReconnect(string failure, bool synchronous)
+        {
+            Exception error = failure switch
+            {
+                "cancelled" => new RpcException(new Status(StatusCode.Cancelled, "remote cancellation")),
+                "invalid" => new InvalidOperationException("send failed"),
+                "io" => new System.IO.IOException("send failed"),
+                _ => new OperationCanceledException("independent cancellation"),
+            };
+            var calls = new EndingCalls
+            {
+                SendFailure = _ => synchronous ? throw error : Task.FromException(error),
+            };
+            var shard = new CombatShard();
+            using var transport = new GrpcTransport(calls, GrpcSessionMode.ServerStreamAndUnary);
+            shard.Session.Connect(transport);
+            transport.Send(Command);
+            Await(() => transport.IsClosed, "independent unary failure closing Subscribe");
+            shard.Session.Poll();
+
+            Assert.That(transport.End, Is.EqualTo(StreamEnd.Closed));
+            Assert.That(transport.EndStatus.StatusCode,
+                Is.EqualTo(failure == "cancelled" ? StatusCode.Cancelled : StatusCode.Unknown));
+            Assert.That(shard.Session.MayReconnect, Is.True);
+
+            // A new transport can send commands; the closed one accepts no further work.
+            var recovered = new EndingCalls();
+            using var next = new GrpcTransport(recovered, GrpcSessionMode.ServerStreamAndUnary);
+            shard.Session.Connect(next);
+            next.Send(Command);
+            Await(() => recovered.SendCount == 1, "commands on the replacement transport");
+            transport.Send(Command);
+            await Task.Delay(100);
+            Assert.That(calls.SendCount, Is.EqualTo(1));
+        }
+
+        [TestCase(StatusCode.Unavailable)]
+        [TestCase(StatusCode.Cancelled)]
+        public async Task ARefusedSendDoesNotSendCommandsQueuedWhileItWasInFlight(StatusCode code)
+        {
+            var response = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var calls = new EndingCalls { SendFailure = _ => response.Task };
+            using var transport = new GrpcTransport(calls, GrpcSessionMode.ServerStreamAndUnary);
+            transport.Send(Hello);
+            transport.Send(Command);
+            Await(() => calls.SendCount == 1, "the first Send");
+            transport.Send(Command);
+            response.SetException(new RpcException(new Status(code, "refused")));
+            Await(() => transport.IsClosed, "refusal closing the transport");
+            await Task.Delay(100);
+            Assert.That(calls.SendCount, Is.EqualTo(1), "no Send after refusal finishes");
+            Assert.That(transport.EndStatus.StatusCode, Is.EqualTo(code));
+        }
+
+        [TestCase("close", false)]
+        [TestCase("dispose", false)]
+        [TestCase("overflow", false)]
+        [TestCase("close", true)]
+        [TestCase("dispose", true)]
+        [TestCase("overflow", true)]
+        public void LocalCancellationKeepsItsOwnEnd(string action, bool rpcCancellation)
+        {
+            var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var calls = new EndingCalls
+            {
+                SendFailure = async token =>
+                {
+                    try
+                    {
+                        await Task.Delay(Timeout.Infinite, token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        cancelled.TrySetResult();
+                        if (rpcCancellation)
+                        {
+                            throw new RpcException(new Status(StatusCode.Cancelled, "local unary cancellation"));
+                        }
+
+                        throw;
+                    }
+                },
+            };
+            using var transport = new GrpcTransport(calls, GrpcSessionMode.ServerStreamAndUnary);
+            transport.Send(Hello);
+            transport.Send(Command);
+            Await(() => calls.SendCount == 1, "an in-flight Send");
+            transport.Send(Command);
+            if (action == "close")
+            {
+                transport.Close();
+            }
+            else if (action == "dispose")
+            {
+                transport.Dispose();
+            }
+            else
+            {
+                ((IBacklogDrain)transport).DrainAfterOverflow();
+            }
+
+            Await(() => cancelled.Task.IsCompleted && transport.IsClosed, "local cancellation ending both calls");
+            Assert.That(transport.End, Is.EqualTo(StreamEnd.Closed));
+            Assert.That(transport.EndStatus.StatusCode, Is.EqualTo(StatusCode.Cancelled));
+            Assert.That(transport.EndStatus.Detail, Is.Not.EqualTo("local unary cancellation"));
+            Assert.That(calls.SendCount, Is.EqualTo(1));
+        }
+
         private static void Await(Func<bool> condition, string what)
         {
             var clock = Stopwatch.StartNew();
@@ -187,6 +303,10 @@ namespace WorldEngine.World.Tests
 
             /// <summary>What every Send ends with.</summary>
             public Status SendEndsWith { get; set; } = Status.DefaultSuccess;
+
+            private int _sendCount;
+            public int SendCount => Volatile.Read(ref _sendCount);
+            public Func<CancellationToken, Task>? SendFailure { get; set; }
 
             /// <summary>Raised when a Send has been made, before it ends.</summary>
             public event Action? Sent;
@@ -221,14 +341,30 @@ namespace WorldEngine.World.Tests
                 Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
             {
                 Status status = SendEndsWith;
+                Interlocked.Increment(ref _sendCount);
                 Sent?.Invoke();
 
-                Task<TResponse> response = status.StatusCode == StatusCode.OK
+                Task<TResponse> response = SendFailure != null
+                    ? FailSend<TResponse>(options.CancellationToken)
+                    : status.StatusCode == StatusCode.OK
                     ? Task.FromResult(method.ResponseMarshaller.Deserializer(Array.Empty<byte>()))
                     : Task.FromException<TResponse>(new RpcException(status));
 
                 return new AsyncUnaryCall<TResponse>(
                     response, Task.FromResult(new Metadata()), () => status, () => new Metadata(), () => { });
+            }
+
+            private Task<T> FailSend<T>(CancellationToken token)
+            {
+                // Invoke outside the async helper to exercise synchronous interceptor failures too.
+                Task failure = SendFailure!(token);
+                return AwaitFailure<T>(failure);
+            }
+
+            private static async Task<T> AwaitFailure<T>(Task failure)
+            {
+                await failure.ConfigureAwait(false);
+                throw new InvalidOperationException("the test Send must fail");
             }
 
             public override TResponse BlockingUnaryCall<TRequest, TResponse>(
