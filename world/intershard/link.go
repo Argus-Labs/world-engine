@@ -118,22 +118,29 @@ func (o *Options) normalize() error {
 		return fmt.Errorf("%w: no NATS connection", ErrOptions)
 	case o.Catalog == nil:
 		return fmt.Errorf("%w: no catalog", ErrOptions)
+	case o.TickRate < 0 || o.TickRate > world.MaxTickRate:
+		return fmt.Errorf("%w: TickRate must be between 0 and %d", ErrOptions, world.MaxTickRate)
+	case o.MaxInboundPerTick < 0 || o.MaxAcksPerTick < 0 || o.QueueSize < 0 ||
+		o.MaxAckPending < 0 || o.Replicas < 0 || o.MaxBytes < 0:
+		return fmt.Errorf("%w: counts, limits and replicas cannot be negative", ErrOptions)
+	case o.PublishTimeout < 0 || o.RetryMin < 0 || o.RetryMax < 0 || o.FetchWait < 0 || o.AckWait < 0:
+		return fmt.Errorf("%w: durations cannot be negative", ErrOptions)
 	case o.Duplicates != 0 && o.Duplicates < 100*time.Millisecond:
 		return fmt.Errorf("%w: a duplicate window is at least 100ms", ErrOptions)
 	}
 
-	positive(&o.TickRate, world.DefaultTickRate)
-	positive(&o.MaxInboundPerTick, DefaultMaxInboundPerTick)
-	positive(&o.MaxAcksPerTick, DefaultMaxAcksPerTick)
-	positive(&o.QueueSize, DefaultQueueSize)
-	positive(&o.MaxAckPending, DefaultMaxAckPending)
-	positive(&o.PublishTimeout, DefaultPublishTimeout)
-	positive(&o.RetryMin, DefaultRetryMin)
-	positive(&o.RetryMax, DefaultRetryMax)
-	positive(&o.FetchWait, DefaultFetchWait)
-	positive(&o.AckWait, DefaultAckWait)
-	positive(&o.Duplicates, DefaultDuplicates)
-	positive(&o.Replicas, 1)
+	orDefault(&o.TickRate, world.DefaultTickRate)
+	orDefault(&o.MaxInboundPerTick, DefaultMaxInboundPerTick)
+	orDefault(&o.MaxAcksPerTick, DefaultMaxAcksPerTick)
+	orDefault(&o.QueueSize, DefaultQueueSize)
+	orDefault(&o.MaxAckPending, DefaultMaxAckPending)
+	orDefault(&o.PublishTimeout, DefaultPublishTimeout)
+	orDefault(&o.RetryMin, DefaultRetryMin)
+	orDefault(&o.RetryMax, DefaultRetryMax)
+	orDefault(&o.FetchWait, DefaultFetchWait)
+	orDefault(&o.AckWait, DefaultAckWait)
+	orDefault(&o.Duplicates, DefaultDuplicates)
+	orDefault(&o.Replicas, 1)
 
 	if o.DeadMaxBytes == 0 {
 		o.DeadMaxBytes = DefaultDeadMaxBytes
@@ -144,8 +151,8 @@ func (o *Options) normalize() error {
 	return nil
 }
 
-func positive[T int | time.Duration](v *T, fallback T) {
-	if *v <= 0 {
+func orDefault[T int | time.Duration](v *T, fallback T) {
+	if *v == 0 {
 		*v = fallback
 	}
 }
@@ -216,11 +223,12 @@ type Link struct {
 	schema []byte
 
 	// The fields below are set by Recovered and constant afterwards.
-	shard    *world.World
-	history  uint64
-	inbound  map[string]*inboundType
-	outbound map[reflect.Type]*wire.RowCodec
-	cancel   context.CancelFunc
+	shard      *world.World
+	history    uint64
+	inbound    map[string]*inboundType
+	outbound   map[reflect.Type]*wire.RowCodec
+	workCancel context.CancelFunc
+	ackCancel  context.CancelFunc
 	// drain is closed by Close: the acknowledger then finishes what it holds and stops.
 	drain chan struct{}
 
@@ -243,8 +251,10 @@ type Link struct {
 	// ackBodies are the bodies of the batch's acknowledgements. A tick copies what an input's body
 	// points at and keeps no pointer, so the next Admit uses them again.
 	ackBodies []world.OutboxAck
-	// carry holds deliveries a tick that never committed gave back. They go before the queue.
-	carry []*delivery
+	// carry holds deliveries a tick that never committed gave back, or returned owed dead letters.
+	// They go before the queue, from carryHead on.
+	carry     []*delivery
+	carryHead int
 	// pending holds the marks the batch raises. They join marks when the tick commits.
 	pending map[markKey]world.OutboxID
 	// owed is a copy of Inbox.Owed as of the last committed tick.
@@ -311,10 +321,6 @@ func New(opts Options) (*Link, error) {
 	l.acks.wake = make(chan struct{}, 1)
 	l.send.parked = make(map[world.Address]*destination)
 
-	if err := l.register(); err != nil {
-		return nil, fmt.Errorf("isc: register metrics: %w", err)
-	}
-
 	return l, nil
 }
 
@@ -340,9 +346,16 @@ func (l *Link) Recovered(sim *world.World, history uint64, durable world.TickNum
 		return err
 	}
 
-	// The one context of the link's goroutines, which outlive this call. Close ends it.
-	ctx, cancel := context.WithCancel(context.Background())
-	l.cancel, l.send.ctx = cancel, ctx
+	if err := l.register(); err != nil {
+		return fmt.Errorf("isc: register metrics: %w", err)
+	}
+
+	// Separate lifecycle contexts for reader/publishers vs acknowledger: Close cancels workCtx
+	// immediately and drains ackCtx under PublishTimeout.
+	workCtx, workCancel := context.WithCancel(context.Background())
+	ackCtx, ackCancel := context.WithCancel(context.Background())
+	l.workCancel, l.ackCancel = workCancel, ackCancel
+	l.send.launch = func(dest *destination) { l.wg.Go(func() { l.publish(workCtx, dest) }) }
 	l.acks.done = make(chan struct{})
 
 	l.shard, l.history = sim, history
@@ -368,8 +381,8 @@ func (l *Link) Recovered(sim *world.World, history uint64, durable world.TickNum
 	l.release(durable)
 	l.gauge()
 
-	l.wg.Go(func() { l.read(ctx) })
-	l.wg.Go(func() { l.acknowledge(ctx) })
+	l.wg.Go(func() { l.read(workCtx) })
+	l.wg.Go(func() { l.acknowledge(ackCtx) })
 
 	l.log.Info().Uint64("history", history).Uint64("tick", uint64(l.tick)).
 		Int("outbox", len(l.unacked)).Int("senders", len(l.marks)).Int("dead_letters_owed", len(l.owed)).
@@ -613,8 +626,25 @@ func (l *Link) gauge() {
 		oldest = l.order[l.orderHead].Tick
 	}
 
-	// Drop the acknowledged front of the list once it is most of it.
-	if l.orderHead > len(l.order)/2 {
+	// Compact l.order both when the acknowledged prefix dominates and when a single old unacked
+	// message (e.g., a parked or down destination) pins orderHead while later messages to healthy
+	// destinations are acknowledged behind it.
+	const compactMin = 1024
+
+	live := len(l.order) - l.orderHead
+	switch {
+	case live == 0:
+		l.order, l.orderHead = l.order[:0], 0
+	case live > max(4*len(l.unacked), compactMin):
+		kept := l.order[:0]
+		for _, id := range l.order[l.orderHead:] {
+			if _, held := l.unacked[id]; held {
+				kept = append(kept, id)
+			}
+		}
+
+		l.order, l.orderHead = kept, 0
+	case l.orderHead > len(l.order)/2:
 		l.order = append(l.order[:0], l.order[l.orderHead:]...)
 		l.orderHead = 0
 	}
@@ -652,7 +682,7 @@ func (l *Link) Admit(dst []world.Input) []world.Input {
 		l.carry = l.returned.take(l.carry)
 	}
 
-	if len(l.carry) > 0 || len(l.queue) > 0 {
+	if l.carryHead < len(l.carry) || len(l.queue) > 0 {
 		dst = l.admitDeliveries(dst)
 	}
 
@@ -673,9 +703,17 @@ func (l *Link) giveBack() {
 
 	for _, d := range l.batch.items {
 		d.inputs = 0
+		if d.priorVerdict != 0 {
+			d.verdict, d.priorVerdict = d.priorVerdict, 0
+			d.owed, d.dead, d.detail = false, "", ""
+		}
 	}
 
-	l.carry = append(l.batch.items, l.carry...)
+	tail := l.carry[l.carryHead:]
+	merged := make([]*delivery, 0, len(l.batch.items)+len(tail))
+	merged = append(merged, l.batch.items...)
+	merged = append(merged, tail...)
+	l.carry, l.carryHead = merged, 0
 	l.batch = admitted{}
 
 	clear(l.pending)
@@ -698,10 +736,14 @@ func (l *Link) admitAcks(dst []world.Input) []world.Input {
 
 // next returns the next delivery for the tick loop, or nil when none waits.
 func (l *Link) next() *delivery {
-	if len(l.carry) > 0 {
-		d := l.carry[0]
-		l.carry[0] = nil
-		l.carry = l.carry[1:]
+	if l.carryHead < len(l.carry) {
+		d := l.carry[l.carryHead]
+		l.carry[l.carryHead] = nil
+		l.carryHead++
+
+		if l.carryHead == len(l.carry) {
+			l.carry, l.carryHead = l.carry[:0], 0
+		}
 
 		return d
 	}
@@ -762,6 +804,7 @@ func (l *Link) admitDeliveries(dst []world.Input) []world.Input {
 		}
 
 		if d.id.Compare(mark) <= 0 {
+			d.priorVerdict = d.verdict
 			d.verdict = verdictRepeat
 			l.owes(d)
 
@@ -1069,24 +1112,49 @@ func (l *Link) Close(ctx context.Context) error {
 		l.unregister = nil
 	}
 
-	if l.cancel == nil {
+	if l.workCancel == nil {
 		return nil
 	}
 
+	// Stop the reader and publishers right away: no further tick will admit or acknowledge their work.
+	l.stopWork()
 	close(l.drain)
+
+	// Bound any in-flight dead-letter retry or final drain flush by PublishTimeout and ctx alike.
+	drainTimer := time.AfterFunc(l.opts.PublishTimeout, l.ackCancel)
+	stopAck := context.AfterFunc(ctx, l.ackCancel)
 
 	select {
 	case <-l.acks.done:
 	case <-ctx.Done():
 	}
 
+	drainTimer.Stop()
+	stopAck()
+
 	return l.stop(ctx)
+}
+
+// stopWork prevents new publisher goroutines from starting and cancels the reader and publishers.
+func (l *Link) stopWork() {
+	l.send.mu.Lock()
+	l.send.closed = true
+	l.send.mu.Unlock()
+
+	if l.workCancel != nil {
+		l.workCancel()
+	}
 }
 
 // stop ends the link's goroutines and waits for them.
 func (l *Link) stop(ctx context.Context) error {
-	l.cancel()
-	l.cancel = nil
+	l.stopWork()
+
+	if l.ackCancel != nil {
+		l.ackCancel()
+	}
+
+	l.workCancel, l.ackCancel = nil, nil
 
 	done := make(chan struct{})
 
@@ -1099,6 +1167,15 @@ func (l *Link) stop(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
+		// Every link context is already cancelled; give goroutines a brief grace to unwind cleanly.
+		grace := time.NewTimer(min(l.opts.PublishTimeout, time.Second))
+		defer grace.Stop()
+
+		select {
+		case <-done:
+		case <-grace.C:
+		}
+
 		return fmt.Errorf("isc: close: %w", ctx.Err())
 	}
 }

@@ -1,0 +1,218 @@
+package intershard_test
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/intershard"
+)
+
+// TestRetryDropRacingClose exercises Retry and Drop concurrently with Link.Close across repeated
+// cycles so any WaitGroup.Add/Wait race or leaked publisher goroutine triggers -race immediately.
+func TestRetryDropRacingClose(t *testing.T) {
+	t.Parallel()
+
+	const rounds = 6
+
+	for round := range rounds {
+		p := blobPair(t, nil)
+
+		p.sendBlob(t, 1, smallPayload)
+		p.east.sync()
+		p.east.durable()
+
+		await(t, func() bool { return len(p.east.link.Parked()) == 1 }, "destination to park")
+
+		var wg sync.WaitGroup
+
+		ready := make(chan struct{})
+
+		wg.Go(func() {
+			<-ready
+
+			if round%2 == 0 {
+				_ = p.east.link.Retry(p.west.addr)
+			} else {
+				_ = p.east.link.Drop(p.west.addr)
+			}
+		})
+
+		wg.Go(func() {
+			<-ready
+
+			_ = p.east.link.Close(t.Context())
+		})
+
+		close(ready)
+		wg.Wait()
+	}
+}
+
+// TestOrderCompactsWhileOneDestinationStalls verifies that a single unreachable destination pinning
+// the oldest outbox entry cannot make Link.order grow without bound while healthy traffic flows.
+func TestOrderCompactsWhileOneDestinationStalls(t *testing.T) {
+	t.Parallel()
+
+	p := newPair(t, nil)
+	stuck := newNode(t, p.b, "world.offline", mail{west: true})
+
+	// One message to an offline destination stays in unacked at index 0 of l.order.
+	stuckTick := p.east.step(p.east.send(stuck, 1, 1)).Tick
+
+	// Send well over twice the 1024-entry compaction threshold to the healthy peer.
+	const healthyBatches = 25
+
+	const perBatch = 100
+
+	for batch := range healthyBatches {
+		p.east.step(p.east.send(p.west, perBatch, uint64(1000+batch*perBatch)))
+		p.east.sync()
+		p.east.durable()
+		pump(t, func() bool {
+			return p.west.gotFrom(p.east).Count == uint64((batch+1)*perBatch) && p.east.outbox() == 1
+		}, "healthy batch to settle", p.east, p.west)
+	}
+
+	stats := p.east.link.Stats()
+	require.Equal(t, 1, stats.OutboxDepth)
+	require.Equal(t, stuckTick, stats.OutboxOldest)
+	require.LessOrEqual(t, p.east.link.OrderLen(), 1024, "l.order grew past the compaction ceiling")
+}
+
+// TestOversizedDeadLetterDetailDoesNotFreezeInbox verifies that an untrusted envelope carrying a
+// huge type name (exceeding NATS header limits if copied verbatim) is truncated, dead-lettered,
+// and does not wedge subsequent valid messages.
+func TestOversizedDeadLetterDetailDoesNotFreezeInbox(t *testing.T) {
+	t.Parallel()
+
+	p := newPair(t, nil)
+	g := newGhost(t, p.js, p.west)
+
+	hugeType := "bogus." + strings.Repeat("X", 8192)
+	g.send(1, hugeType, nil)
+
+	// A valid message right behind the poison pill must flow through.
+	p.post(t, 1, 42)
+	pump(t, func() bool { return p.west.gotFrom(p.east).Count == 1 && p.inbox(t).Msgs == 0 },
+		"valid message after oversized dead-letter detail", p.east, p.west)
+
+	raw := deadMessages(t, p.js, p.west)
+	require.Len(t, raw, 1)
+	require.Equal(t, string(intershard.DeadUnknownType), raw[0].Header.Get(intershard.HeaderDeadReason))
+	require.LessOrEqual(t, len(raw[0].Header.Get(intershard.HeaderDeadDetail)), 2048)
+}
+
+// TestCloseBoundsInFlightDeadLetterWhenBrokerDown verifies that Close does not hang indefinitely
+// when the broker is down while the acknowledger is retrying a dead-letter publish.
+func TestCloseBoundsInFlightDeadLetterWhenBrokerDown(t *testing.T) {
+	t.Parallel()
+
+	p := newPair(t, func(_, west *node) {
+		west.tune = func(o *intershard.Options) {
+			o.PublishTimeout = 150 * time.Millisecond
+			o.RetryMin = 5 * time.Millisecond
+			o.RetryMax = 20 * time.Millisecond
+		}
+	})
+
+	// Stop the broker, then Close with a generous context: Close must bound itself promptly.
+	p.b.stop()
+
+	start := time.Now()
+
+	closeCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	require.NoError(t, p.west.link.Close(closeCtx))
+	require.Less(t, time.Since(start), time.Second)
+}
+
+// TestFailedRecoveredDoesNotLeakMetricsRegistration verifies that a Link whose Recovered call
+// fails leaves no callback registered on its MeterProvider.
+func TestFailedRecoveredDoesNotLeakMetricsRegistration(t *testing.T) {
+	t.Parallel()
+
+	b := startBroker(t)
+	nc := b.connect(t)
+	t.Cleanup(nc.Close)
+
+	n := newNode(t, b, "world.east", mail{}).start()
+
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+
+	l, err := intershard.New(intershard.Options{
+		Address: "world.east", Conn: nc, Catalog: n.catalog, Meter: provider.Meter(intershard.MeterName),
+	})
+	require.NoError(t, err)
+
+	// History 0 is refused before metrics are registered; no Close is required to avoid leaking.
+	require.ErrorIs(t, l.Recovered(n.shard, 0, 0), intershard.ErrHistory)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(t.Context(), &rm))
+	require.Empty(t, rm.ScopeMetrics)
+}
+
+// TestOptionsRejectsNegativeValues verifies that negative configuration values (other than
+// DeadMaxBytes < 0, which explicitly means unlimited) are rejected rather than silently defaulted.
+func TestOptionsRejectsNegativeValues(t *testing.T) {
+	t.Parallel()
+
+	b := startBroker(t)
+	nc := b.connect(t)
+	t.Cleanup(nc.Close)
+
+	n := newNode(t, b, "world.east", mail{}).start()
+
+	base := func() intershard.Options {
+		return intershard.Options{Address: "world.east", Conn: nc, Catalog: n.catalog}
+	}
+
+	cases := []struct {
+		name string
+		edit func(*intershard.Options)
+	}{
+		{"negative TickRate", func(o *intershard.Options) { o.TickRate = -1 }},
+		{"excessive TickRate", func(o *intershard.Options) { o.TickRate = world.MaxTickRate + 1 }},
+		{"negative MaxInboundPerTick", func(o *intershard.Options) { o.MaxInboundPerTick = -1 }},
+		{"negative MaxAcksPerTick", func(o *intershard.Options) { o.MaxAcksPerTick = -1 }},
+		{"negative QueueSize", func(o *intershard.Options) { o.QueueSize = -1 }},
+		{"negative MaxAckPending", func(o *intershard.Options) { o.MaxAckPending = -1 }},
+		{"negative Replicas", func(o *intershard.Options) { o.Replicas = -1 }},
+		{"negative MaxBytes", func(o *intershard.Options) { o.MaxBytes = -1 }},
+		{"negative PublishTimeout", func(o *intershard.Options) { o.PublishTimeout = -time.Second }},
+		{"negative RetryMin", func(o *intershard.Options) { o.RetryMin = -time.Millisecond }},
+		{"negative RetryMax", func(o *intershard.Options) { o.RetryMax = -time.Millisecond }},
+		{"negative FetchWait", func(o *intershard.Options) { o.FetchWait = -time.Millisecond }},
+		{"negative AckWait", func(o *intershard.Options) { o.AckWait = -time.Second }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := base()
+			tc.edit(&opts)
+			_, err := intershard.New(opts)
+			require.ErrorIs(t, err, intershard.ErrOptions)
+		})
+	}
+
+	// DeadMaxBytes < 0 is explicitly documented as unlimited and must remain accepted.
+	opts := base()
+	opts.DeadMaxBytes = -1
+	l, err := intershard.New(opts)
+	require.NoError(t, err)
+	require.NoError(t, l.Close(t.Context()))
+}

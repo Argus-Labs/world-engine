@@ -155,7 +155,7 @@ func parkedOf(t *testing.T, n *node) map[string]intershard.Parked {
 func deadMessages(t *testing.T, js jetstream.JetStream, n *node) []*jetstream.RawStreamMsg {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	ctx, cancel := context.WithTimeout(t.Context(), waitLimit)
 	defer cancel()
 
 	stream, err := js.Stream(ctx, deadStream(n.addr))

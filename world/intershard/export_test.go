@@ -23,11 +23,16 @@ func (l *Link) Kill(ctx context.Context) error {
 		l.unregister = nil
 	}
 
-	if l.cancel == nil {
+	if l.workCancel == nil {
 		return nil
 	}
 
 	return l.stop(ctx)
+}
+
+// OrderLen returns the current length of the internal outbox order slice, for compaction tests.
+func (l *Link) OrderLen() int {
+	return len(l.order)
 }
 
 // EndSession makes every delivery the reader has queued one of an ended session, as an error on

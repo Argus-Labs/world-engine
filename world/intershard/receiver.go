@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -62,6 +63,10 @@ const (
 // the message it was.
 const deadPrefix = "dead/"
 
+// maxDeadHeaderBytes bounds each diagnostic header on a dead letter so an untrusted envelope or
+// long error message cannot trip NATS's header size limit (code 10097) and wedge dead-lettering.
+const maxDeadHeaderBytes = 2048
+
 // verdict is what the reader decided to do with a delivery.
 type verdict uint8
 
@@ -88,6 +93,9 @@ type delivery struct {
 	stream  uint64
 	msg     jetstream.Msg
 	verdict verdict
+	// priorVerdict records the reader's verdict when Admit tentatively converts a delivery to
+	// verdictRepeat, so giveBack restores it cleanly if the tick fails to commit.
+	priorVerdict verdict
 
 	key    markKey
 	id     world.OutboxID
@@ -400,12 +408,13 @@ func (l *Link) examine(ctx context.Context, msg jetstream.Msg) *delivery {
 // bury publishes a message to the shard's dead letters and reports whether the broker has it.
 // It returns false only when ctx ended first.
 func (l *Link) bury(ctx context.Context, msg jetstream.Msg, id string, reason DeadReason, detail string) bool {
-	from, _ := senderOf(l.self, msg.Subject())
+	from := deadFrom(l.self, msg.Subject())
+	detail = truncateHeader(detail, maxDeadHeaderBytes)
 
-	dead := &nats.Msg{Subject: deadSubject(l.self, string(from)), Data: msg.Data(), Header: nats.Header{}}
+	dead := &nats.Msg{Subject: deadSubject(l.self, from), Data: msg.Data(), Header: nats.Header{}}
 	dead.Header.Set(HeaderDeadReason, string(reason))
 	dead.Header.Set(HeaderDeadDetail, detail)
-	dead.Header.Set(HeaderDeadSubject, msg.Subject())
+	dead.Header.Set(HeaderDeadSubject, truncateHeader(msg.Subject(), maxDeadHeaderBytes))
 
 	if id != "" {
 		id = deadPrefix + id
@@ -425,7 +434,13 @@ func (l *Link) bury(ctx context.Context, msg jetstream.Msg, id string, reason De
 		dead.Header.Set(HeaderDeadBytes, strconv.Itoa(len(dead.Data)))
 		dead.Data = nil
 
-		_, err = l.deliver(ctx, dead, id, failed, nil)
+		_, err = l.deliver(ctx, dead, id, failed, refusedForGood)
+		if err != nil && !errors.Is(err, errStopped) {
+			// Even the bodyless truncated dead letter was refused for good; do not wedge the inbox.
+			l.log.Error().Err(err).Str("from", from).Str("reason", string(reason)).Str("id", id).
+				Msg("a dead letter was refused for good by the broker even without its body; dropping it")
+			err = nil
+		}
 	}
 
 	if err != nil {
@@ -433,10 +448,61 @@ func (l *Link) bury(ctx context.Context, msg jetstream.Msg, id string, reason De
 	}
 
 	l.count.dead.Add(1)
-	l.log.Error().Str("from", string(from)).Str("reason", string(reason)).Str("detail", detail).Str("id", id).
+	l.log.Error().Str("from", from).Str("reason", string(reason)).Str("detail", detail).Str("id", id).
 		Msg("a message from another shard was dead-lettered")
 
 	return true
+}
+
+// deadFrom returns a NATS-safe subject suffix for a dead letter's sender, falling back to
+// "unknown" when the original subject has no valid sender suffix.
+func deadFrom(to route, subject string) string {
+	from, ok := senderOf(to, subject)
+	if !ok || !validSubjectSuffix(string(from)) {
+		return "unknown"
+	}
+
+	return string(from)
+}
+
+// validSubjectSuffix reports whether s is non-empty, has no empty tokens, and contains no NATS
+// wildcards or whitespace.
+func validSubjectSuffix(s string) bool {
+	if s == "" || s[0] == '.' || s[len(s)-1] == '.' {
+		return false
+	}
+
+	prevDot := false
+
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c == '.':
+			if prevDot {
+				return false
+			}
+
+			prevDot = true
+		case c <= ' ' || c == '*' || c == '>' || c == 0x7f:
+			return false
+		default:
+			prevDot = false
+		}
+	}
+
+	return true
+}
+
+// truncateHeader trims s to at most limit bytes on a valid UTF-8 rune boundary.
+func truncateHeader(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+
+	return s[:limit]
 }
 
 // acknowledger tells the broker which deliveries are done, off the tick loop.

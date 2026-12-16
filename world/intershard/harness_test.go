@@ -43,30 +43,28 @@ type broker struct {
 	maxPayload int32
 }
 
-func startBroker(t testing.TB) *broker {
-	t.Helper()
+func startBroker(tb testing.TB) *broker {
+	tb.Helper()
 
-	return startBrokerWith(t, 0)
+	return startBrokerWith(tb, 0)
 }
 
 // startBrokerWith starts a broker whose max_payload is maxPayload, or the default for zero.
-func startBrokerWith(t testing.TB, maxPayload int32) *broker {
-	t.Helper()
+func startBrokerWith(tb testing.TB, maxPayload int32) *broker {
+	tb.Helper()
 
-	b := &broker{t: t, dir: t.TempDir(), port: -1, maxPayload: maxPayload}
+	b := &broker{t: tb, dir: tb.TempDir(), port: -1, maxPayload: maxPayload}
 	b.run()
 
 	addr, ok := b.srv.Addr().(*net.TCPAddr)
-	require.True(t, ok)
+	require.True(tb, ok)
 
 	b.port = addr.Port
 
-	// Shutdown does not wait for a consumer's state flusher that is mid-write, so the store can
-	// gain a file after it returns. Remove the store once that write lands, before t.TempDir's
-	// cleanup, which fails on a directory that is not empty.
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		b.srv.Shutdown()
-		assert.Eventually(t, func() bool { return os.RemoveAll(b.dir) == nil }, 5*time.Second, 10*time.Millisecond)
+		b.srv.WaitForShutdown()
+		assert.Eventually(tb, func() bool { return os.RemoveAll(b.dir) == nil }, 5*time.Second, 10*time.Millisecond)
 	})
 
 	return b
@@ -91,25 +89,25 @@ func (b *broker) restart() {
 	b.run()
 }
 
-func (b *broker) connect(t testing.TB) *nats.Conn {
-	t.Helper()
+func (b *broker) connect(tb testing.TB) *nats.Conn {
+	tb.Helper()
 
 	nc, err := nats.Connect(b.srv.ClientURL(), nats.MaxReconnects(-1), nats.ReconnectWait(20*time.Millisecond),
 		nats.RetryOnFailedConnect(true))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return nc
 }
 
 // admin returns a JetStream handle of the test's own, to look at streams from outside a link.
-func (b *broker) admin(t testing.TB) jetstream.JetStream {
-	t.Helper()
+func (b *broker) admin(tb testing.TB) jetstream.JetStream {
+	tb.Helper()
 
-	nc := b.connect(t)
-	t.Cleanup(nc.Close)
+	nc := b.connect(tb)
+	tb.Cleanup(nc.Close)
 
 	js, err := jetstream.New(nc)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return js
 }
@@ -140,10 +138,10 @@ func markKey(sender world.Address, history uint64) string {
 }
 
 // streamState returns the state of a stream, or false while it does not exist.
-func streamState(t testing.TB, js jetstream.JetStream, name string) (jetstream.StreamState, bool) {
-	t.Helper()
+func streamState(tb testing.TB, js jetstream.JetStream, name string) (jetstream.StreamState, bool) {
+	tb.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(tb.Context(), 5*time.Second)
 	defer cancel()
 
 	stream, err := js.Stream(ctx, name)
@@ -504,15 +502,15 @@ type node struct {
 // it starts from nothing.
 var histories atomic.Uint64
 
-func newNode(t testing.TB, b *broker, addr string, m mail) *node {
-	t.Helper()
+func newNode(tb testing.TB, b *broker, addr string, m mail) *node {
+	tb.Helper()
 
 	n := &node{
-		t: t, broker: b, addr: world.Address(addr), mail: m, history: 0x1000 + histories.Add(1),
+		t: tb, broker: b, addr: world.Address(addr), mail: m, history: 0x1000 + histories.Add(1),
 		every: 64, storage: newGate(journal.NewMemStorage()),
 	}
 
-	t.Cleanup(n.cleanup)
+	tb.Cleanup(n.cleanup)
 
 	return n
 }
@@ -613,7 +611,7 @@ func (n *node) step(host ...world.Input) world.TickResult {
 func (n *node) sync() {
 	n.t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	ctx, cancel := context.WithTimeout(n.t.Context(), waitLimit)
 	defer cancel()
 
 	require.NoError(n.t, n.journal.Sync(ctx))
@@ -651,7 +649,7 @@ func (n *node) crash(kind crashKind) {
 func (n *node) kill() {
 	n.t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	ctx, cancel := context.WithTimeout(n.t.Context(), waitLimit)
 	defer cancel()
 
 	require.NoError(n.t, n.link.Kill(ctx))
@@ -662,7 +660,7 @@ func (n *node) kill() {
 func (n *node) abandon(old *gate) {
 	old.release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	ctx, cancel := context.WithTimeout(n.t.Context(), waitLimit)
 	defer cancel()
 
 	_ = n.journal.Close(ctx)
@@ -673,7 +671,7 @@ func (n *node) abandon(old *gate) {
 func (n *node) stop() {
 	n.t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	ctx, cancel := context.WithTimeout(n.t.Context(), waitLimit)
 	defer cancel()
 
 	n.storage.release()
@@ -705,6 +703,8 @@ func (n *node) cleanup() {
 
 // ledger returns the shard's ledger.
 func (n *node) ledger() Ledger {
+	n.t.Helper()
+
 	ledger, ok := world.GetSingleton[Ledger](n.shard)
 	require.True(n.t, ok)
 
@@ -738,19 +738,19 @@ func (n *node) outbox() int {
 
 // pump ticks the nodes, with their durability reports, until cond holds. It fails the test when
 // that takes longer than waitLimit.
-func pump(t testing.TB, cond func() bool, what string, nodes ...*node) {
-	t.Helper()
+func pump(tb testing.TB, cond func() bool, what string, nodes ...*node) {
+	tb.Helper()
 
 	deadline := time.Now().Add(waitLimit)
 
 	for !cond() {
 		if time.Now().After(deadline) {
 			for _, n := range nodes {
-				t.Logf("%s: tick %d durable %d outbox %d stats %+v", n.addr, n.shard.TickNum(), n.driver.Durable(),
+				tb.Logf("%s: tick %d durable %d outbox %d stats %+v", n.addr, n.shard.TickNum(), n.driver.Durable(),
 					n.outbox(), n.link.Stats())
 			}
 
-			require.FailNow(t, "timed out", "waiting for: %s", what)
+			require.FailNow(tb, "timed out", "waiting for: %s", what)
 		}
 
 		for _, n := range nodes {
@@ -763,14 +763,14 @@ func pump(t testing.TB, cond func() bool, what string, nodes ...*node) {
 }
 
 // await polls cond without ticking anything.
-func await(t testing.TB, cond func() bool, what string) {
-	t.Helper()
+func await(tb testing.TB, cond func() bool, what string) {
+	tb.Helper()
 
 	deadline := time.Now().Add(waitLimit)
 
 	for !cond() {
 		if time.Now().After(deadline) {
-			require.FailNow(t, "timed out", "waiting for: %s", what)
+			require.FailNow(tb, "timed out", "waiting for: %s", what)
 		}
 
 		time.Sleep(200 * time.Microsecond)
@@ -779,27 +779,27 @@ func await(t testing.TB, cond func() bool, what string) {
 
 // settled reports whether everything a posted to b has arrived, exactly as posted, and nothing
 // is left on the way: a's outbox is empty and b's stream holds nothing unacknowledged.
-func settled(t testing.TB, js jetstream.JetStream, a, b *node) bool {
-	t.Helper()
+func settled(tb testing.TB, js jetstream.JetStream, a, b *node) bool {
+	tb.Helper()
 
 	sent, got := a.sentTo(b), b.gotFrom(a)
 	if sent.Count != got.Count || a.outbox() != 0 {
 		return false
 	}
 
-	state, ok := streamState(t, js, inboxStream(b.addr))
+	state, ok := streamState(tb, js, inboxStream(b.addr))
 
 	return ok && state.Msgs == 0
 }
 
 // requireCorrespondence asserts that b applied exactly what a posted to it, in order.
-func requireCorrespondence(t testing.TB, a, b *node) {
-	t.Helper()
+func requireCorrespondence(tb testing.TB, a, b *node) {
+	tb.Helper()
 
 	sent, got := a.sentTo(b), b.gotFrom(a)
 
-	require.Zerof(t, got.Bad, "%s applied %d messages from %s out of turn, first at N=%d (got %+v)",
+	require.Zerof(tb, got.Bad, "%s applied %d messages from %s out of turn, first at N=%d (got %+v)",
 		b.addr, got.Bad, a.addr, got.FirstBad, got)
-	require.Equalf(t, sent.Count, got.Count, "%s posted %d and %s applied %d", a.addr, sent.Count, b.addr, got.Count)
-	require.Equal(t, sent.Hash, got.Hash, "the messages applied are not the messages posted")
+	require.Equalf(tb, sent.Count, got.Count, "%s posted %d and %s applied %d", a.addr, sent.Count, b.addr, got.Count)
+	require.Equal(tb, sent.Hash, got.Hash, "the messages applied are not the messages posted")
 }

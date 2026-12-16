@@ -184,7 +184,7 @@ func (s *gatedStorage) AppendSegment(ctx context.Context, id uint64, data []byte
 	s.gate.unsynced++
 	s.gate.mu.Unlock()
 
-	return err //nolint:wrapcheck // a storage in front of a storage
+	return err
 }
 
 func (s *gatedStorage) SyncSegment(ctx context.Context, id uint64) error {
@@ -209,5 +209,5 @@ func (s *gatedStorage) SyncSegment(ctx context.Context, id uint64) error {
 
 	g.mu.Unlock()
 
-	return s.Storage.SyncSegment(ctx, id) //nolint:wrapcheck // a storage in front of a storage
+	return s.Storage.SyncSegment(ctx, id)
 }

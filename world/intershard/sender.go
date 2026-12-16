@@ -90,10 +90,11 @@ func (d *destination) pop() {
 //
 // A publisher stops when its queue is empty, so an idle destination costs nothing.
 type sender struct {
-	// ctx ends when the link stops.
-	ctx context.Context //nolint:containedctx // the publishers outlive every call that starts one
+	// launch starts one publisher goroutine under the link's work context. Set by Recovered.
+	launch func(*destination)
 
-	mu sync.Mutex
+	mu     sync.Mutex
+	closed bool // Guarded by mu; set before wg.Wait so no publisher starts concurrently with Wait.
 	// done holds the IDs of the messages the broker has accepted and the shard has not been told
 	// about yet. accepted is its length, readable without the lock.
 	done     []world.OutboxID
@@ -155,10 +156,10 @@ func (s *sender) enqueue(l *Link, msgs []*outMsg) {
 // start starts a publisher for dest unless one runs, the destination is parked or the link has
 // stopped. The caller holds the sender's lock.
 func (l *Link) start(dest *destination) {
-	if !dest.running && !dest.parked && l.send.ctx.Err() == nil {
+	if !dest.running && !dest.parked && !l.send.closed && l.send.launch != nil {
 		dest.running = true
 
-		l.wg.Go(func() { l.publish(dest) })
+		l.send.launch(dest)
 	}
 }
 
@@ -293,14 +294,14 @@ func (s *sender) giveBack(ids []world.OutboxID) {
 // publish sends a destination's messages until its queue is empty or the destination is parked.
 // The check and the hand-off in enqueue share a lock, so enqueue either appends to a queue this
 // loop will still see or starts a new publisher after this one has finished.
-func (l *Link) publish(dest *destination) {
+func (l *Link) publish(ctx context.Context, dest *destination) {
 	s := &l.send
 
 	for {
 		s.mu.Lock()
 
 		m := dest.first()
-		if m == nil || s.ctx.Err() != nil || dest.parked {
+		if m == nil || ctx.Err() != nil || dest.parked {
 			dest.running = false
 			s.mu.Unlock()
 
@@ -312,9 +313,9 @@ func (l *Link) publish(dest *destination) {
 
 		var ok bool
 		if drop {
-			ok = l.dropOne(dest, m, refusal)
+			ok = l.dropOne(ctx, dest, m, refusal)
 		} else {
-			ok = l.publishOne(dest, m)
+			ok = l.publishOne(ctx, dest, m)
 		}
 
 		if !ok {
@@ -341,18 +342,18 @@ func (l *Link) publish(dest *destination) {
 // publishOne publishes one message and reports whether the broker accepted it. It returns false
 // when the link has stopped, and when the broker refused the message for good, after parking the
 // destination.
-func (l *Link) publishOne(dest *destination, m *outMsg) bool {
+func (l *Link) publishOne(ctx context.Context, dest *destination, m *outMsg) bool {
 	msg := &nats.Msg{Subject: dest.subject, Data: m.data, Header: nats.Header{}}
 	id := brokerID(l.opts.Address, l.history, m.id)
 
 	if dest.unroutable != nil {
 		msg.Header.Set(HeaderDeadReason, string(DeadUnroutable))
-		msg.Header.Set(HeaderDeadDetail, dest.unroutable.Error())
+		msg.Header.Set(HeaderDeadDetail, truncateHeader(dest.unroutable.Error(), maxDeadHeaderBytes))
 
 		id = deadPrefix + id
 	}
 
-	ack, err := l.deliver(l.send.ctx, msg, id, func(err error, attempt int) {
+	ack, err := l.deliver(ctx, msg, id, func(err error, attempt int) {
 		l.count.pubErrors.Add(1)
 
 		// Every power of two: a destination that is down for a day says so about seventeen times.
@@ -406,22 +407,30 @@ func (l *Link) park(dest *destination, m *outMsg, refusal error) {
 // dropOne publishes the dead letter of a message an operator dropped to this shard's own
 // dead-letter stream, without the body the broker refused, and reports whether the broker has it.
 // It returns false only when the link has stopped.
-func (l *Link) dropOne(dest *destination, m *outMsg, refusal error) bool {
+func (l *Link) dropOne(ctx context.Context, dest *destination, m *outMsg, refusal error) bool {
 	dead := &nats.Msg{Subject: deadSubject(l.self, string(l.opts.Address)), Header: nats.Header{}}
 	dead.Header.Set(HeaderDeadReason, string(DeadRejected))
-	dead.Header.Set(HeaderDeadDetail, fmt.Sprintf("dropped by an operator after the broker refused %d bytes: %v",
-		len(m.data), refusal))
-	dead.Header.Set(HeaderDeadSubject, dest.subject)
+	dead.Header.Set(HeaderDeadDetail, truncateHeader(
+		fmt.Sprintf("dropped by an operator after the broker refused %d bytes: %v", len(m.data), refusal),
+		maxDeadHeaderBytes,
+	))
+	dead.Header.Set(HeaderDeadSubject, truncateHeader(dest.subject, maxDeadHeaderBytes))
 
 	id := deadPrefix + brokerID(l.opts.Address, l.history, m.id)
 
-	_, err := l.deliver(l.send.ctx, dead, id, func(err error, attempt int) {
+	_, err := l.deliver(ctx, dead, id, func(err error, attempt int) {
 		if attempt&(attempt-1) == 0 {
 			l.log.Warn().Err(err).Int("attempt", attempt).Msg("the dead letter of a dropped message was not accepted")
 		}
-	}, nil)
+	}, refusedForGood)
 	if err != nil {
-		return false
+		if errors.Is(err, errStopped) {
+			return false
+		}
+
+		// Even the bodyless dead letter was refused for good; do not wedge Drop forever.
+		l.log.Error().Err(err).Str("to", string(dest.addr)).Stringer("id", m.id).
+			Msg("the dead letter of a dropped message was refused for good by the broker; continuing without it")
 	}
 
 	l.count.dropped.Add(1)
@@ -448,9 +457,9 @@ func refusedForGood(err error) bool {
 		return true
 	}
 
-	var api *jetstream.APIError
+	api, ok := errors.AsType[*jetstream.APIError](err)
 
-	return errors.As(err, &api) && (api.ErrorCode == codeMessageTooLarge || api.ErrorCode == codeHeaderTooLarge)
+	return ok && (api.ErrorCode == codeMessageTooLarge || api.ErrorCode == codeHeaderTooLarge)
 }
 
 // deliver publishes msg under a broker ID until the broker acknowledges it, pausing longer after

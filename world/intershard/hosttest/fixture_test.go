@@ -522,7 +522,7 @@ func (c *checked) Recovered(shard *world.World, history uint64, durable world.Ti
 	c.tick, c.durable = shard.TickNum(), durable
 
 	if err := c.inner.Recovered(shard, history, durable); err != nil {
-		return err //nolint:wrapcheck // the link's own error, for the host
+		return err
 	}
 
 	c.phase = phaseBetween
@@ -783,8 +783,8 @@ func (c *checked) checkWaiting(after string) {
 // be called from any goroutine, beside the host's other calls, and are not held to the order of
 // those.
 func (c *checked) Parked() []server.ParkedDestination { return c.inner.Parked() }
-func (c *checked) Retry(to world.Address) error       { return c.inner.Retry(to) } //nolint:wrapcheck // the link's own
-func (c *checked) Drop(to world.Address) error        { return c.inner.Drop(to) }  //nolint:wrapcheck // the link's own
+func (c *checked) Retry(to world.Address) error       { return c.inner.Retry(to) }
+func (c *checked) Drop(to world.Address) error        { return c.inner.Drop(to) }
 
 func (c *checked) Close(ctx context.Context) error {
 	defer c.enter("Close")()
@@ -801,7 +801,7 @@ func (c *checked) Close(ctx context.Context) error {
 		c.f.violatef("Close: the last Durable covered tick %d, and the shard is at tick %d", c.durable, c.tick)
 	}
 
-	return c.inner.Close(ctx) //nolint:wrapcheck // the link's own error, for the host
+	return c.inner.Close(ctx)
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -939,17 +939,17 @@ func (s *stallingStorage) hang() {
 func (s *stallingStorage) AppendSegment(ctx context.Context, id uint64, data []byte) error {
 	s.hang()
 
-	return s.Storage.AppendSegment(ctx, id, data) //nolint:wrapcheck // a storage in front of a storage
+	return s.Storage.AppendSegment(ctx, id, data)
 }
 
 func (s *stallingStorage) SyncSegment(ctx context.Context, id uint64) error {
 	s.hang()
 
-	return s.Storage.SyncSegment(ctx, id) //nolint:wrapcheck // a storage in front of a storage
+	return s.Storage.SyncSegment(ctx, id)
 }
 
 func (s *stallingStorage) WriteSnapshot(ctx context.Context, tick uint64, data []byte) error {
 	s.hang()
 
-	return s.Storage.WriteSnapshot(ctx, tick, data) //nolint:wrapcheck // a storage in front of a storage
+	return s.Storage.WriteSnapshot(ctx, tick, data)
 }

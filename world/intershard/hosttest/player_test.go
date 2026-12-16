@@ -98,6 +98,8 @@ type crowd struct {
 
 // play starts a player on each shard. They play until the scenario ends.
 func (w *testWorld) play() {
+	w.t.Helper()
+
 	c := &crowd{stop: make(chan struct{})}
 
 	for _, s := range w.shards() {

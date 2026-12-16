@@ -128,6 +128,8 @@ type matrix struct {
 
 // count notes one kill of a shard: what the process last reported, and where the next came back.
 func (m *matrix) count(s *shard, point string, last, recovered report) {
+	m.t.Helper()
+
 	c := m.byPoint[point]
 	if c == nil {
 		c = &killCount{}

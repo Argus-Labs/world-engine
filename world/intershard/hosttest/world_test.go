@@ -215,24 +215,24 @@ type testWorld struct {
 	problems []string
 }
 
-func newWorld(t testing.TB, opts worldOptions) *testWorld {
-	t.Helper()
+func newWorld(tb testing.TB, opts worldOptions) *testWorld {
+	tb.Helper()
 
-	w := &testWorld{t: t, opts: opts}
-	w.broker = startBroker(t)
+	w := &testWorld{t: tb, opts: opts}
+	w.broker = startBroker(tb)
 	w.broker.died = func(p *proc) {
 		w.problemf("%s ended by itself: %s\n%s", p.name, p.describe(), p.logs.text())
 	}
 
 	conn, err := connect(w.broker.url(), "test")
-	require.NoError(t, err)
-	t.Cleanup(conn.Close)
+	require.NoError(tb, err)
+	tb.Cleanup(conn.Close)
 
 	w.js, err = jetstream.New(conn)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
-	w.east = &shard{w: w, game: game{life: 1}, dir: t.TempDir(), snapshotEvery: testSnapshotEvery}
-	w.west = &shard{w: w, game: game{west: true, life: 1}, dir: t.TempDir(), snapshotEvery: testSnapshotEvery}
+	w.east = &shard{w: w, game: game{life: 1}, dir: tb.TempDir(), snapshotEvery: testSnapshotEvery}
+	w.west = &shard{w: w, game: game{west: true, life: 1}, dir: tb.TempDir(), snapshotEvery: testSnapshotEvery}
 
 	return w
 }

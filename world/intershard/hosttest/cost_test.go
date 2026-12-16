@@ -39,7 +39,7 @@ type timed struct {
 var _ server.Link = (*timed)(nil)
 
 func (l *timed) Recovered(shard *world.World, history uint64, durable world.TickNum) error {
-	return l.inner.Recovered(shard, history, durable) //nolint:wrapcheck // the link's own error, for the host
+	return l.inner.Recovered(shard, history, durable)
 }
 
 func (l *timed) Admit(dst []world.Input) []world.Input {
@@ -70,7 +70,7 @@ func (l *timed) Durable(through world.TickNum) {
 }
 
 func (l *timed) Close(ctx context.Context) error {
-	return l.inner.Close(ctx) //nolint:wrapcheck // the link's own error, for the host
+	return l.inner.Close(ctx)
 }
 
 // steer is the link that tells the measured shard's game how much to post: one signal, in the
@@ -151,7 +151,7 @@ func (m *measuredShard) sample(tb testing.TB) costSample {
 
 	var data metricdata.ResourceMetrics
 
-	require.NoError(tb, m.reader.Collect(context.Background(), &data))
+	require.NoError(tb, m.reader.Collect(tb.Context(), &data))
 
 	out := costSample{phases: make(map[string]series), ticks: m.steer.ticks.Load()}
 

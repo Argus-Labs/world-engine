@@ -3,7 +3,9 @@ package intershard
 import (
 	"bytes"
 	"reflect"
+	"strings"
 	"testing"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/stretchr/testify/require"
@@ -187,4 +189,62 @@ func TestMarkKeys(t *testing.T) {
 		_, found := parseMarkKey(bad)
 		require.False(t, found, bad)
 	}
+}
+
+func TestDeadFromAndTruncateHeader(t *testing.T) {
+	t.Parallel()
+
+	to, err := parseAddress("example.west")
+	require.NoError(t, err)
+
+	require.Equal(t, "example.east", deadFrom(to, "example.west.inbox.example.east"))
+	require.Equal(t, "unknown", deadFrom(to, "example.west.inbox."))
+	require.Equal(t, "unknown", deadFrom(to, "example.other.inbox.example.east"))
+	require.Equal(t, "unknown", deadFrom(to, "example.west.inbox.bad..sender"))
+	require.Equal(t, "unknown", deadFrom(to, "example.west.inbox.bad.*"))
+	require.Equal(t, "unknown", deadFrom(to, "example.west.inbox.bad.>"))
+	require.Equal(t, "unknown", deadFrom(to, "example.west.inbox.bad sender"))
+
+	// Multi-byte UTF-8 truncation must land on a rune boundary.
+	text := strings.Repeat("é", 20) // 40 bytes (2 bytes per rune)
+	trimmed := truncateHeader(text, 7)
+	require.Len(t, trimmed, 6)
+	require.True(t, utf8.ValidString(trimmed))
+	require.Equal(t, "abc", truncateHeader("abc", 10))
+}
+
+func TestCarryResetAndGiveBackRestoresVerdict(t *testing.T) {
+	t.Parallel()
+
+	l := &Link{
+		pending: make(map[markKey]world.OutboxID),
+		queue:   make(chan *delivery, 4),
+	}
+
+	d1 := &delivery{verdict: verdictTake, inputs: 2}
+	d2 := &delivery{verdict: verdictRepeat, priorVerdict: verdictTake, owed: true, dead: DeadAborted, detail: "owed"}
+	d3 := &delivery{verdict: verdictMark}
+
+	l.batch.items = []*delivery{d1, d2}
+	l.carry = []*delivery{d3}
+	l.giveBack()
+
+	require.Equal(t, 0, l.carryHead)
+	require.Equal(t, []*delivery{d1, d2, d3}, l.carry)
+	require.Equal(t, 0, d1.inputs)
+	require.Equal(t, verdictTake, d2.verdict)
+	require.Equal(t, verdict(0), d2.priorVerdict)
+	require.False(t, d2.owed)
+	require.Empty(t, d2.dead)
+	require.Empty(t, d2.detail)
+
+	// Popping all items resets carry to len 0 while preserving its backing capacity.
+	capBefore := cap(l.carry)
+	require.Same(t, d1, l.next())
+	require.Same(t, d2, l.next())
+	require.Same(t, d3, l.next())
+	require.Nil(t, l.next())
+	require.Equal(t, 0, l.carryHead)
+	require.Empty(t, l.carry)
+	require.Equal(t, capBefore, cap(l.carry))
 }
