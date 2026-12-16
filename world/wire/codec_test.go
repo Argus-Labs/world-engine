@@ -6,11 +6,13 @@ import (
 	"math"
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"testing"
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/argus-labs/world-engine/tests/testutil"
 	"github.com/argus-labs/world-engine/world"
@@ -304,12 +306,22 @@ func TestDecodeDepthLimit(t *testing.T) {
 	require.True(t, ok)
 
 	nest := func(levels int) []byte {
-		// Each level wraps the one below as the single element of Kids.
-		var encoded []byte
+		// Each level contains a single Kids field. Size the bodies inside out,
+		// then write the headers outside in to avoid copying every inner message.
+		tag := protowire.AppendTag(nil, protowire.Number(kids.Number), protowire.BytesType)
+		bodySizes := make([]int, levels)
+		size := 0
 
-		for range levels {
-			wrapped, start := wire.BeginMessage(nil, kids.Number)
-			encoded = wire.EndMessage(append(wrapped, encoded...), start)
+		for i := range bodySizes {
+			bodySizes[i] = size
+			size = len(tag) + protowire.SizeBytes(size)
+		}
+
+		encoded := make([]byte, 0, size)
+
+		for _, n := range slices.Backward(bodySizes) {
+			encoded = append(encoded, tag...)
+			encoded = protowire.AppendVarint(encoded, uint64(n))
 		}
 
 		return encoded

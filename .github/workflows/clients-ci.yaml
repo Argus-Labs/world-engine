@@ -7,11 +7,11 @@ name: CI (clients)
 #
 # The Unity player tests need a licensed editor and are ignored here: see tests/unity/moon.yml.
 
-# Both triggers are needed, and the two path lists are duplicated, for the reasons given in
-# box2d-determinism.yaml.
 on:
   push:
-    paths:
+    branches: [main, 'release/**']
+    tags: ['**']
+    paths: &paths
       - 'sdk/**'
       - 'tests/**'
       - 'pkg/**'
@@ -27,21 +27,7 @@ on:
       - '.prototools'
       - '.github/workflows/clients-ci.yaml'
   pull_request:
-    paths:
-      - 'sdk/**'
-      - 'tests/**'
-      - 'pkg/**'
-      - 'examples/**'
-      - 'world/**'
-      - 'internal/**'
-      - 'proto/**'
-      - 'cli/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.moon/**'
-      - '**/moon.yml'
-      - '.prototools'
-      - '.github/workflows/clients-ci.yaml'
+    paths: *paths
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}

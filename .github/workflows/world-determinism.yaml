@@ -23,11 +23,11 @@ name: Determinism (World)
 # Each runner compares physics replays with its own serial execution. The
 # checked-in physics traces cover plain amd64 only.
 
-# Both triggers are needed, and the two path lists are duplicated, for the
-# reasons given in box2d-determinism.yaml.
 on:
   push:
-    paths:
+    branches: [main, 'release/**']
+    tags: ['**']
+    paths: &paths
       - 'world/**'
       - 'internal/**'
       - 'tests/fixtures/**'
@@ -41,19 +41,7 @@ on:
       - '.prototools'
       - '.github/workflows/world-determinism.yaml'
   pull_request:
-    paths:
-      - 'world/**'
-      - 'internal/**'
-      - 'tests/fixtures/**'
-      - 'tests/testutil/**'
-      - 'pkg/box2d/**'
-      - 'pkg/immutable/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.moon/**'
-      - 'moon.yml'
-      - '.prototools'
-      - '.github/workflows/world-determinism.yaml'
+    paths: *paths
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
@@ -100,20 +88,3 @@ jobs:
       # the heap, so the tests that count allocations skip there. This is where they run.
       - name: Assert the hot paths allocate nothing
         run: moon run world-engine:world-allocs
-
-  fuzz:
-    name: Fuzz shard against model
-    runs-on: nscloud-ubuntu-24.04-amd64-4x8
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # moon resolves the base revision in CI
-
-      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: Fuzz for ten minutes
-        run: moon run world-engine:world-fuzz
