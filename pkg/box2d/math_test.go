@@ -89,9 +89,14 @@ func TestVectorOps(t *testing.T) {
 	assert.Equal(t, box2d.Vec2{X: 3 - 2*-2, Y: -4 - 2*5}, box2d.MulSub(a, 2.0, b))
 
 	// Parallel vectors must cancel to exact zero even when their products
-	// round (pins the FMA-cancellation barrier in Cross).
-	assert.Zero(t, box2d.Cross(box2d.Vec2{X: 1, Y: 2}, box2d.Vec2{X: 2, Y: 4}))
-	assert.Zero(t, box2d.Cross(box2d.Vec2{X: 0.1, Y: 0.3}, box2d.Vec2{X: 0.1, Y: 0.3}))
+	// round (pins the FMA-cancellation barrier in Cross). Iterating over a
+	// slice keeps the compiler from constant-folding the inlined call.
+	for _, p := range [][2]box2d.Vec2{
+		{{X: 1, Y: 2}, {X: 2, Y: 4}},
+		{{X: 0.1, Y: 0.3}, {X: 0.1, Y: 0.3}},
+	} {
+		assert.Zero(t, box2d.Cross(p[0], p[1]))
+	}
 }
 
 func TestNormalize(t *testing.T) {
