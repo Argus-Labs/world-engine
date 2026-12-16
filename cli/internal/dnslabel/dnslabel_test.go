@@ -27,6 +27,8 @@ func TestSanitize(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
 			if got := dnslabel.Sanitize(c.in); got != c.want {
 				t.Errorf("Sanitize(%q) = %q, want %q", c.in, got, c.want)
 			}

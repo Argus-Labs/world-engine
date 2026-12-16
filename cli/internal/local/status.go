@@ -77,26 +77,16 @@ func (r *Runtime) Status(ctx context.Context) ([]status.Pool, error) {
 			continue
 		}
 
-		p := pool(c.Labels[service.ShardIDLabel])
-
-		inst := status.Instance{Name: c.Labels[service.InstanceLabel], Runtime: c.Name, Phase: c.State}
-
-		st, err := r.docker.ContainerState(ctx, c.Name)
+		inst, hostPort, err := r.inspectShardInstance(ctx, c, now)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-		} else {
-			inst.RestartCount = clampInt32(st.RestartCount)
-			if st.Running && !st.StartedAt.IsZero() {
-				inst.Age = humanDuration(now.Sub(st.StartedAt))
-			}
-
-			if st.Running && st.WorldHostPort > 0 {
-				ports[inst.Runtime] = st.WorldHostPort
-			}
+			return nil, err
 		}
 
+		if hostPort > 0 {
+			ports[inst.Runtime] = hostPort
+		}
+
+		p := pool(c.Labels[service.ShardIDLabel])
 		p.Instances = append(p.Instances, inst)
 	}
 
@@ -105,21 +95,54 @@ func (r *Runtime) Status(ctx context.Context) ([]status.Pool, error) {
 		return nil, err
 	}
 
-	for i := range out {
-		for j := range out[i].Instances {
-			inst := &out[i].Instances[j]
+	finalizePools(out, declared, ready)
+
+	return out, nil
+}
+
+func (r *Runtime) inspectShardInstance(
+	ctx context.Context,
+	c docker.ContainerSummary,
+	now time.Time,
+) (status.Instance, int, error) {
+	inst := status.Instance{Name: c.Labels[service.InstanceLabel], Runtime: c.Name, Phase: c.State}
+
+	st, err := r.docker.ContainerState(ctx, c.Name)
+	if err != nil {
+		if ctx.Err() != nil {
+			return status.Instance{}, 0, ctx.Err()
+		}
+
+		return inst, 0, nil
+	}
+
+	inst.RestartCount = clampInt32(st.RestartCount)
+	if st.Running && !st.StartedAt.IsZero() {
+		inst.Age = humanDuration(now.Sub(st.StartedAt))
+	}
+
+	hostPort := 0
+	if st.Running && st.WorldHostPort > 0 {
+		hostPort = st.WorldHostPort
+	}
+
+	return inst, hostPort, nil
+}
+
+func finalizePools(pools []status.Pool, declared map[string]int32, ready map[string]bool) {
+	for i := range pools {
+		for j := range pools[i].Instances {
+			inst := &pools[i].Instances[j]
 			inst.Ready = ready[inst.Runtime]
 		}
 
-		slices.SortFunc(out[i].Instances, func(a, b status.Instance) int {
+		slices.SortFunc(pools[i].Instances, func(a, b status.Instance) int {
 			return cmp.Compare(a.Name, b.Name)
 		})
 
-		out[i].PoolSize = max(declared[out[i].ShardID], clampInt32(len(out[i].Instances)))
-		out[i].Phase = poolPhase(out[i])
+		pools[i].PoolSize = max(declared[pools[i].ShardID], clampInt32(len(pools[i].Instances)))
+		pools[i].Phase = poolPhase(pools[i])
 	}
-
-	return out, nil
 }
 
 func clampInt32(n int) int32 {

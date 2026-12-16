@@ -200,7 +200,7 @@ func TestBuildWorldImages_NoWorldServices(t *testing.T) {
 	// NATS is a pulled image, so BuildWorldImages should be a no-op.
 	natsSvc := service.NATS(&service.Config{})
 
-	if err := c.BuildWorldImages(context.Background(), []service.Service{natsSvc}, nil); err != nil {
+	if err := c.BuildWorldImages(t.Context(), []service.Service{natsSvc}, nil); err != nil {
 		t.Fatalf("expected no error when there are no World services, got %v", err)
 	}
 }
@@ -217,7 +217,7 @@ func TestBuildWorldImages_MissingShardPath(t *testing.T) {
 		BuildArgs: map[string]string{},
 	}
 
-	if err := c.BuildWorldImages(context.Background(), []service.Service{worldSvc}, nil); err == nil {
+	if err := c.BuildWorldImages(t.Context(), []service.Service{worldSvc}, nil); err == nil {
 		t.Fatalf("expected error when World service is missing SHARD_PATH build arg")
 	}
 }
@@ -435,7 +435,7 @@ func TestItemErrReportsFalloutAsCanceled(t *testing.T) {
 
 	own := errors.New("exit code: 1")
 
-	gctx, cancel := context.WithCancelCause(context.Background())
+	gctx, cancel := context.WithCancelCause(t.Context())
 	if got := itemErr(gctx, own); !errors.Is(got, own) {
 		t.Fatalf("live group: want the item's own error, got %v", got)
 	}

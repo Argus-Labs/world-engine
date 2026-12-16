@@ -64,7 +64,7 @@ func TestRemoveVolumes_RemovesEveryNamedVolumeWithForce(t *testing.T) {
 		"example-meta-service": {},
 	}}
 
-	require.NoError(t, removeVolumes(context.Background(), fake, []string{
+	require.NoError(t, removeVolumes(t.Context(), fake, []string{
 		"example-nats-data", "example-db-data", "example-meta-service",
 	}))
 
@@ -72,7 +72,7 @@ func TestRemoveVolumes_RemovesEveryNamedVolumeWithForce(t *testing.T) {
 
 	for _, call := range fake.removed {
 		assert.True(t, call.force, "volume %q must be removed with Force", call.name)
-		assert.NoError(t, call.err)
+		require.NoError(t, call.err)
 	}
 
 	assert.Empty(t, fake.existing)
@@ -84,7 +84,7 @@ func TestRemoveVolumes_OrphanedVolumeStillRemoved(t *testing.T) {
 
 	fake := &fakeVolumeClient{existing: map[string]struct{}{"example-nats-data": {}}}
 
-	require.NoError(t, removeVolumes(context.Background(), fake, []string{
+	require.NoError(t, removeVolumes(t.Context(), fake, []string{
 		"example-nats-data", "example-db-data", "example-meta-service",
 	}))
 
@@ -99,7 +99,7 @@ func TestRemoveVolumes_NotFoundIsNotAnError(t *testing.T) {
 
 	fake := &fakeVolumeClient{existing: map[string]struct{}{}}
 
-	require.NoError(t, removeVolumes(context.Background(), fake, []string{"example-nats-data", "example-db-data"}))
+	require.NoError(t, removeVolumes(t.Context(), fake, []string{"example-nats-data", "example-db-data"}))
 	require.Len(t, fake.removed, 2, "both names must still be attempted")
 }
 
@@ -118,9 +118,9 @@ func TestRemoveVolumes_RealErrorIsReturned(t *testing.T) {
 		},
 	}
 
-	err := removeVolumes(context.Background(), fake, []string{"example-nats-data", "example-db-data"})
+	err := removeVolumes(t.Context(), fake, []string{"example-nats-data", "example-db-data"})
 	require.Error(t, err)
-	assert.ErrorIs(t, err, boom)
+	require.ErrorIs(t, err, boom)
 	assert.Contains(t, err.Error(), "remove volume example-nats-data")
 }
 
@@ -148,12 +148,12 @@ func TestRemoveVolumes_AttemptsAllAndJoinsErrors(t *testing.T) {
 		},
 	}
 
-	err := removeVolumes(context.Background(), fake, []string{
+	err := removeVolumes(t.Context(), fake, []string{
 		"example-nats-data", "example-db-data", "example-meta-service",
 	})
 	require.Error(t, err)
-	assert.ErrorIs(t, err, stuckDB)
-	assert.ErrorIs(t, err, stuckMeta)
+	require.ErrorIs(t, err, stuckDB)
+	require.ErrorIs(t, err, stuckMeta)
 	assert.Contains(t, err.Error(), "remove volume example-db-data")
 	assert.Contains(t, err.Error(), "remove volume example-meta-service")
 	require.Len(t, fake.removed, 3)
@@ -167,7 +167,7 @@ func TestRemoveVolumes_EmptyNamesSkipped(t *testing.T) {
 
 	fake := &fakeVolumeClient{existing: map[string]struct{}{"example-nats-data": {}}}
 
-	require.NoError(t, removeVolumes(context.Background(), fake, []string{"", "example-nats-data", ""}))
+	require.NoError(t, removeVolumes(t.Context(), fake, []string{"", "example-nats-data", ""}))
 	assert.Equal(t, []string{"example-nats-data"}, fake.removedNames())
 }
 
@@ -175,6 +175,6 @@ func TestRemoveVolumes_NoNamesIsNoOp(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeVolumeClient{existing: map[string]struct{}{}}
-	require.NoError(t, removeVolumes(context.Background(), fake, nil))
+	require.NoError(t, removeVolumes(t.Context(), fake, nil))
 	assert.Empty(t, fake.removed)
 }

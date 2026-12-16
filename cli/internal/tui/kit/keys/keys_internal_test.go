@@ -31,7 +31,7 @@ func TestLegend_ViewLines(t *testing.T) {
 	assert.Contains(t, expanded, "a alpha")
 	assert.Contains(t, expanded, "b beta")
 	assert.Contains(t, expanded, "? less")
-	assert.Equal(t, 2, len(splitLines(expanded)))
+	assert.Len(t, splitLines(expanded), 2)
 
 	assert.True(t, legend.HandleToggle(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")}, true))
 	assert.Contains(t, plain(legend.View(primary, secondary)), "? more")

@@ -235,7 +235,7 @@ func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 	// game` builds it), with no broker to reach.
 	journal := filepath.Join(t.TempDir(), "journal")
 
-	shard := p.startShard(ctx, t, "game",
+	shard := p.startShard(ctx, t,
 		"NATS_URL=nats://127.0.0.1:1", "WORLD_JOURNAL_DIR="+journal, "WORLD_DEBUG=true")
 	last := waitForTick(ctx, t, shardclient.New(shard.url, shardclient.Management{URL: shard.management}), 100)
 	shard.stop(ctx, t)
@@ -480,7 +480,7 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	defer cancel()
 
 	// The shard `world replay` replays with no shard named: the project's only one, by its ID.
-	shard := p.startShard(ctx, t, "game", "WORLD_JOURNAL_DIR="+dir, "WORLD_DEBUG=true")
+	shard := p.startShard(ctx, t, "WORLD_JOURNAL_DIR="+dir, "WORLD_DEBUG=true")
 	url, management := shard.url, shard.management
 
 	require.NotEqual(t, url, management, "the shard serves its debug service where players reach it")
@@ -596,12 +596,12 @@ type shardProcess struct {
 	stopped bool
 }
 
-// startShard launches the actual dev command on ephemeral listeners. The replay
+// startShard launches the actual dev command for the game shard on ephemeral listeners. The replay
 // assertions below require both its configuration and build to match world replay.
-func (p *devProject) startShard(ctx context.Context, t *testing.T, shard string, env ...string) *shardProcess {
+func (p *devProject) startShard(ctx context.Context, t *testing.T, env ...string) *shardProcess {
 	t.Helper()
 
-	return p.startDev(ctx, t, []string{shard}, env...)
+	return p.startDev(ctx, t, []string{"game"}, env...)
 }
 
 func (p *devProject) launchDev(t *testing.T, line chan<- string, args []string, env ...string) *shardProcess {
@@ -703,6 +703,9 @@ func (s *shardProcess) interrupt(ctx context.Context, t *testing.T) {
 func waitForTick(ctx context.Context, t *testing.T, client *shardclient.Client, tick uint64) uint64 {
 	t.Helper()
 
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+
 	for {
 		at, paused, err := client.Status(ctx)
 		require.NoError(t, err)
@@ -713,8 +716,16 @@ func waitForTick(ctx context.Context, t *testing.T, client *shardclient.Client, 
 
 		require.False(t, paused, "the shard is paused at tick %d and will not reach tick %d", at, tick)
 
-		// Polled, not slept through: the loop ends on the shard's own tick, or with ctx.
-		time.Sleep(5 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			require.FailNowf(
+				t,
+				"shard did not reach tick",
+				"the shard is at tick %d and did not reach tick %d: %v",
+				at, tick, ctx.Err(),
+			)
+		case <-ticker.C:
+		}
 	}
 }
 

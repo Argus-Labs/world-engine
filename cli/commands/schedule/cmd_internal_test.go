@@ -97,6 +97,7 @@ func TestScheduleJSONIsTheBinarysDocument(t *testing.T) {
 
 	var out bytes.Buffer
 	require.NoError(t, cmd.schedule(t.Context(), &out))
+	//nolint:testifylint // verifies byte-for-byte passthrough, not just JSON equivalence
 	assert.Equal(t, staged, out.String())
 }
 

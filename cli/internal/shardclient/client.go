@@ -480,8 +480,8 @@ func (s *session) accepted(ctx context.Context) error {
 // on.
 func (c *Client) await(ctx context.Context, sess *session, seq uint64) (Reply, error) {
 	// The common case of a paused shard is known at once, with no patience spent on it.
-	if tick, paused, err := c.Status(ctx); err == nil && paused {
-		return Reply{Seq: seq, Queued: true, Tick: tick}, nil
+	if reply, ok := c.queuedIfPaused(ctx, seq); ok {
+		return reply, nil
 	}
 
 	patience := time.NewTimer(replyPatience)
@@ -490,34 +490,54 @@ func (c *Client) await(ctx context.Context, sess *session, seq uint64) (Reply, e
 	for {
 		select {
 		case msg := <-sess.messages:
-			if goodbye := msg.GetGoodbye(); goodbye != nil {
-				return Reply{}, fmt.Errorf("%w: %w", ErrNoReply, goodbyeError(goodbye))
-			}
-
-			if reply, ok := findReply(msg.GetTick(), seq); ok {
-				return reply, nil
+			if reply, done, err := handleSessionMessage(msg, seq); done {
+				return reply, err
 			}
 		case <-ctx.Done():
 			return Reply{}, ctx.Err()
 		case <-sess.ended:
-			if err := ctx.Err(); err != nil {
-				return Reply{}, err
-			}
-
-			if sess.err != nil {
-				return Reply{}, fmt.Errorf("%w: %w", ErrNoReply, sess.err)
-			}
-
-			return Reply{}, ErrNoReply
+			return Reply{}, sessionEndedError(ctx, sess.err)
 		case <-patience.C:
 			// No reply yet: the shard may have been paused after the command was sent.
-			if tick, paused, err := c.Status(ctx); err == nil && paused {
-				return Reply{Seq: seq, Queued: true, Tick: tick}, nil
+			if reply, ok := c.queuedIfPaused(ctx, seq); ok {
+				return reply, nil
 			}
 
 			patience.Reset(replyPatience)
 		}
 	}
+}
+
+func (c *Client) queuedIfPaused(ctx context.Context, seq uint64) (Reply, bool) {
+	if tick, paused, err := c.Status(ctx); err == nil && paused {
+		return Reply{Seq: seq, Queued: true, Tick: tick}, true
+	}
+
+	return Reply{}, false
+}
+
+func handleSessionMessage(msg *worldv2.ServerMessage, seq uint64) (Reply, bool, error) {
+	if goodbye := msg.GetGoodbye(); goodbye != nil {
+		return Reply{}, true, fmt.Errorf("%w: %w", ErrNoReply, goodbyeError(goodbye))
+	}
+
+	if reply, ok := findReply(msg.GetTick(), seq); ok {
+		return reply, true, nil
+	}
+
+	return Reply{}, false, nil
+}
+
+func sessionEndedError(ctx context.Context, streamErr error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if streamErr != nil {
+		return fmt.Errorf("%w: %w", ErrNoReply, streamErr)
+	}
+
+	return ErrNoReply
 }
 
 func findReply(frame *worldv2.TickFrame, seq uint64) (Reply, bool) {

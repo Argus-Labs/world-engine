@@ -95,7 +95,7 @@ func TestRefreshRoutesIsStaticFromWorldToml(t *testing.T) {
 	}}
 
 	r := New(nil, cfg)
-	if err := r.RefreshRoutes(context.Background()); err != nil {
+	if err := r.RefreshRoutes(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -135,7 +135,7 @@ func TestPumpLogsDrainsWhatProducersLeftBuffered(t *testing.T) {
 
 		var got []string
 
-		err := pumpLogs(context.Background(), entries, errCh, producers, false, func(e docker.LogEntry) {
+		err := pumpLogs(t.Context(), entries, errCh, producers, false, func(e docker.LogEntry) {
 			got = append(got, e.Line)
 		})
 		if err != nil || len(got) != 10 {
@@ -150,7 +150,7 @@ func TestPumpLogsSurfacesAProducerError(t *testing.T) {
 	errCh := make(chan error, 2)
 	errCh <- errors.New("boom")
 
-	err := pumpLogs(context.Background(), entries, errCh, 2, false, func(docker.LogEntry) {})
+	err := pumpLogs(t.Context(), entries, errCh, 2, false, func(docker.LogEntry) {})
 	if err == nil || err.Error() != "boom" {
 		t.Fatalf("err = %v, want the producer's error", err)
 	}
@@ -160,18 +160,18 @@ func TestPumpLogsSurfacesAProducerError(t *testing.T) {
 
 	errCh <- nil
 
-	if err := pumpLogs(context.Background(), entries, errCh, 2, false, func(docker.LogEntry) {}); err != nil {
+	if err := pumpLogs(t.Context(), entries, errCh, 2, false, func(docker.LogEntry) {}); err != nil {
 		t.Fatalf("a missing container is an empty stream, got %v", err)
 	}
 
 	errCh <- notFound
 
-	err = pumpLogs(context.Background(), entries, errCh, 1, true, func(docker.LogEntry) {})
+	err = pumpLogs(t.Context(), entries, errCh, 1, true, func(docker.LogEntry) {})
 	if !errors.Is(err, ErrContainerNotFound) {
 		t.Fatalf("with missingIsError a missing container is ErrContainerNotFound, got %v", err)
 	}
 	// Still reported once the context is over, unlike other producer errors.
-	done, cancel := context.WithCancel(context.Background())
+	done, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	errCh <- notFound
@@ -278,7 +278,7 @@ func TestNatsRunning(t *testing.T) {
 // container list yields not-running, a running NATS yields running, and a
 // daemon failure surfaces.
 func TestIsPlatformRunning(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	// A stopped world: containers present but NATS exited -> not running, no error.
 	running, err := isPlatformRunning(
 		ctx,
@@ -334,22 +334,22 @@ func TestStartStopEdge_TracksOwnershipAndCheckLayoutGuard(t *testing.T) {
 	r := New(deadSocketDockerClient(t), &service.Config{WorldToml: worldtoml.Config{Project: "demo"}})
 	r.SetEdgeAddr("127.0.0.1:0")
 
-	errCh, err := r.StartEdge(context.Background())
+	errCh, err := r.StartEdge(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(r.StopEdge)
 
 	// Calling StartEdge while already running is idempotent and returns the same channel.
-	errCh2, err := r.StartEdge(context.Background())
+	errCh2, err := r.StartEdge(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, errCh, errCh2)
 
 	// While this runtime owns the edge, CheckLayout short-circuits without hitting Docker.
-	require.NoError(t, r.CheckLayout(context.Background()))
+	require.NoError(t, r.CheckLayout(t.Context()))
 
 	// StopEdge immediately releases ownership so CheckLayout resumes guarding against the dead socket.
 	r.StopEdge()
 	assert.False(t, r.servesEdge())
-	assert.Error(t, r.CheckLayout(context.Background()))
+	require.Error(t, r.CheckLayout(t.Context()))
 
 	// A second StopEdge is a harmless no-op.
 	r.StopEdge()
@@ -359,7 +359,7 @@ func TestStartStopEdge_TracksOwnershipAndCheckLayoutGuard(t *testing.T) {
 func TestCheckRunning(t *testing.T) {
 	t.Parallel()
 
-	assert.NoError(t, checkRunning(true, nil))
+	require.NoError(t, checkRunning(true, nil))
 
 	err := checkRunning(false, nil)
 	require.Error(t, err)
@@ -392,7 +392,7 @@ func TestPurgeShard(t *testing.T) {
 			return nil
 		}
 
-		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game", "game-2"}, func(step string) {
+		err := purgeShard(t.Context(), undeploy, wipe, "game", []string{"game", "game-2"}, func(step string) {
 			steps = append(steps, step)
 		})
 		require.NoError(t, err)
@@ -411,7 +411,7 @@ func TestPurgeShard(t *testing.T) {
 			return nil
 		}
 
-		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game"}, nil)
+		err := purgeShard(t.Context(), undeploy, wipe, "game", []string{"game"}, nil)
 		require.ErrorIs(t, err, cause)
 		assert.False(t, wiped, "wipe must not run when undeploy failed")
 	})
@@ -429,7 +429,7 @@ func TestPurgeShard(t *testing.T) {
 			return context.Canceled
 		}
 
-		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game", "game-2"}, nil)
+		err := purgeShard(t.Context(), undeploy, wipe, "game", []string{"game", "game-2"}, nil)
 		require.ErrorIs(t, err, realErr)
 		assert.NotErrorIs(t, err, context.Canceled,
 			"context.Canceled on a sibling instance must not poison a real wipe failure")
@@ -441,7 +441,7 @@ func TestPurgeShard(t *testing.T) {
 		undeploy := func(context.Context, string) error { return nil }
 		wipe := func(context.Context, string) error { return context.Canceled }
 
-		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game", "game-2"}, nil)
+		err := purgeShard(t.Context(), undeploy, wipe, "game", []string{"game", "game-2"}, nil)
 		require.ErrorIs(t, err, context.Canceled)
 	})
 }
@@ -606,7 +606,7 @@ func TestCollectShardPorts(t *testing.T) {
 
 			inspector := twoShardInspector(tc.secondErr)
 
-			ports, err := collectShardPorts(context.Background(), twoShardContainers, inspector)
+			ports, err := collectShardPorts(t.Context(), twoShardContainers, inspector)
 			if tc.wantCanceled {
 				require.ErrorIs(t, err, context.Canceled)
 				assert.Nil(t, ports, "a canceled inspect must not return a partial map")
@@ -623,7 +623,7 @@ func TestCheckLayout_CancelMidInspect(t *testing.T) {
 	t.Parallel()
 
 	inspector := twoShardInspector(context.Canceled)
-	err := checkLayout(context.Background(), fakeLister{containers: twoShardContainers}, inspector, "p", twoShardConfig)
+	err := checkLayout(t.Context(), fakeLister{containers: twoShardContainers}, inspector, "p", twoShardConfig)
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -657,7 +657,7 @@ func TestCheckLayout_LayoutComparison(t *testing.T) {
 			inspector := fakeInspector{ports: tc.ports}
 
 			err := checkLayout(
-				context.Background(),
+				t.Context(),
 				fakeLister{containers: twoShardContainers},
 				inspector,
 				"p",
@@ -689,7 +689,7 @@ func TestStartStopEdge_RebindsImmediately(t *testing.T) {
 	t.Cleanup(r.StopEdge)
 
 	for range 20 {
-		_, err := r.StartEdge(context.Background())
+		_, err := r.StartEdge(t.Context())
 		require.NoError(t, err)
 		r.StopEdge()
 	}

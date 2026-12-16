@@ -484,7 +484,7 @@ func TestReplayThatCouldNotRunExitsWithUsage(t *testing.T) {
 			err := command(t, &tt.binary).replay(t.Context(), &out)
 			require.ErrorContains(t, err, tt.want)
 			assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(err))
-			assert.NotErrorIs(t, err, ErrDiverged)
+			require.NotErrorIs(t, err, ErrDiverged)
 			assert.False(t, clierr.IsSilent(err), "main prints why")
 			assert.NotContains(t, err.Error(), "exit status", "the go command's own line is noise")
 		})

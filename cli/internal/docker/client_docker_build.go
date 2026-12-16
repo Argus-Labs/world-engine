@@ -492,34 +492,38 @@ func drainBuildResponse(ctx context.Context, body io.Reader, imageName string) e
 
 		var event buildEvent
 		if err := decoder.Decode(&event); err != nil {
-			if errors.Is(err, io.EOF) {
-				return ctx.Err()
-			}
-
-			if ctx.Err() != nil {
+			if errors.Is(err, io.EOF) || ctx.Err() != nil {
 				return ctx.Err()
 			}
 
 			return fmt.Errorf("decode build event for %s: %w", imageName, err)
 		}
 
-		if event.ID == buildKitTraceID {
-			var payload []byte
-			if json.Unmarshal(event.Aux, &payload) == nil {
-				output.add(payload)
-			}
-
-			continue
-		}
-
-		if event.ErrorDetail != nil && event.ErrorDetail.Message != "" {
-			return fmt.Errorf("build error for %s: %s%s", imageName, event.ErrorDetail.Message, output.tail())
-		}
-
-		if event.Error != "" {
-			return fmt.Errorf("build error for %s: %s%s", imageName, event.Error, output.tail())
+		if err := applyBuildEvent(&output, event, imageName); err != nil {
+			return err
 		}
 	}
+}
+
+func applyBuildEvent(output *buildOutput, event buildEvent, imageName string) error {
+	if event.ID == buildKitTraceID {
+		var payload []byte
+		if json.Unmarshal(event.Aux, &payload) == nil {
+			output.add(payload)
+		}
+
+		return nil
+	}
+
+	if event.ErrorDetail != nil && event.ErrorDetail.Message != "" {
+		return fmt.Errorf("build error for %s: %s%s", imageName, event.ErrorDetail.Message, output.tail())
+	}
+
+	if event.Error != "" {
+		return fmt.Errorf("build error for %s: %s%s", imageName, event.Error, output.tail())
+	}
+
+	return nil
 }
 
 /////////////////////////////////////////////////////////////////////////////

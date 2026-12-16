@@ -306,36 +306,34 @@ func TestServeReportsBusyPort(t *testing.T) {
 	}
 	defer ln.Close()
 
-	err = edge.New().Serve(context.Background(), ln.Addr().String())
+	err = edge.New().Serve(t.Context(), ln.Addr().String())
 	if err == nil || !strings.Contains(err.Error(), "lsof -i :") {
 		t.Fatalf("err = %v, want a busy-port hint", err)
 	}
 }
 
 func TestServeStopsOnContext(t *testing.T) {
-	// Bind a port, release it, and serve on it, so the test can poll for the
-	// listener instead of sleeping and racing the cancel against Listen.
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	e := edge.New()
+
+	ln, err := e.Listen(ctx, "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	addr := probe.Addr().String()
-	_ = probe.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-
 	done := make(chan error, 1)
-	go func() { done <- edge.New().Serve(ctx, addr) }()
+	go func() { done <- e.ServeListener(ctx, ln) }()
 
-	for range 100 {
-		if c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond); err == nil {
-			_ = c.Close()
-			break
-		}
-
-		time.Sleep(20 * time.Millisecond)
+	// Issue one request against the bound listener so ServeListener is provably
+	// accepting traffic before we cancel, with no polling sleep or port-rebind race.
+	resp, err := http.Get("http://" + ln.Addr().String() + "/nope")
+	if err != nil {
+		t.Fatal(err)
 	}
+
+	_ = resp.Body.Close()
 
 	cancel()
 
@@ -345,6 +343,6 @@ func TestServeStopsOnContext(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not return after cancel")
+		t.Fatal("ServeListener did not return after cancel")
 	}
 }

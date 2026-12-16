@@ -230,7 +230,7 @@ func TestRunDebugAction(t *testing.T) {
 		err := world.run(t.Context(), "pause", action)
 
 		require.Error(t, err)
-		assert.ErrorContains(t, err, `"nope"`)
+		require.ErrorContains(t, err, `"nope"`)
 		assert.Zero(t, calls.Load())
 	})
 
@@ -258,8 +258,8 @@ func TestRunDebugAction(t *testing.T) {
 		err := noContainers.run(t.Context(), "step", action)
 
 		require.Error(t, err)
-		assert.ErrorContains(t, err, "1 of 3")
-		assert.ErrorContains(t, err, "step")
+		require.ErrorContains(t, err, "1 of 3")
+		require.ErrorContains(t, err, "step")
 		assert.ElementsMatch(t, []string{"game", "game-2", "meta"}, called)
 	})
 }

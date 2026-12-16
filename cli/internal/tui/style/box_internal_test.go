@@ -74,7 +74,7 @@ func TestMultiSectionBox_WidensToFitWidestSection(t *testing.T) {
 
 	width := len([]rune(lines[0]))
 	for _, l := range lines {
-		require.Equal(t, width, len([]rune(l)), "every line (border, divider, content) must share one box width")
+		require.Len(t, []rune(l), width, "every line (border, divider, content) must share one box width")
 	}
 }
 
@@ -91,7 +91,7 @@ func TestMultiSectionBox_LeavesEmbeddedContentStylingUntouched(t *testing.T) {
 func TestMultiSectionBox_Empty(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, "", multiSectionBox(nil))
+	require.Empty(t, multiSectionBox(nil))
 }
 
 func TestMultiSectionBoxOpts_ClampsToMaxWidth(t *testing.T) {

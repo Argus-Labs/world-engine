@@ -350,7 +350,7 @@ func TestWaitForReady(t *testing.T) {
 				mu.Unlock()
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), tc.ctxWithin)
+			ctx, cancel := context.WithTimeout(t.Context(), tc.ctxWithin)
 			defer cancel()
 
 			start := time.Now()
@@ -397,7 +397,7 @@ func TestHTTPReady(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 
 		assert.True(t, httpReady(ctx, srv.URL+"/healthz"))
@@ -411,7 +411,7 @@ func TestHTTPReady(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 
 		assert.False(t, httpReady(ctx, srv.URL+"/healthz"))

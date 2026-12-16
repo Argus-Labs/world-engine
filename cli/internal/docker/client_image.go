@@ -123,53 +123,78 @@ func (c *Client) filterImages(
 	services ...service.Service,
 ) error {
 	for _, svc := range services {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		alwaysPull := strings.HasSuffix(svc.Image, ":latest")
-
-		_, err := c.client.ImageInspect(ctx, svc.Image)
-		if err != nil && !cerrdefs.IsNotFound(err) {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-
-			return fmt.Errorf("inspect image %s: %w", svc.Image, err)
-		}
-
-		if err == nil && !alwaysPull {
-			c.logger.DebugContext(ctx, "image already exists, skipping pull", "image", svc.Image)
-
-			if err := c.filterImages(ctx, images, svc.Dependencies...); err != nil {
-				return err
-			}
-
-			continue
-		}
-
-		if alwaysPull {
-			c.logger.DebugContext(ctx, "force pulling latest image", "image", svc.Image)
-		}
-
-		if !IsWorldService(svc) {
-			if hasPlatform(svc.Platform) {
-				images[svc.Image] = svc.Platform
-				c.logger.DebugContext(ctx, "added image to pull list", "image", svc.Image, "platform", svc.Platform)
-			} else {
-				images[svc.Image] = ocispec.Platform{}
-				c.logger.DebugContext(ctx, "added image to pull list", "image", svc.Image)
-			}
-		} else {
-			c.logger.DebugContext(ctx, "image will be built, skipping pull", "image", svc.Image)
-		}
-
-		if err := c.filterImages(ctx, images, svc.Dependencies...); err != nil {
+		if err := c.collectServiceImages(ctx, images, svc); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+func (c *Client) collectServiceImages(
+	ctx context.Context,
+	images map[string]ocispec.Platform,
+	svc service.Service,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	needsPull, err := c.needsImagePull(ctx, svc)
+	if err != nil {
+		return err
+	}
+
+	if needsPull {
+		c.recordImageToPull(ctx, images, svc)
+	}
+
+	return c.filterImages(ctx, images, svc.Dependencies...)
+}
+
+func (c *Client) needsImagePull(ctx context.Context, svc service.Service) (bool, error) {
+	alwaysPull := strings.HasSuffix(svc.Image, ":latest")
+
+	_, err := c.client.ImageInspect(ctx, svc.Image)
+	if err != nil && !cerrdefs.IsNotFound(err) {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+
+		return false, fmt.Errorf("inspect image %s: %w", svc.Image, err)
+	}
+
+	if err == nil && !alwaysPull {
+		c.logger.DebugContext(ctx, "image already exists, skipping pull", "image", svc.Image)
+		return false, nil
+	}
+
+	if alwaysPull {
+		c.logger.DebugContext(ctx, "force pulling latest image", "image", svc.Image)
+	}
+
+	return true, nil
+}
+
+func (c *Client) recordImageToPull(
+	ctx context.Context,
+	images map[string]ocispec.Platform,
+	svc service.Service,
+) {
+	if IsWorldService(svc) {
+		c.logger.DebugContext(ctx, "image will be built, skipping pull", "image", svc.Image)
+		return
+	}
+
+	if hasPlatform(svc.Platform) {
+		images[svc.Image] = svc.Platform
+		c.logger.DebugContext(ctx, "added image to pull list", "image", svc.Image, "platform", svc.Platform)
+
+		return
+	}
+
+	images[svc.Image] = ocispec.Platform{}
+	c.logger.DebugContext(ctx, "added image to pull list", "image", svc.Image)
 }
 
 // pullSingleImage pulls a single Docker image and reports progress via onPercent.

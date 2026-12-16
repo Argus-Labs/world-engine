@@ -132,7 +132,7 @@ func (f *fakePlatform) callOrder() []string {
 func bringUpWith(t *testing.T, platform *fakePlatform, builder *fakeShardBuilder, deploy func() error) error {
 	t.Helper()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()

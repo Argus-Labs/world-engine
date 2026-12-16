@@ -103,11 +103,11 @@ func TestReleasedChecksTheLineage(t *testing.T) {
 
 	err = check(collect, "v1", "bank")
 	require.ErrorIs(t, err, wire.ErrLineage)
-	assert.ErrorContains(t, err, "--released bank:game/world.lock")
+	require.ErrorContains(t, err, "--released bank:game/world.lock")
 
 	err = check(collect, "no-such-revision")
 	require.ErrorIs(t, err, wiregen.ErrRevision)
-	assert.ErrorContains(t, err, "--released no-such-revision")
+	require.ErrorContains(t, err, "--released no-such-revision")
 }
 
 func TestCSharpProjectProfiles(t *testing.T) {

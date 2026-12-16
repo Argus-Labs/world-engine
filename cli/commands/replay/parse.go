@@ -38,63 +38,68 @@ var (
 // summary the CLI does not read, which a binary built on another version of the host prints, is
 // an error: read as no result, it would pass for a replay that never ran, and read loosely, an
 // older "replay ok" would pass for one that verified every tick.
+type parseState struct {
+	result     *Result
+	openTail   *OpenTail
+	divergence *Divergence
+	unread     string
+	count      uint64
+}
+
+func (s *parseState) consumeLine(line string, observe func(tick uint64, digest string, count uint64)) {
+	switch {
+	case strings.HasPrefix(line, "tick="):
+		if m := tickLine.FindStringSubmatch(line); m != nil {
+			s.count++
+			observe(number(m[1]), m[2], s.count)
+		}
+	case strings.HasPrefix(line, "open tail "):
+		if m := openTailLine.FindStringSubmatch(line); m != nil {
+			s.openTail = &OpenTail{Tick: number(m[1]), Reason: unquote(m[2])}
+		}
+	case strings.HasPrefix(line, "divergence "):
+		if m := divergenceLine.FindStringSubmatch(line); m != nil {
+			s.divergence = &Divergence{Tick: number(m[1]), Want: m[2], Got: m[3], Reason: unquote(m[4])}
+		}
+	case strings.HasPrefix(line, "replay "):
+		if parsed, ok := parseSummaryLine(line); ok {
+			s.result = parsed
+		} else if isSummary(line) {
+			s.unread = line
+		}
+	}
+}
+
 func parse(r io.Reader, observe func(tick uint64, digest string, count uint64)) (*Result, error) {
-	var (
-		result     *Result
-		openTail   *OpenTail
-		divergence *Divergence
-		unread     string
-		count      uint64
-	)
+	var state parseState
 
 	scanner := newScanner(r)
 	for scanner.Scan() {
-		line := scanner.Text()
-
-		switch {
-		case strings.HasPrefix(line, "tick="):
-			if m := tickLine.FindStringSubmatch(line); m != nil {
-				count++
-				observe(number(m[1]), m[2], count)
-			}
-		case strings.HasPrefix(line, "open tail "):
-			if m := openTailLine.FindStringSubmatch(line); m != nil {
-				openTail = &OpenTail{Tick: number(m[1]), Reason: unquote(m[2])}
-			}
-		case strings.HasPrefix(line, "divergence "):
-			if m := divergenceLine.FindStringSubmatch(line); m != nil {
-				divergence = &Divergence{Tick: number(m[1]), Want: m[2], Got: m[3], Reason: unquote(m[4])}
-			}
-		case strings.HasPrefix(line, "replay "):
-			if parsed, ok := parseSummaryLine(line); ok {
-				result = parsed
-			} else if isSummary(line) {
-				unread = line
-			}
-		}
+		state.consumeLine(scanner.Text(), observe)
 	}
 
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read the replay's output: %w", err)
 	}
 
-	if result == nil {
-		if unread != "" {
+	if state.result == nil {
+		if state.unread != "" {
 			return nil, fmt.Errorf("the shard's replay mode printed a result this CLI does not read (%q): "+
-				"build the shard and the CLI from the same version of World Engine", unread)
+				"build the shard and the CLI from the same version of World Engine", state.unread)
 		}
 
 		return nil, nil //nolint:nilnil // no result and no error: the mode did not replay
 	}
 
 	// The lines before the verdict describe the range's open tail and the tick the verdict names.
-	result.OpenTail = openTail
+	state.result.OpenTail = state.openTail
 
-	if result.Outcome == OutcomeDiverged && divergence != nil && divergence.Tick == result.Divergence.Tick {
-		result.Divergence = divergence
+	if state.result.Outcome == OutcomeDiverged && state.divergence != nil &&
+		state.divergence.Tick == state.result.Divergence.Tick {
+		state.result.Divergence = state.divergence
 	}
 
-	return result, nil
+	return state.result, nil
 }
 
 func parseSummaryLine(line string) (*Result, bool) {

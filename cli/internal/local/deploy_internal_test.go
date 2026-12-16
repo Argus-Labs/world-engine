@@ -1,7 +1,6 @@
 package local
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -62,7 +61,7 @@ func TestDeployRecreatesOnlyItsOwnProjectsContainer(t *testing.T) {
 			require.True(t, ok, "no container named %s after Deploy", name)
 
 			if tc.wantErr {
-				assert.ErrorContains(t, err, tc.existingProject)
+				require.ErrorContains(t, err, tc.existingProject)
 				assert.Empty(t, daemon.stopped, "Deploy stopped another project's container")
 				assert.Equal(t, oldID, current.id, "Deploy replaced another project's container")
 			} else {
@@ -145,7 +144,7 @@ func deployDemo(t *testing.T) error {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = dc.Close() })
 
-	return New(dc, cfg).Deploy(context.Background(), DeployOpts{ShardIDs: []string{"game-api"}})
+	return New(dc, cfg).Deploy(t.Context(), DeployOpts{ShardIDs: []string{"game-api"}})
 }
 
 // fakeContainer is one container the fake daemon holds.

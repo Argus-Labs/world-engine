@@ -359,7 +359,8 @@ func (m *Model) refreshTableRows() {
 
 	visible := make([]table.Row, 0, end-start)
 	for i := start; i < end; i++ {
-		row := []string{strconv.Itoa(i + 1)}
+		row := make([]string, 0, 1+len(m.Rows[i]))
+		row = append(row, strconv.Itoa(i+1))
 		row = append(row, m.Rows[i]...)
 		visible = append(visible, row)
 	}

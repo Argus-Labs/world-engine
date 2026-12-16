@@ -1,7 +1,6 @@
 package docker
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -21,7 +20,7 @@ func TestDrainBuildResponseQuotesFailedStep(t *testing.T) {
 	}
 	defer f.Close()
 
-	err = drainBuildResponse(context.Background(), f, "demo-game-shard")
+	err = drainBuildResponse(t.Context(), f, "demo-game-shard")
 
 	want := `build error for demo-game-shard: process "/bin/sh -c CGO_ENABLED=0 go build -o /out/shard ./shards/game" ` +
 		`did not complete successfully: exit code: 1

@@ -166,7 +166,7 @@ func Start(tb testing.TB, opts Options) *Shard {
 func SimVersion(tb testing.TB, target shardbin.Target) [32]byte {
 	tb.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	ctx, cancel := context.WithTimeout(tb.Context(), Timeout)
 	defer cancel()
 
 	var stdout, stderr bytes.Buffer
@@ -248,7 +248,7 @@ func (s *Shard) stop() error {
 func (s *Shard) Tick() (uint64, bool) {
 	s.tb.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	ctx, cancel := context.WithTimeout(s.tb.Context(), Timeout)
 	defer cancel()
 
 	tick, paused, err := shardclient.DebugStatus(ctx, s.debug)
@@ -262,16 +262,30 @@ func (s *Shard) WaitForTick(tick uint64) uint64 {
 	s.tb.Helper()
 
 	// Polled on the test's own goroutine, which is the one that may fail the test.
-	for deadline := time.Now().Add(Timeout); ; {
+	ctx, cancel := context.WithTimeout(s.tb.Context(), Timeout)
+	defer cancel()
+
+	ticker := time.NewTicker(pollEvery)
+	defer ticker.Stop()
+
+	for {
 		at, paused := s.Tick()
 		if at >= tick {
 			return at
 		}
 
 		require.False(s.tb, paused, "the shard is paused at tick %d and will not reach tick %d", at, tick)
-		require.True(s.tb, time.Now().Before(deadline), "the shard is at tick %d and did not reach tick %d", at, tick)
 
-		time.Sleep(pollEvery)
+		select {
+		case <-ctx.Done():
+			require.FailNowf(
+				s.tb,
+				"shard did not reach tick",
+				"the shard is at tick %d and did not reach tick %d: %v",
+				at, tick, ctx.Err(),
+			)
+		case <-ticker.C:
+		}
 	}
 }
 

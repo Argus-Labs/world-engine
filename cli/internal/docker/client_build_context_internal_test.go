@@ -92,7 +92,7 @@ func TestBufferedBuildContextContents(t *testing.T) {
 	ignores := []string{"node_modules"}
 	df := []byte("FROM scratch\n")
 
-	buildContext, err := bufferedBuildContext(context.Background(), root, ignores, df, testDockerfileName)
+	buildContext, err := bufferedBuildContext(t.Context(), root, ignores, df, testDockerfileName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestBufferedBuildContextSendsContentLength(t *testing.T) {
 	root := writeTestContext(t)
 	df := []byte("FROM scratch\n")
 
-	buildContext, err := bufferedBuildContext(context.Background(), root, nil, df, testDockerfileName)
+	buildContext, err := bufferedBuildContext(t.Context(), root, nil, df, testDockerfileName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestBufferedBuildContextSendsContentLength(t *testing.T) {
 
 	opts := client.ImageBuildOptions{Dockerfile: testDockerfileName}
 	// The same call buildSingleWorldWithDocker makes.
-	resp, err := cli.ImageBuild(context.Background(), bytes.NewReader(buildContext), opts)
+	resp, err := cli.ImageBuild(t.Context(), bytes.NewReader(buildContext), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestBufferedBuildContextSendsContentLength(t *testing.T) {
 }
 
 func TestBufferedBuildContextStopsOnCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	df := []byte("FROM scratch\n")

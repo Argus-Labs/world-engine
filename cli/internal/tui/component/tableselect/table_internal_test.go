@@ -8,7 +8,6 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
@@ -200,14 +199,14 @@ func plain(s string) string { return ansi.Strip(s) }
 func TestClassifyRunError_DoesNotSwallowPanics(t *testing.T) {
 	t.Parallel()
 
-	assert.ErrorIs(t, classifyRunError(tea.ErrInterrupted), context.Canceled)
+	require.ErrorIs(t, classifyRunError(tea.ErrInterrupted), context.Canceled)
 
 	canceledKilled := fmt.Errorf("%w: %w", tea.ErrProgramKilled, context.Canceled)
-	assert.ErrorIs(t, classifyRunError(canceledKilled), context.Canceled)
+	require.ErrorIs(t, classifyRunError(canceledKilled), context.Canceled)
 
 	panicKilled := fmt.Errorf("%w: %w", tea.ErrProgramKilled, tea.ErrProgramPanic)
 	got := classifyRunError(panicKilled)
 	require.Error(t, got)
-	assert.NotErrorIs(t, got, context.Canceled)
-	assert.ErrorIs(t, got, tea.ErrProgramPanic)
+	require.NotErrorIs(t, got, context.Canceled)
+	require.ErrorIs(t, got, tea.ErrProgramPanic)
 }

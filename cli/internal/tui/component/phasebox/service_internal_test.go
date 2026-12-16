@@ -25,7 +25,7 @@ func headless(t *testing.T, fn func(d *Dashboard)) Model {
 	p := tea.NewProgram(newModel(nil),
 		tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutRenderer(), tea.WithoutSignalHandler())
 	go func() {
-		fn(&Dashboard{p: p, ctx: context.Background()})
+		fn(&Dashboard{p: p, ctx: t.Context()})
 		p.Quit()
 	}()
 
@@ -87,7 +87,7 @@ func TestPlainPrintsSummaries(t *testing.T) {
 
 	var out bytes.Buffer
 
-	d := Start(context.Background(), Plain)
+	d := Start(t.Context(), Plain)
 
 	d.plain = &out
 	defer d.Complete()

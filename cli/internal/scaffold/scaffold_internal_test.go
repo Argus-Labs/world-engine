@@ -1,7 +1,6 @@
 package scaffold
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,7 +60,7 @@ func (s *SetupCloneTestSuite) TestCreate_DirectoryExists() {
 		URL:         "https://example.com/repo.git",
 		Subdir:      "",
 	}
-	err := Create(context.Background(), tmpl, existingDir)
+	err := Create(t.Context(), tmpl, existingDir)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already exists")

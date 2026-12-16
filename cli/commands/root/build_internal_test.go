@@ -92,7 +92,7 @@ func testShardServices() []service.Service {
 func TestBuildShards_ColdCachePullsBeforeBuild(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()
@@ -121,7 +121,7 @@ func TestBuildShards_ColdCachePullsBeforeBuild(t *testing.T) {
 func TestBuildShards_WarmCacheSkipsPullStillBuilds(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()
@@ -142,7 +142,7 @@ func TestBuildShards_WarmCacheSkipsPullStillBuilds(t *testing.T) {
 func TestBuildShards_PullErrorPreventsBuild(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()
@@ -155,7 +155,7 @@ func TestBuildShards_PullErrorPreventsBuild(t *testing.T) {
 
 	err := buildShards(ctx, dash, fake, testShardServices())
 	require.Error(t, err)
-	assert.ErrorIs(t, err, pullErr)
+	require.ErrorIs(t, err, pullErr)
 	assert.Contains(t, err.Error(), "pull build dependencies")
 
 	calls := fake.callOrder()
@@ -168,7 +168,7 @@ func TestBuildShards_PullErrorPreventsBuild(t *testing.T) {
 func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()
@@ -181,7 +181,7 @@ func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 
 	err := buildShards(ctx, dash, fake, testShardServices())
 	require.Error(t, err)
-	assert.ErrorIs(t, err, buildErr)
+	require.ErrorIs(t, err, buildErr)
 	assert.Contains(t, err.Error(), "failed to build World images")
 }
 
@@ -190,7 +190,7 @@ func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 func TestBuildShards_OnlyPullsWorldServices(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()

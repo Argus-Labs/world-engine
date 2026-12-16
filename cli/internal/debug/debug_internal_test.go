@@ -69,7 +69,7 @@ func TestStep_AutoPausesWhenRunning(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeDebugClient{failWhileRunning: true}
-	msg, err := Step(context.Background(), fake, "game")
+	msg, err := Step(t.Context(), fake, "game")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"step", "pause", "step"}, fake.calls)
@@ -84,7 +84,7 @@ func TestStep_AlreadyPaused_DoesNotPause(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeDebugClient{failWhileRunning: true, paused: true}
-	msg, err := Step(context.Background(), fake, "game")
+	msg, err := Step(t.Context(), fake, "game")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"step"}, fake.calls)
@@ -95,7 +95,7 @@ func TestReset_AutoPausesWhenRunning(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeDebugClient{failWhileRunning: true}
-	msg, err := Reset(context.Background(), fake, "game")
+	msg, err := Reset(t.Context(), fake, "game")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"reset", "pause", "reset"}, fake.calls)
@@ -106,7 +106,7 @@ func TestReset_AlreadyPaused_DoesNotPause(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeDebugClient{failWhileRunning: true, paused: true}
-	msg, err := Reset(context.Background(), fake, "game")
+	msg, err := Reset(t.Context(), fake, "game")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"reset"}, fake.calls)
@@ -119,7 +119,7 @@ func TestStep_DoesNotPauseForOtherErrors(t *testing.T) {
 	unavailable := connect.NewError(connect.CodeUnavailable, errors.New("unavailable"))
 	fake := &fakeDebugClient{stepErrors: []error{unavailable}}
 
-	_, err := Step(context.Background(), fake, "game")
+	_, err := Step(t.Context(), fake, "game")
 
 	require.Error(t, err)
 	assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
@@ -133,10 +133,10 @@ func TestStep_RetryFailureReportsAutoPause(t *testing.T) {
 	unavailable := connect.NewError(connect.CodeUnavailable, errors.New("unavailable"))
 	fake := &fakeDebugClient{stepErrors: []error{notPaused, unavailable}}
 
-	_, err := Step(context.Background(), fake, "game")
+	_, err := Step(t.Context(), fake, "game")
 
 	require.Error(t, err)
 	assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
-	assert.ErrorContains(t, err, `instance "game" was paused, but step failed`)
+	require.ErrorContains(t, err, `instance "game" was paused, but step failed`)
 	assert.Equal(t, []string{"step", "pause", "step"}, fake.calls)
 }

@@ -2,7 +2,6 @@ package vet
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -63,7 +62,7 @@ func vet(t *testing.T, cmd Cmd) (string, error) {
 
 	var out bytes.Buffer
 
-	err := cmd.run(context.Background(), &out)
+	err := cmd.run(t.Context(), &out)
 
 	return out.String(), err
 }
@@ -125,7 +124,7 @@ func TestVetReportFormat(t *testing.T) {
 	assert.Contains(t, out, "report mode: findings do not fail the run")
 
 	// What the library prints for the same run, byte for byte.
-	result, err := worldvet.Run(context.Background(), worldvet.Options{}, seededPkg)
+	result, err := worldvet.Run(t.Context(), worldvet.Options{}, seededPkg)
 	require.NoError(t, err)
 
 	var want bytes.Buffer

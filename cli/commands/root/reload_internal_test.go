@@ -140,7 +140,7 @@ func TestRollShards(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			ctx := context.Background()
+			ctx := t.Context()
 
 			dash := phasebox.Start(ctx, phasebox.Plain)
 			defer dash.Complete()
