@@ -48,16 +48,6 @@ func IsValidRotation(q Rot) bool {
 	return IsNormalizedRot(q)
 }
 
-// IsValidTransform reports whether t is a valid transform with a normalized
-// rotation.
-func IsValidTransform(t Transform) bool {
-	if !IsValidVec2(t.P) {
-		return false
-	}
-
-	return IsValidRotation(t.Q)
-}
-
 // Atan2 returns the angle of (x, y) in radians in the range [-pi, pi].
 func Atan2(y, x float64) float64 {
 	return math.Atan2(y, x)

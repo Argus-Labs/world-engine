@@ -15,35 +15,6 @@ const DefaultMaskBits uint64 = math.MaxUint64
 // internal deterministic goroutine pool — see worker_pool.go and the WorldDef
 // field comment below.
 
-// FrictionCallback is an optional friction mixing callback. The default uses
-// sqrt(frictionA * frictionB). This intentionally provides no context object
-// because upstream calls it from a worker thread.
-//
-// Warning: this function should not attempt to modify Box2D state or user
-// application state.
-type FrictionCallback func(frictionA float64, userMaterialIDA uint64, frictionB float64, userMaterialIDB uint64) float64
-
-// RestitutionCallback is an optional restitution mixing callback. The default
-// uses max(restitutionA, restitutionB). This intentionally provides no context
-// object because upstream calls it from a worker thread.
-//
-// Warning: this function should not attempt to modify Box2D state or user
-// application state.
-type RestitutionCallback func(restitutionA float64, userMaterialIDA uint64, restitutionB float64, userMaterialIDB uint64) float64
-
-// RayResult is the result from World.RayCastClosest (upstream b2RayResult).
-// If there is initial overlap the fraction and normal will be zero while the
-// point is an arbitrary point in the overlap region.
-type RayResult struct {
-	ShapeID    ShapeID
-	Point      Vec2
-	Normal     Vec2
-	Fraction   float64
-	NodeVisits int
-	LeafVisits int
-	Hit        bool
-}
-
 // WorldDef is a world definition used to create a simulation world
 // (upstream b2WorldDef). Must be initialized using DefaultWorldDef.
 //
@@ -61,9 +32,6 @@ type WorldDef struct {
 	// speed have restitution applied (will bounce).
 	RestitutionThreshold float64
 
-	// Threshold speed for hit events. Usually meters per second.
-	HitEventThreshold float64
-
 	// Contact stiffness. Cycles per second. Increasing this increases the speed of overlap recovery, but can introduce jitter.
 	ContactHertz float64
 
@@ -79,26 +47,11 @@ type WorldDef struct {
 	// Maximum linear speed. Usually meters per second.
 	MaximumLinearSpeed float64
 
-	// Optional mixing callback for friction. The default uses sqrt(frictionA * frictionB).
-	FrictionCallback FrictionCallback
-
-	// Optional mixing callback for restitution. The default uses max(restitutionA, restitutionB).
-	RestitutionCallback RestitutionCallback
-
 	// Can bodies go to sleep to improve performance
 	EnableSleep bool
 
 	// Enable continuous collision
 	EnableContinuous bool
-
-	// Contact softening when mass ratios are large. Experimental.
-	//
-	// Currently INERT: this field is accepted and stored but has no effect on
-	// simulation. Upstream implements the softening branch only in its SIMD
-	// prepare path (b2PrepareContactsTask); the scalar prepare path this port
-	// transliterates (b2PrepareOverflowContacts) never read the flag. The
-	// field is kept so world definitions stay source-compatible with upstream.
-	EnableContactSoftening bool
 
 	// WorkerCount is the number of workers World.Step may use. 0 means 1
 	// (serial). NewWorld rejects values outside [0, MaxWorkers] (upstream
@@ -320,13 +273,6 @@ type SurfaceMaterial struct {
 
 	// The tangent speed for conveyor belts
 	TangentSpeed float64
-
-	// User material identifier. This is passed with query results and to friction and restitution
-	// combining functions. It is not used internally.
-	UserMaterialID uint64
-
-	// Custom color retained for API compatibility; unused.
-	CustomColor uint32
 }
 
 // ShapeDef is used to create a shape (upstream b2ShapeDef).
@@ -350,9 +296,6 @@ type ShapeDef struct {
 	// Collision filtering data.
 	Filter Filter
 
-	// Enable custom filtering. Only one of the two shapes needs to enable custom filtering. See WorldDef.
-	EnableCustomFiltering bool
-
 	// A sensor shape generates overlap events but never generates a collision response.
 	// Sensors do not have continuous collision. Instead, use a ray or shape cast for those scenarios.
 	// Sensors still contribute to the body mass if they have non-zero density.
@@ -367,10 +310,6 @@ type ShapeDef struct {
 	// Enable contact events for this shape. Only applies to kinematic and dynamic bodies. Only one shape involved needs this flag set to true.
 	// Ignored for sensors. False by default.
 	EnableContactEvents bool
-
-	// Enable hit events for this shape. Only applies to kinematic and dynamic bodies. Only one shape involved needs this flag set to true.
-	// Ignored for sensors. False by default.
-	EnableHitEvents bool
 
 	// Enable pre-solve contact events for this shape. Only applies to dynamic bodies. These are expensive
 	// and must be carefully handled due to multithreading. Ignored for sensors.
@@ -545,31 +484,6 @@ type ContactEndTouchEvent struct {
 	ContactID ContactID
 }
 
-// ContactHitEvent is generated when two shapes collide with a speed faster
-// than the hit speed threshold (upstream b2ContactHitEvent).
-// This may be reported for speculative contacts that have a confirmed impulse.
-type ContactHitEvent struct {
-	// Id of the first shape
-	ShapeIDA ShapeID
-
-	// Id of the second shape
-	ShapeIDB ShapeID
-
-	// Id of the contact (upstream b2ContactId contactId).
-	ContactID ContactID
-
-	// Point where the shapes hit at the beginning of the time step.
-	// This is a mid-point between the two surfaces. It could be at speculative
-	// point where the two shapes were not touching at the beginning of the time step.
-	Point Vec2
-
-	// Normal vector pointing from shape A to shape B
-	Normal Vec2
-
-	// The speed the shapes are approaching. Always positive. Typically in meters per second.
-	ApproachSpeed float64
-}
-
 // ContactEvents are buffered in the world and are available as event slices
 // after the time step is complete (upstream b2ContactEvents).
 // Note: these may become invalid if bodies and/or shapes are destroyed.
@@ -581,9 +495,6 @@ type ContactEvents struct {
 
 	// End touch events
 	EndEvents []ContactEndTouchEvent
-
-	// Hit events
-	HitEvents []ContactHitEvent
 }
 
 // BodyMoveEvent is triggered when a body moves due to simulation
@@ -633,20 +544,6 @@ type ContactData struct {
 	// shape A to shape B (upstream b2Manifold manifold).
 	Manifold Manifold
 }
-
-// CustomFilterFcn is the prototype for a contact filter callback
-// (upstream b2CustomFilterFcn).
-// This is called when a contact pair is considered for collision. This allows
-// you to perform custom logic to prevent collision between shapes. This is
-// only called if one of the two shapes has custom filtering enabled.
-// Notes:
-//   - this is only called if one of the two shapes has enabled custom filtering
-//   - this may be called for awake dynamic bodies and sensors
-//
-// Return false if you want to disable the collision. See ShapeDef.
-//
-// Warning: do not attempt to modify the world inside this callback.
-type CustomFilterFcn func(shapeIDA, shapeIDB ShapeID, ctx any) bool
 
 // PreSolveFcn is the prototype for a pre-solve callback
 // (upstream b2PreSolveFcn).
@@ -716,7 +613,6 @@ func DefaultWorldDef() WorldDef {
 
 	def.Gravity.X = 0.0
 	def.Gravity.Y = -10.0
-	def.HitEventThreshold = 1.0 * lengthUnits
 	def.RestitutionThreshold = 1.0 * lengthUnits
 	def.ContactSpeed = 3.0 * lengthUnits
 	def.ContactHertz = 30.0

@@ -5,20 +5,11 @@ package box2d
 // NullIndex is B2_NULL_INDEX.
 const NullIndex = -1
 
-// SecretCookie is B2_SECRET_COOKIE.
-const SecretCookie = 1152023
-
-// Alignment is B2_ALIGNMENT.
-const Alignment = 32
-
 // MaxWorkers is B2_MAX_WORKERS.
 const MaxWorkers = 64
 
 // GraphColorCount is B2_GRAPH_COLOR_COUNT.
 const GraphColorCount = 24
-
-// MaxWorlds is B2_MAX_WORLDS.
-const MaxWorlds = 128
 
 // MaxRotation is B2_MAX_ROTATION (0.25f * B2_PI). An angle, so it does not
 // scale with the length unit.

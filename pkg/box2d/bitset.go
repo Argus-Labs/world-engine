@@ -97,47 +97,8 @@ func getBit(bitSet *bitSet, bitIndex uint32) bool {
 	return (bitSet.bits[blockIndex] & (uint64(1) << (bitIndex % 64))) != 0
 }
 
-func getBitSetBytes(bitSet *bitSet) int {
-	return int(bitSet.blockCapacity) * 8
-}
-
-func countSetBits(bitSet *bitSet) int {
-	popCount := 0
-
-	blockCount := bitSet.blockCount
-	for i := range blockCount {
-		popCount += popCount64(bitSet.bits[i])
-	}
-
-	return popCount
-}
-
-func ctz32(block uint32) uint32 {
-	return uint32(bits.TrailingZeros32(block))
-}
-
-func clz32(value uint32) uint32 {
-	return uint32(bits.LeadingZeros32(value))
-}
-
 func ctz64(block uint64) uint32 {
 	return uint32(bits.TrailingZeros64(block))
-}
-
-func popCount64(block uint64) int {
-	return bits.OnesCount64(block)
-}
-
-func isPowerOf2(x int) bool {
-	return (x & (x - 1)) == 0
-}
-
-func boundingPowerOf2(x int) int {
-	if x <= 1 {
-		return 1
-	}
-
-	return bits.Len32(uint32(x - 1))
 }
 
 func roundUpPowerOf2(x int) int {

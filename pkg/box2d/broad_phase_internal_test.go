@@ -121,9 +121,9 @@ func TestBroadPhase_CreateProxyPerBodyType(t *testing.T) {
 	tassert.Equal(t, []int{kinematicKey, dynamicKey, forcedKey}, bp.moveArray)
 
 	// The shape index is recoverable through the proxy key.
-	tassert.Equal(t, 11, bp.getShapeIndex(staticKey))
-	tassert.Equal(t, 22, bp.getShapeIndex(kinematicKey))
-	tassert.Equal(t, 33, bp.getShapeIndex(dynamicKey))
+	tassert.Equal(t, uint64(11), bp.trees[proxyKeyType(staticKey)].GetUserData(proxyKeyID(staticKey)))
+	tassert.Equal(t, uint64(22), bp.trees[proxyKeyType(kinematicKey)].GetUserData(proxyKeyID(kinematicKey)))
+	tassert.Equal(t, uint64(33), bp.trees[proxyKeyType(dynamicKey)].GetUserData(proxyKeyID(dynamicKey)))
 
 	// Category bits are stored per proxy.
 	tassert.Equal(t, uint64(0x4), bp.trees[DynamicBody].nodes[proxyKeyID(dynamicKey)].CategoryBits)
@@ -143,8 +143,14 @@ func TestBroadPhase_MoveEnlargeAndDestroy(t *testing.T) {
 	otherKey := bp.createProxy(DynamicBody, unitBox(0.25, 0.0), DefaultCategoryBits, 2, false)
 	farKey := bp.createProxy(DynamicBody, unitBox(50.0, 50.0), DefaultCategoryBits, 3, false)
 
-	tassert.True(t, bp.testOverlap(dynamicKey, otherKey))
-	tassert.False(t, bp.testOverlap(dynamicKey, farKey))
+	tassert.True(t, AABBOverlaps(
+		bp.trees[DynamicBody].GetAABB(proxyKeyID(dynamicKey)),
+		bp.trees[DynamicBody].GetAABB(proxyKeyID(otherKey)),
+	))
+	tassert.False(t, AABBOverlaps(
+		bp.trees[DynamicBody].GetAABB(proxyKeyID(dynamicKey)),
+		bp.trees[DynamicBody].GetAABB(proxyKeyID(farKey)),
+	))
 
 	// Moving updates the right tree and rebuffers the proxy.
 	bp.moveArray = bp.moveArray[:0]
@@ -154,7 +160,10 @@ func TestBroadPhase_MoveEnlargeAndDestroy(t *testing.T) {
 	bp.moveProxy(dynamicKey, moved)
 	tassert.Equal(t, moved, bp.trees[DynamicBody].GetAABB(proxyKeyID(dynamicKey)))
 	tassert.Equal(t, []int{dynamicKey}, bp.moveArray)
-	tassert.True(t, bp.testOverlap(dynamicKey, farKey))
+	tassert.True(t, AABBOverlaps(
+		bp.trees[DynamicBody].GetAABB(proxyKeyID(dynamicKey)),
+		bp.trees[DynamicBody].GetAABB(proxyKeyID(farKey)),
+	))
 
 	// Enlarging marks ancestors and rebuffers the proxy once.
 	grown := AABB{LowerBound: Vec2{X: 40.0, Y: 40.0}, UpperBound: Vec2{X: 60.0, Y: 60.0}}
@@ -187,8 +196,8 @@ func TestBroadPhase_CreateAndDestroyLifecycle(t *testing.T) {
 	var bp broadPhase
 	createBroadPhase(&bp)
 
-	tassert.Equal(t, 16, getSetCapacity(&bp.moveSet))
-	tassert.Equal(t, 32, getSetCapacity(&bp.pairSet))
+	tassert.Equal(t, uint32(16), bp.moveSet.capacity)
+	tassert.Equal(t, uint32(32), bp.pairSet.capacity)
 
 	for i := range BodyTypeCount {
 		tassert.Equalf(t, NullIndex, bp.trees[i].root, "tree %d root", i)
@@ -199,8 +208,8 @@ func TestBroadPhase_CreateAndDestroyLifecycle(t *testing.T) {
 
 	destroyBroadPhase(&bp)
 	tassert.Empty(t, bp.moveArray)
-	tassert.Equal(t, 0, getSetCapacity(&bp.moveSet))
-	tassert.Equal(t, 0, getSetCapacity(&bp.pairSet))
+	tassert.Equal(t, uint32(0), bp.moveSet.capacity)
+	tassert.Equal(t, uint32(0), bp.pairSet.capacity)
 	tassert.Equal(t, 0, bp.trees[DynamicBody].nodeCapacity)
 }
 

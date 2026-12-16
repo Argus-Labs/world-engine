@@ -246,9 +246,6 @@ type DistanceOutput struct {
 
 	// Iterations is the number of GJK iterations used.
 	Iterations int
-
-	// SimplexCount is the number of simplexes stored in the simplex array.
-	SimplexCount int
 }
 
 // SimplexVertex is a simplex vertex for debugging the GJK algorithm.

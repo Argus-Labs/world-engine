@@ -1,8 +1,8 @@
 // Ported to Go from Box2D v3.2.0 (https://github.com/erincatto/box2d) — file src/body.c, src/body.h.
 //
 // Public API mapping: b2Body_GetPosition → (*World).BodyPosition,
-// b2Body_SetTransform → (*World).SetBodyTransform, b2Body_ApplyLinearImpulse →
-// (*World).ApplyBodyLinearImpulse, and so on (getters are Get-less).
+// b2Body_SetTransform → (*World).SetBodyTransform, b2Body_ApplyLinearImpulseToCenter →
+// (*World).ApplyBodyLinearImpulseToCenter, and so on (getters are Get-less).
 //
 // Deviations from upstream:
 //   - b2Body_GetWorld is not ported: there is no world registry, callers
@@ -792,15 +792,6 @@ func (w *World) BodyRotation(bodyID BodyID) Rot {
 	return w.getBodyTransformQuick(b).Q
 }
 
-// BodyLocalPoint returns a local point on a body given a world point
-// (upstream b2Body_GetLocalPoint).
-func (w *World) BodyLocalPoint(bodyID BodyID, worldPoint Vec2) Vec2 {
-	b := w.getBodyFullID(bodyID)
-	transform := w.getBodyTransformQuick(b)
-
-	return InvTransformPoint(transform, worldPoint)
-}
-
 // SetBodyTransform sets the world transform of a body. This acts as a
 // teleport and is fairly expensive.
 //
@@ -927,56 +918,6 @@ func (w *World) SetBodyAngularVelocity(bodyID BodyID, angularVelocity float64) {
 	}
 
 	state.angularVelocity = angularVelocity
-}
-
-// ApplyBodyForceToCenter applies a force to the center of mass. The force is
-// ignored if the body is not awake (upstream b2Body_ApplyForceToCenter).
-func (w *World) ApplyBodyForceToCenter(bodyID BodyID, force Vec2, wake bool) {
-	b := w.getBodyFullID(bodyID)
-
-	if b.bodyType != DynamicBody || b.setIndex == disabledSet {
-		return
-	}
-
-	if wake && b.setIndex >= firstSleepingSet {
-		w.wakeBody(b)
-	}
-
-	if b.setIndex == awakeSet {
-		bSim := w.getBodySim(b)
-		bSim.force = Add(bSim.force, force)
-	}
-}
-
-// ApplyBodyLinearImpulse applies an impulse at a point. This immediately
-// modifies the velocity. It also modifies the angular velocity if the point
-// of application is not at the center of mass. The impulse is ignored if the
-// body is not awake (upstream b2Body_ApplyLinearImpulse).
-//
-// Warning: this should be used for one-shot impulses. If you need a steady
-// force, use a force instead, which will work better with the sub-stepping
-// solver.
-func (w *World) ApplyBodyLinearImpulse(bodyID BodyID, impulse, point Vec2, wake bool) {
-	b := w.getBodyFullID(bodyID)
-
-	if b.bodyType != DynamicBody || b.setIndex == disabledSet {
-		return
-	}
-
-	if wake && b.setIndex >= firstSleepingSet {
-		w.wakeBody(b)
-	}
-
-	if b.setIndex == awakeSet {
-		localIndex := b.localIndex
-		set := &w.solverSets[awakeSet]
-		state := &set.bodyStates[localIndex]
-		bSim := &set.bodySims[localIndex]
-		state.linearVelocity = MulAdd(state.linearVelocity, bSim.invMass, impulse)
-		state.angularVelocity += bSim.invInertia * Cross(Sub(point, bSim.center), impulse)
-
-		limitVelocity(state, w.maxLinearSpeed)
-	}
 }
 
 // ApplyBodyLinearImpulseToCenter applies an impulse to the center of mass.

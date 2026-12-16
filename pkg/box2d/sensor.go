@@ -130,27 +130,6 @@ func sensorQueryCallback(proxyID int, userData uint64, context any) bool {
 		return true
 	}
 
-	// Custom user filter
-	if sensorShape.enableCustomFiltering || otherShape.enableCustomFiltering {
-		customFilterFcn := world.customFilterFcn
-		if customFilterFcn != nil {
-			idA := ShapeID{
-				index1:     int32(sensorShapeID + 1),
-				world0:     world.worldID,
-				generation: sensorShape.generation,
-			}
-
-			idB := ShapeID{
-				index1:     int32(shapeID + 1),
-				world0:     world.worldID,
-				generation: otherShape.generation,
-			}
-			if !customFilterFcn(idA, idB, world.customFilterContext) {
-				return true
-			}
-		}
-	}
-
 	otherTransform := world.getBodyTransform(otherShape.bodyID)
 
 	var input DistanceInput

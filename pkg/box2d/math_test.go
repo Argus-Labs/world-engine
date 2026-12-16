@@ -52,18 +52,6 @@ func TestComputeCosSin(t *testing.T) {
 	}
 }
 
-func TestUnwindAngle(t *testing.T) {
-	t.Parallel()
-
-	for r := -100.0; r <= 100.0; r += 0.517 {
-		u := box2d.UnwindAngle(r)
-		assert.LessOrEqual(t, u, box2d.Pi+1e-9)
-		assert.GreaterOrEqual(t, u, -box2d.Pi-1e-9)
-		// Same angle modulo 2*pi (distance to the nearest multiple).
-		assert.InDelta(t, 0.0, math.Abs(math.Remainder(r-u, 2.0*box2d.Pi)), 1e-9)
-	}
-}
-
 func TestMakeRotRoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -139,10 +127,6 @@ func TestRotOps(t *testing.T) {
 	assert.InDelta(t, v.X, w.X, 1e-12)
 	assert.InDelta(t, v.Y, w.Y, 1e-12)
 
-	// RelativeAngle recovers the angle difference.
-	assert.InDelta(t, -2.0, box2d.RelativeAngle(q, r), 1e-15)
-	assert.Zero(t, box2d.RelativeAngle(q, q))
-
 	// NLerp endpoints.
 	n0 := box2d.NLerp(q, r, 0.0)
 	assert.InDelta(t, q.C, n0.C, 1e-12)
@@ -179,33 +163,6 @@ func TestTransformOps(t *testing.T) {
 	assert.InDelta(t, xf2.P.Y, rel.P.Y, 1e-12)
 	assert.InDelta(t, xf2.Q.C, rel.Q.C, 1e-12)
 	assert.InDelta(t, xf2.Q.S, rel.Q.S, 1e-12)
-}
-
-func TestMat22(t *testing.T) {
-	t.Parallel()
-
-	m := box2d.Mat22{CX: box2d.Vec2{X: 2, Y: 1}, CY: box2d.Vec2{X: -1, Y: 3}}
-	b := box2d.Vec2{X: 5, Y: -2}
-
-	x := box2d.Solve22(m, b)
-	back := box2d.MulMV(m, x)
-	assert.InDelta(t, b.X, back.X, 1e-12)
-	assert.InDelta(t, b.Y, back.Y, 1e-12)
-
-	inv := box2d.GetInverse22(m)
-	viaInv := box2d.MulMV(inv, b)
-	assert.InDelta(t, x.X, viaInv.X, 1e-12)
-	assert.InDelta(t, x.Y, viaInv.Y, 1e-12)
-
-	// Parallel columns must cancel exactly, even when their products round.
-	for _, singular := range []box2d.Mat22{
-		{CX: box2d.Vec2{X: 1, Y: 2}, CY: box2d.Vec2{X: 2, Y: 4}},
-		{CX: box2d.Vec2{X: 0.1, Y: 0.3}, CY: box2d.Vec2{X: 0.1, Y: 0.3}},
-	} {
-		assert.Zero(t, box2d.Cross(singular.CX, singular.CY))
-		assert.Equal(t, box2d.Mat22{}, box2d.GetInverse22(singular))
-		assert.Equal(t, box2d.Vec2{}, box2d.Solve22(singular, b))
-	}
 }
 
 func TestAABBOps(t *testing.T) {
@@ -249,37 +206,4 @@ func TestValidity(t *testing.T) {
 
 	assert.True(t, box2d.IsValidRotation(box2d.MakeRot(1.0)))
 	assert.False(t, box2d.IsValidRotation(box2d.Rot{C: 5, S: 5}), "unnormalized rotation is invalid")
-
-	assert.True(t, box2d.IsValidTransform(box2d.TransformIdentity))
-	assert.False(t, box2d.IsValidTransform(box2d.Transform{P: box2d.Vec2{X: nan}, Q: box2d.RotIdentity}))
-}
-
-func TestSpringDamper(t *testing.T) {
-	t.Parallel()
-
-	// Critically damped spring should converge toward zero position.
-	position := 1.0
-	velocity := 0.0
-
-	const h = 1.0 / 60.0
-	for range 600 {
-		velocity = box2d.SpringDamper(5.0, 1.0, position, velocity, h)
-		position += h * velocity
-	}
-
-	assert.InDelta(t, 0.0, position, 1e-3)
-	assert.InDelta(t, 0.0, velocity, 1e-2)
-}
-
-func TestComputeAngularVelocity(t *testing.T) {
-	t.Parallel()
-
-	q1 := box2d.MakeRot(0.5)
-	q2 := box2d.MakeRot(0.52)
-
-	const h = 1.0 / 60.0
-
-	omega := box2d.ComputeAngularVelocity(q1, q2, 1.0/h)
-	assert.InDelta(t, 0.02/h, omega, 0.05)
-	assert.Zero(t, box2d.ComputeAngularVelocity(q1, q1, 1.0/h))
 }

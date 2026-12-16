@@ -34,11 +34,6 @@ type Transform struct {
 	Q Rot
 }
 
-// Mat22 is a 2-by-2 matrix stored as columns.
-type Mat22 struct {
-	CX, CY Vec2
-}
-
 // AABB is an axis-aligned bounding box.
 type AABB struct {
 	LowerBound, UpperBound Vec2
@@ -50,7 +45,6 @@ var (
 	Vec2Zero          = Vec2{}
 	RotIdentity       = Rot{C: 1.0}
 	TransformIdentity = Transform{Q: Rot{C: 1.0}}
-	Mat22Zero         = Mat22{}
 )
 
 // minInt returns the minimum of two integers (upstream b2MinInt).
@@ -292,13 +286,6 @@ func NLerp(q1, q2 Rot, t float64) Rot {
 	})
 }
 
-// ComputeAngularVelocity computes the angular velocity necessary to rotate
-// between two rotations over a given time (invH is the inverse time step).
-func ComputeAngularVelocity(q1, q2 Rot, invH float64) float64 {
-	// omega * h = s2 * c1 - c2 * s1 = sin(a2 - a1) ~= a2 - a1 for small delta
-	return invH * InvMulRot(q1, q2).S
-}
-
 // RotGetAngle returns the angle in radians in the range [-pi, pi].
 func RotGetAngle(q Rot) float64 {
 	return Atan2(q.S, q.C)
@@ -323,16 +310,6 @@ func InvMulRot(a, b Rot) Rot {
 		S: Cross(u, v),
 		C: Dot(u, v),
 	}
-}
-
-// RelativeAngle returns the relative angle between a and b.
-func RelativeAngle(a, b Rot) float64 {
-	return RotGetAngle(InvMulRot(a, b))
-}
-
-// UnwindAngle converts any angle into the range [-pi, pi].
-func UnwindAngle(radians float64) float64 {
-	return math.Remainder(radians, 2.0*Pi)
 }
 
 // RotateVector rotates a vector.
@@ -364,41 +341,6 @@ func InvMulTransforms(a, b Transform) Transform {
 	return Transform{
 		Q: InvMulRot(a.Q, b.Q),
 		P: InvRotateVector(a.Q, Sub(b.P, a.P)),
-	}
-}
-
-// MulMV multiplies a 2-by-2 matrix by a 2D vector.
-func MulMV(a Mat22, v Vec2) Vec2 {
-	return Vec2{
-		a.CX.X*v.X + a.CY.X*v.Y,
-		a.CX.Y*v.X + a.CY.Y*v.Y,
-	}
-}
-
-// GetInverse22 returns the inverse of a 2-by-2 matrix.
-func GetInverse22(m Mat22) Mat22 {
-	det := Cross(m.CX, m.CY)
-	if det != 0.0 {
-		det = 1.0 / det
-	}
-
-	return Mat22{
-		CX: Vec2{det * m.CY.Y, -det * m.CX.Y},
-		CY: Vec2{-det * m.CY.X, det * m.CX.X},
-	}
-}
-
-// Solve22 solves A * x = b, where b is a column vector. This is more
-// efficient than computing the inverse in one-shot cases.
-func Solve22(m Mat22, b Vec2) Vec2 {
-	det := Cross(m.CX, m.CY)
-	if det != 0.0 {
-		det = 1.0 / det
-	}
-
-	return Vec2{
-		det * Cross(b, m.CY),
-		det * Cross(m.CX, b),
 	}
 }
 
@@ -456,17 +398,4 @@ func MakeAABB(points []Vec2, radius float64) AABB {
 	a.UpperBound = Add(a.UpperBound, r)
 
 	return a
-}
-
-// SpringDamper is a one-dimensional mass-spring-damper simulation. It returns
-// the new velocity given the position and time step. The new position is then
-// position += timeStep * newVelocity. This drives towards a zero position
-// with a stable implicit solution that needs no transcendental functions.
-func SpringDamper(hertz, dampingRatio, position, velocity, timeStep float64) float64 {
-	omega := 2.0 * Pi * hertz
-	omegaH := omega * timeStep
-	num := velocity - omega*omegaH*position
-	den := 1.0 + 2.0*dampingRatio*omegaH + omegaH*omegaH
-
-	return num / den
 }

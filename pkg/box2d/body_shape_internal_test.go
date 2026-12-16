@@ -277,13 +277,6 @@ func TestBodyTransformRoundTrip(t *testing.T) {
 
 	tassert.Equal(t, position, w.BodyPosition(id))
 	tassert.Equal(t, rotation, w.BodyRotation(id))
-
-	// World/local point round trip.
-	localPoint := Vec2{X: 0.5, Y: -0.25}
-	worldPoint := TransformPoint(Transform{P: position, Q: rotation}, localPoint)
-	back := w.BodyLocalPoint(id, worldPoint)
-	tassert.InDelta(t, localPoint.X, back.X, 1e-14)
-	tassert.InDelta(t, localPoint.Y, back.Y, 1e-14)
 }
 
 func TestBodyVelocitySetGet(t *testing.T) {
@@ -485,11 +478,6 @@ func TestShapeAccessors(t *testing.T) {
 	w.SetShapeDensity(sid, 2.0, true)
 	tassert.InDelta(t, 2.0, w.ShapeDensity(sid), 0.0)
 	tassert.InDelta(t, 2.0*Pi*0.25, w.BodyMass(id), 1e-12)
-
-	// Point tests in world space.
-	center := TransformPoint(Transform{P: w.BodyPosition(id), Q: w.BodyRotation(id)}, circle.Center)
-	tassert.True(t, w.ShapeTestPoint(sid, center))
-	tassert.False(t, w.ShapeTestPoint(sid, Add(center, Vec2{X: 10.0, Y: 0.0})))
 }
 
 func TestSetShapeFilterKeepsProxy(t *testing.T) {
@@ -981,9 +969,4 @@ func TestApplyForcesAndImpulses(t *testing.T) {
 	b := w.getBodyFullID(id)
 	w.ApplyBodyAngularImpulse(id, b.inertia, true)
 	tassert.InDelta(t, 1.0, w.BodyAngularVelocity(id), 1e-12)
-
-	// Force to center accumulates on the body sim until the solver runs.
-	w.ApplyBodyForceToCenter(id, Vec2{X: 10.0, Y: 0.0}, true)
-	bSim := w.getBodySim(b)
-	tassert.Equal(t, Vec2{X: 10.0, Y: 0.0}, bSim.force)
 }

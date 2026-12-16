@@ -106,20 +106,6 @@ func continuousQueryCallback(proxyID int, userData uint64, context any) bool {
 		return true
 	}
 
-	// Custom user filtering
-	if s.enableCustomFiltering || fastShape.enableCustomFiltering {
-		customFilterFcn := w.customFilterFcn
-		if customFilterFcn != nil {
-			idA := ShapeID{index1: int32(s.id + 1), world0: w.worldID, generation: s.generation}
-			idB := ShapeID{index1: int32(fastShape.id + 1), world0: w.worldID, generation: fastShape.generation}
-
-			canCollide = customFilterFcn(idA, idB, w.customFilterContext)
-			if !canCollide {
-				return true
-			}
-		}
-	}
-
 	// Early out on fast parallel movement over a chain shape.
 	if s.shapeType == ChainSegmentShape {
 		transform := bSim.transform

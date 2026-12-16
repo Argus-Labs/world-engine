@@ -37,13 +37,13 @@ func TestHashSet_GrowAndCapacity(t *testing.T) {
 	t.Parallel()
 
 	set := createHashSet(1)
-	require.Equal(t, 16, getSetCapacity(&set))
+	require.Equal(t, uint32(16), set.capacity)
 
 	for i := uint64(1); i <= 20; i++ {
 		tassert.False(t, addKey(&set, i))
 	}
 
-	tassert.Greater(t, getSetCapacity(&set), 16)
+	tassert.Greater(t, set.capacity, uint32(16))
 	tassert.Equal(t, 20, getSetCount(&set))
 
 	for i := uint64(1); i <= 20; i++ {
@@ -131,13 +131,6 @@ func TestHashSet_Determinism(t *testing.T) {
 	tassert.Equal(t, setA.items, setB.items)
 }
 
-func TestHashSet_GetHashSetBytes(t *testing.T) {
-	t.Parallel()
-
-	set := createHashSet(16)
-	tassert.Equal(t, int(set.capacity)*8, getHashSetBytes(&set))
-}
-
 func TestHashSet_DestroyAndClear(t *testing.T) {
 	t.Parallel()
 
@@ -154,7 +147,7 @@ func TestHashSet_DestroyAndClear(t *testing.T) {
 	tassert.Equal(t, 1, getSetCount(&set))
 
 	destroyHashSet(&set)
-	tassert.Zero(t, getSetCapacity(&set))
+	tassert.Zero(t, set.capacity)
 	tassert.Zero(t, getSetCount(&set))
 	tassert.Nil(t, set.items)
 }

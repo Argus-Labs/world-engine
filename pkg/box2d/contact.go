@@ -37,14 +37,12 @@
 
 package box2d
 
+import "math"
+
 // Contact flags (upstream enum b2ContactFlags).
 const (
 	// contactTouchingFlag is set when the solid shapes are touching.
 	contactTouchingFlag uint32 = 0x00000001
-
-	// contactHitEventFlag means the contact has a hit event.
-	//nolint:unused // upstream b2ContactFlags parity; hit events use simEnableHitEvent in this port
-	contactHitEventFlag uint32 = 0x00000002
 
 	// contactEnableContactEvents means this contact wants contact events.
 	contactEnableContactEvents uint32 = 0x00000004
@@ -108,9 +106,6 @@ const (
 
 	// simStoppedTouching means this contact stopped touching.
 	simStoppedTouching uint32 = 0x00080000
-
-	// simEnableHitEvent means this contact has a hit event.
-	simEnableHitEvent uint32 = 0x00100000
 
 	// simEnablePreSolveEvents means this contact wants pre-solve events.
 	simEnablePreSolveEvents uint32 = 0x00200000
@@ -470,10 +465,8 @@ func (w *World) createContact(shapeA, shapeB *shape) {
 	contactSim.manifold = Manifold{}
 
 	// These get updated in the narrow phase, but these are needed for first touch
-	contactSim.friction = w.frictionCallback(shapeA.material.Friction, shapeA.material.UserMaterialID,
-		shapeB.material.Friction, shapeB.material.UserMaterialID)
-	contactSim.restitution = w.restitutionCallback(shapeA.material.Restitution, shapeA.material.UserMaterialID,
-		shapeB.material.Restitution, shapeB.material.UserMaterialID)
+	contactSim.friction = math.Sqrt(shapeA.material.Friction * shapeB.material.Friction)
+	contactSim.restitution = maxFloat(shapeA.material.Restitution, shapeB.material.Restitution)
 
 	contactSim.tangentSpeed = 0.0
 	contactSim.simFlags = 0
@@ -640,10 +633,8 @@ func (w *World) updateContact(contactSim *contactSim, shapeA *shape, transformA 
 	contactSim.manifold = fcn(shapeA, transformA, shapeB, transformB, &contactSim.cache)
 
 	// Keep these updated in case the values on the shapes are modified
-	contactSim.friction = w.frictionCallback(shapeA.material.Friction, shapeA.material.UserMaterialID,
-		shapeB.material.Friction, shapeB.material.UserMaterialID)
-	contactSim.restitution = w.restitutionCallback(shapeA.material.Restitution, shapeA.material.UserMaterialID,
-		shapeB.material.Restitution, shapeB.material.UserMaterialID)
+	contactSim.friction = math.Sqrt(shapeA.material.Friction * shapeB.material.Friction)
+	contactSim.restitution = maxFloat(shapeA.material.Restitution, shapeB.material.Restitution)
 
 	if shapeA.material.RollingResistance > 0.0 || shapeB.material.RollingResistance > 0.0 {
 		radiusA := getShapeRadius(shapeA)
@@ -692,12 +683,6 @@ func (w *World) updateContact(contactSim *contactSim, shapeA *shape, transformA 
 			// next step even when the bodies stay stationary.
 			contactSim.simFlags &^= simRelativeTransformValid
 		}
-	}
-
-	if touching && (shapeA.enableHitEvents || shapeB.enableHitEvents) {
-		contactSim.simFlags |= simEnableHitEvent
-	} else {
-		contactSim.simFlags &^= simEnableHitEvent
 	}
 
 	if pointCount > 0 {

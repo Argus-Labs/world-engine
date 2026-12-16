@@ -114,10 +114,6 @@ func containsKey(set *hashSet, key uint64) bool {
 	return set.items[index].key == key
 }
 
-func getHashSetBytes(set *hashSet) int {
-	return int(set.capacity) * 8
-}
-
 func addKey(set *hashSet, key uint64) bool {
 	assert(key != 0)
 
@@ -188,8 +184,4 @@ func removeKey(set *hashSet, key uint64) bool {
 
 func getSetCount(set *hashSet) int {
 	return int(set.count)
-}
-
-func getSetCapacity(set *hashSet) int {
-	return int(set.capacity)
 }

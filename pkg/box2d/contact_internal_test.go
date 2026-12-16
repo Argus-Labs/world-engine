@@ -498,7 +498,6 @@ func TestUpdateContactTouchingMixingAndSeparation(t *testing.T) {
 	shapeDefB := DefaultShapeDef()
 	shapeDefB.Material.Friction = 0.9
 	shapeDefB.Material.Restitution = 0.7
-	shapeDefB.EnableHitEvents = true
 
 	_, shapeIDA := addDynamicCircle(w, 0.0, 0.0, &shapeDefA)
 	bodyIDB, shapeIDB := addDynamicCircle(w, 0.5, 0.0, &shapeDefB)
@@ -526,9 +525,6 @@ func TestUpdateContactTouchingMixingAndSeparation(t *testing.T) {
 	tassert.InDelta(t, math.Sqrt(frictionA*frictionB), sim.friction, 0.0)
 	tassert.InDelta(t, shapeDefB.Material.Restitution, sim.restitution, 0.0)
 
-	// Hit events enabled on shape B while touching.
-	tassert.NotEqual(t, uint32(0), sim.simFlags&simEnableHitEvent)
-
 	// Warm-start impulse matching: a second update persists the point.
 	sim.manifold.Points[0].NormalImpulse = 1.5
 	sim.manifold.Points[0].TangentImpulse = -0.25
@@ -546,7 +542,6 @@ func TestUpdateContactTouchingMixingAndSeparation(t *testing.T) {
 
 	require.False(t, touching)
 	tassert.Equal(t, uint32(0), sim.simFlags&simTouchingFlag)
-	tassert.Equal(t, uint32(0), sim.simFlags&simEnableHitEvent)
 	tassert.Equal(t, 0, sim.manifold.PointCount)
 }
 

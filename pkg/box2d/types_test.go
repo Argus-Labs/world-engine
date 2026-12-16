@@ -23,7 +23,6 @@ func TestDefaultWorldDef(t *testing.T) {
 	def := box2d.DefaultWorldDef()
 
 	assert.Equal(t, box2d.Vec2{X: 0.0, Y: -10.0}, def.Gravity)
-	assert.InDelta(t, 1.0*lengthUnits, def.HitEventThreshold, 0)
 	assert.InDelta(t, 1.0*lengthUnits, def.RestitutionThreshold, 0)
 	assert.InDelta(t, 3.0*lengthUnits, def.ContactSpeed, 0)
 	assert.InDelta(t, 30.0, def.ContactHertz, 0)
@@ -31,11 +30,6 @@ func TestDefaultWorldDef(t *testing.T) {
 	assert.InDelta(t, 400.0*lengthUnits, def.MaximumLinearSpeed, 0)
 	assert.True(t, def.EnableSleep)
 	assert.True(t, def.EnableContinuous)
-
-	// Not set by the upstream constructor.
-	assert.False(t, def.EnableContactSoftening)
-	assert.Nil(t, def.FrictionCallback)
-	assert.Nil(t, def.RestitutionCallback)
 }
 
 func TestDefaultBodyDef(t *testing.T) {
@@ -101,13 +95,9 @@ func TestDefaultShapeDef(t *testing.T) {
 	assert.Zero(t, def.Material.Restitution)
 	assert.Zero(t, def.Material.RollingResistance)
 	assert.Zero(t, def.Material.TangentSpeed)
-	assert.Zero(t, def.Material.UserMaterialID)
-	assert.Zero(t, def.Material.CustomColor)
-	assert.False(t, def.EnableCustomFiltering)
 	assert.False(t, def.IsSensor)
 	assert.False(t, def.EnableSensorEvents)
 	assert.False(t, def.EnableContactEvents)
-	assert.False(t, def.EnableHitEvents)
 	assert.False(t, def.EnablePreSolveEvents)
 }
 
@@ -120,8 +110,6 @@ func TestDefaultSurfaceMaterial(t *testing.T) {
 	assert.Zero(t, material.Restitution)
 	assert.Zero(t, material.RollingResistance)
 	assert.Zero(t, material.TangentSpeed)
-	assert.Zero(t, material.UserMaterialID)
-	assert.Zero(t, material.CustomColor)
 }
 
 func TestDefaultChainDef(t *testing.T) {

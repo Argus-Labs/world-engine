@@ -81,7 +81,6 @@ func buildWorkerScene(w *box2d.World, rows, sensorCount, bulletCount int) []box2
 			sd.Density = 1.0
 			sd.EnableSensorEvents = true
 			sd.EnablePreSolveEvents = true
-			sd.EnableCustomFiltering = true
 			w.CreatePolygonShape(body, &sd, &box)
 			bodies = append(bodies, body)
 		}
@@ -97,7 +96,6 @@ func buildWorkerScene(w *box2d.World, rows, sensorCount, bulletCount int) []box2
 		sd := box2d.DefaultShapeDef()
 		sd.IsSensor = true
 		sd.EnableSensorEvents = true
-		sd.EnableCustomFiltering = true
 		w.CreateCircleShape(sensorBody, &sd, &circle)
 		bodies = append(bodies, sensorBody)
 	}
@@ -116,7 +114,6 @@ func buildWorkerScene(w *box2d.World, rows, sensorCount, bulletCount int) []box2
 		sd.Density = 4.0
 		sd.EnableSensorEvents = true
 		sd.EnablePreSolveEvents = true
-		sd.EnableCustomFiltering = true
 		w.CreateCircleShape(bullet, &sd, &circle)
 		bodies = append(bodies, bullet)
 	}
@@ -124,16 +121,9 @@ func buildWorkerScene(w *box2d.World, rows, sensorCount, bulletCount int) []box2
 	return bodies
 }
 
-// installWorkerStressCallbacks installs every user callback the doc.go
+// installWorkerStressCallbacks installs the preSolve callback the doc.go
 // concurrency contract names, on any world, in a form that cannot change
-// results:
-//
-//   - preSolve: pure read of the manifold sample, returns true (keep contact).
-//   - custom filter: pure, returns true (keep pair).
-//   - friction/restitution mixing: replicate defaultFrictionCallback and
-//     defaultRestitutionCallback (world.go) EXPRESSION FOR EXPRESSION —
-//     sqrt(a*b) and max(a,b) — so the mixed values are bit-identical to the
-//     defaults.
+// results: a pure read of the manifold sample that returns true (keep contact).
 //
 // A signature comparison between a callbacks-on world and a callbacks-off
 // world therefore proves callbacks-on == callbacks-off, and running the
@@ -149,31 +139,10 @@ func installWorkerStressCallbacks(w *box2d.World) {
 
 		return true
 	}, nil)
-
-	w.SetCustomFilterCallback(func(shapeIDA, shapeIDB box2d.ShapeID, ctx any) bool {
-		_ = shapeIDA
-		_ = shapeIDB
-
-		return true
-	}, nil)
-
-	w.SetFrictionCallback(func(frictionA float64, materialA uint64, frictionB float64, materialB uint64) float64 {
-		// Exact replica of defaultFrictionCallback (upstream b2DefaultFrictionCallback).
-		return math.Sqrt(frictionA * frictionB)
-	})
-
-	w.SetRestitutionCallback(func(restitutionA float64, materialA uint64, restitutionB float64, materialB uint64) float64 {
-		// Exact replica of defaultRestitutionCallback (upstream b2DefaultRestitutionCallback).
-		if restitutionA > restitutionB {
-			return restitutionA
-		}
-
-		return restitutionB
-	})
 }
 
 // foldWorkerEventStreams folds the FULL CONTENTS of every event stream the
-// world exposes — body move, contact begin/end/hit, sensor begin/end —
+// world exposes — body move, contact begin/end, sensor begin/end —
 // into the signature hash, field by field, so any cross-worker-count event
 // divergence (content OR order, not just count) fails loudly. Only existing
 // values are hashed (float bit patterns via [math.Float64bits]); no arithmetic
@@ -230,19 +199,6 @@ func foldWorkerEventStreams(hash uint64, w *box2d.World) uint64 {
 		foldShapeID(e.ShapeIDA)
 		foldShapeID(e.ShapeIDB)
 		foldContactID(e.ContactID)
-	}
-
-	hash = djb2Fold(hash, uint64(len(contactEvents.HitEvents)))
-	for i := range contactEvents.HitEvents {
-		e := &contactEvents.HitEvents[i]
-		foldShapeID(e.ShapeIDA)
-		foldShapeID(e.ShapeIDB)
-		foldContactID(e.ContactID)
-		foldFloat(e.Point.X)
-		foldFloat(e.Point.Y)
-		foldFloat(e.Normal.X)
-		foldFloat(e.Normal.Y)
-		foldFloat(e.ApproachSpeed)
 	}
 
 	sensorEvents := w.SensorEvents()

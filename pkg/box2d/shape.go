@@ -45,12 +45,10 @@ type shape struct {
 	chainSegment ChainSegment
 
 	generation            uint16
-	enableSensorEvents    bool
-	enableContactEvents   bool
-	enableCustomFiltering bool
-	enableHitEvents       bool
-	enablePreSolveEvents  bool
-	enlargedAABB          bool
+	enableSensorEvents   bool
+	enableContactEvents  bool
+	enablePreSolveEvents bool
+	enlargedAABB         bool
 }
 
 // chainShape is the internal chain shape representation
@@ -210,8 +208,6 @@ func (w *World) createShapeInternal(b *body, transform Transform, def *ShapeDef,
 	s.enlargedAABB = false
 	s.enableSensorEvents = def.EnableSensorEvents
 	s.enableContactEvents = def.EnableContactEvents
-	s.enableCustomFiltering = def.EnableCustomFiltering
-	s.enableHitEvents = def.EnableHitEvents
 	s.enablePreSolveEvents = def.EnablePreSolveEvents
 	s.proxyKey = NullIndex
 	s.localCentroid = getShapeCentroid(s)
@@ -502,7 +498,6 @@ func (w *World) CreateChain(bodyID BodyID, def *ChainDef) ChainID {
 	shapeDef.Filter = def.Filter
 	shapeDef.EnableSensorEvents = def.EnableSensorEvents
 	shapeDef.EnableContactEvents = false
-	shapeDef.EnableHitEvents = false
 
 	points := def.Points
 	n := len(points)
@@ -953,30 +948,6 @@ func (w *World) ShapeUserData(shapeID ShapeID) uint64 {
 func (w *World) IsShapeSensor(shapeID ShapeID) bool {
 	s := w.getShape(shapeID)
 	return s.sensorIndex != NullIndex
-}
-
-// ShapeTestPoint tests a point for overlap with a shape
-// (upstream b2Shape_TestPoint).
-func (w *World) ShapeTestPoint(shapeID ShapeID, point Vec2) bool {
-	s := w.getShape(shapeID)
-
-	transform := w.getBodyTransform(s.bodyID)
-	localPoint := InvTransformPoint(transform, point)
-
-	//nolint:exhaustive // ShapeTypeCount is a sentinel, not a shape type; the default case mirrors upstream.
-	switch s.shapeType {
-	case CapsuleShape:
-		return PointInCapsule(&s.capsule, localPoint)
-
-	case CircleShape:
-		return PointInCircle(&s.circle, localPoint)
-
-	case PolygonShape:
-		return PointInPolygon(&s.polygon, localPoint)
-
-	default:
-		return false
-	}
 }
 
 // SetShapeDensity sets the mass density of a shape, usually in kg/m^2. This

@@ -39,14 +39,9 @@ type worldQueryScratch struct {
 	overlap worldOverlapContext
 	rayCast worldRayCastContext
 
-	// rayCastInput backs World.CastRay and World.CastRayClosest,
-	// shapeCastInput backs World.CastShape.
+	// rayCastInput backs World.CastRay, shapeCastInput backs World.CastShape.
 	rayCastInput   RayCastInput
 	shapeCastInput ShapeCastInput
-
-	// rayResult backs the RayResult that World.CastRayClosest passes to
-	// rayCastClosestFcn as the user context.
-	rayResult RayResult
 }
 
 // worldQueryContext is the callback context for World.OverlapAABB
@@ -219,8 +214,8 @@ func (w *World) OverlapShape(proxy *ShapeProxy, filter QueryFilter, fcn OverlapR
 	return treeStats
 }
 
-// worldRayCastContext is the callback context shared by World.CastRay,
-// World.CastRayClosest and World.CastShape (upstream WorldRayCastContext).
+// worldRayCastContext is the callback context shared by World.CastRay
+// and World.CastShape (upstream WorldRayCastContext).
 type worldRayCastContext struct {
 	world       *World
 	fcn         CastResultFcn
@@ -229,8 +224,8 @@ type worldRayCastContext struct {
 	userContext any
 }
 
-// rayCastCallback is the dynamic tree callback used by World.CastRay and
-// World.CastRayClosest (upstream static RayCastCallback).
+// rayCastCallback is the dynamic tree callback used by World.CastRay
+// (upstream static RayCastCallback).
 func rayCastCallback(input *RayCastInput, proxyID int, userData uint64, context any) float64 {
 	_ = proxyID
 
@@ -326,90 +321,6 @@ func (w *World) CastRay(origin, translation Vec2, filter QueryFilter, fcn CastRe
 	w.queryScratch.rayCastInput, w.queryScratch.rayCast = savedInput, savedContext
 
 	return treeStats
-}
-
-// rayCastClosestFcn finds the closest hit. This is the most common callback
-// used in games (upstream static b2RayCastClosestFcn).
-func rayCastClosestFcn(shapeID ShapeID, point, normal Vec2, fraction float64, context any) float64 {
-	// Ignore initial overlap.
-	if fraction == 0.0 {
-		return -1.0
-	}
-
-	rayResult, ok := context.(*RayResult)
-	assert(ok)
-
-	if !ok {
-		return -1.0
-	}
-
-	rayResult.ShapeID = shapeID
-	rayResult.Point = point
-	rayResult.Normal = normal
-	rayResult.Fraction = fraction
-	rayResult.Hit = true
-
-	return fraction
-}
-
-// CastRayClosest casts a ray into the world to collect the closest hit
-// (upstream b2World_CastRayClosest). This is a convenience function that
-// ignores initial overlap. It is less general than World.CastRay and does not
-// allow for custom filtering.
-func (w *World) CastRayClosest(origin, translation Vec2, filter QueryFilter) RayResult {
-	var result RayResult
-
-	w.panicIfPoisoned()
-	assert(!w.locked)
-
-	if w.locked {
-		return result
-	}
-
-	if debugAsserts {
-		assert(IsValidVec2(origin))
-		assert(IsValidVec2(translation))
-	}
-
-	// See worldQueryScratch: reused storage keeps the input, the context and
-	// the RayResult the callback writes through off the heap. The result is
-	// copied out to the caller's return value before the scratch is restored.
-	savedInput, savedContext, savedResult :=
-		w.queryScratch.rayCastInput, w.queryScratch.rayCast, w.queryScratch.rayResult
-
-	input := &w.queryScratch.rayCastInput
-	*input = RayCastInput{Origin: origin, Translation: translation, MaxFraction: 1.0}
-
-	rayResult := &w.queryScratch.rayResult
-	*rayResult = RayResult{}
-
-	worldContext := &w.queryScratch.rayCast
-	*worldContext = worldRayCastContext{
-		world:       w,
-		fcn:         rayCastClosestFcn,
-		filter:      filter,
-		fraction:    1.0,
-		userContext: rayResult,
-	}
-
-	for i := range int(BodyTypeCount) {
-		treeResult := w.broadPhase.trees[i].RayCast(input, filter.MaskBits, rayCastCallback, worldContext)
-		rayResult.NodeVisits += treeResult.NodeVisits
-		rayResult.LeafVisits += treeResult.LeafVisits
-
-		if worldContext.fraction == 0.0 {
-			break
-		}
-
-		input.MaxFraction = worldContext.fraction
-	}
-
-	result = *rayResult
-
-	w.queryScratch.rayCastInput, w.queryScratch.rayCast, w.queryScratch.rayResult =
-		savedInput, savedContext, savedResult
-
-	return result
 }
 
 // shapeCastCallback is the dynamic tree callback used by World.CastShape

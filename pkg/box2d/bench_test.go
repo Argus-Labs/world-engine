@@ -283,9 +283,9 @@ func BenchmarkStepMixedRain(b *testing.B) {
 	}
 }
 
-// BenchmarkRayCastClosest fires a full-width ray across the 1000-shape query
-// scene once per iteration.
-func BenchmarkRayCastClosest(b *testing.B) {
+// BenchmarkRayCast fires a full-width ray across the 1000-shape query
+// scene once per iteration, clipping to the closest hit.
+func BenchmarkRayCast(b *testing.B) {
 	b.ReportAllocs()
 
 	world := buildBenchQueryScene()
@@ -295,12 +295,27 @@ func BenchmarkRayCastClosest(b *testing.B) {
 	translation := box2d.Vec2{X: 1000.0, Y: 0.0}
 	filter := box2d.DefaultQueryFilter()
 
+	hit := false
+	collect := func(_ box2d.ShapeID, _, _ box2d.Vec2, fraction float64, _ any) float64 {
+		if fraction == 0.0 {
+			return -1.0
+		}
+
+		hit = true
+
+		return fraction
+	}
+
 	hits := 0
 
 	b.ResetTimer()
 
 	for range b.N {
-		if world.CastRayClosest(origin, translation, filter).Hit {
+		hit = false
+
+		world.CastRay(origin, translation, filter, collect, nil)
+
+		if hit {
 			hits++
 		}
 	}

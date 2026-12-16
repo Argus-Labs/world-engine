@@ -71,8 +71,6 @@ func TestBitSet_WordBoundaries(t *testing.T) {
 	setBit(&bs, 192)
 	setBit(&bs, 255)
 
-	tassert.Equal(t, 8, countSetBits(&bs))
-
 	for i := range uint32(256) {
 		switch i {
 		case 0, 63, 64, 127, 128, 191, 192, 255:
@@ -98,11 +96,14 @@ func TestBitSet_InPlaceUnion(t *testing.T) {
 
 	inPlaceUnion(&a, &b)
 
-	tassert.True(t, getBit(&a, 0))
-	tassert.True(t, getBit(&a, 63))
-	tassert.True(t, getBit(&a, 64))
-	tassert.True(t, getBit(&a, 127))
-	tassert.Equal(t, 4, countSetBits(&a))
+	for i := range uint32(128) {
+		switch i {
+		case 0, 63, 64, 127:
+			tassert.Truef(t, getBit(&a, i), "bit %d should be set", i)
+		default:
+			tassert.Falsef(t, getBit(&a, i), "bit %d should be clear", i)
+		}
+	}
 }
 
 func TestBitSet_GrowPreservesBits(t *testing.T) {
@@ -119,15 +120,6 @@ func TestBitSet_GrowPreservesBits(t *testing.T) {
 	tassert.True(t, getBit(&bs, 63))
 	tassert.Equal(t, uint32(4), bs.blockCount)
 	tassert.GreaterOrEqual(t, bs.blockCapacity, uint32(4))
-}
-
-func TestBitSet_CreateBitSetBytes(t *testing.T) {
-	t.Parallel()
-
-	bs := createBitSet(128)
-	setBitCountAndClear(&bs, 128)
-
-	tassert.Equal(t, int(bs.blockCapacity)*8, getBitSetBytes(&bs))
 }
 
 func TestBitSet_Destroy(t *testing.T) {
@@ -147,12 +139,6 @@ func TestBitSet_Destroy(t *testing.T) {
 func TestBitSet_CtzHelpers(t *testing.T) {
 	t.Parallel()
 
-	tassert.Equal(t, uint32(10), ctz32(1<<10))
 	tassert.Equal(t, uint32(20), ctz64(uint64(1)<<20))
-	tassert.Equal(t, uint32(11), clz32(1<<20))
-	tassert.Equal(t, 2, popCount64(0b101))
-	tassert.True(t, isPowerOf2(16))
-	tassert.False(t, isPowerOf2(15))
-	tassert.Equal(t, 5, boundingPowerOf2(17))
 	tassert.Equal(t, 32, roundUpPowerOf2(17))
 }

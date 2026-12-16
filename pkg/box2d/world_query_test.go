@@ -239,7 +239,7 @@ func TestOverlapShape(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// CastRay / CastRayClosest
+// CastRay
 // ---------------------------------------------------------------------------
 
 func TestCastRay(t *testing.T) {
@@ -302,66 +302,6 @@ func TestCastRay(t *testing.T) {
 	})
 }
 
-func TestCastRayClosest(t *testing.T) {
-	t.Parallel()
-
-	translation := box2d.Vec2{X: 100.0, Y: 0.0}
-
-	t.Run("nearest shape", func(t *testing.T) {
-		t.Parallel()
-		world, shapeIDs := buildQueryWorld(t)
-
-		result := world.CastRayClosest(box2d.Vec2{X: -2.0, Y: 0.0}, translation, box2d.DefaultQueryFilter())
-
-		require.True(t, result.Hit)
-		assert.Equal(t, 0, indexOfShape(t, shapeIDs, result.ShapeID))
-		assert.InDelta(t, 0.015, result.Fraction, 1e-12)
-		assert.InDelta(t, -0.5, result.Point.X, 1e-12)
-		assert.InDelta(t, 0.0, result.Point.Y, 1e-12)
-		assert.InDelta(t, -1.0, result.Normal.X, 1e-12)
-		assert.InDelta(t, 0.0, result.Normal.Y, 1e-12)
-		assert.Positive(t, result.LeafVisits)
-	})
-
-	t.Run("miss", func(t *testing.T) {
-		t.Parallel()
-		world, _ := buildQueryWorld(t)
-
-		result := world.CastRayClosest(box2d.Vec2{X: -2.0, Y: 10.0}, translation, box2d.DefaultQueryFilter())
-
-		assert.False(t, result.Hit)
-	})
-
-	t.Run("filter respected", func(t *testing.T) {
-		t.Parallel()
-		world, shapeIDs := buildQueryWorld(t)
-
-		filter := box2d.DefaultQueryFilter()
-		filter.MaskBits = queryCategoryB
-		result := world.CastRayClosest(box2d.Vec2{X: -2.0, Y: 0.0}, translation, filter)
-
-		require.True(t, result.Hit)
-		// The first odd-index shape is the 1x1 box centred at x = 4.
-		assert.Equal(t, 1, indexOfShape(t, shapeIDs, result.ShapeID))
-		assert.InDelta(t, 0.055, result.Fraction, 1e-12)
-		assert.InDelta(t, 3.5, result.Point.X, 1e-12)
-	})
-
-	t.Run("initial overlap ignored", func(t *testing.T) {
-		t.Parallel()
-		world, shapeIDs := buildQueryWorld(t)
-
-		// The origin sits inside the first circle. Upstream b2RayCastClosestFcn
-		// returns -1 for a zero fraction, so that shape is skipped.
-		result := world.CastRayClosest(box2d.Vec2{}, translation, box2d.DefaultQueryFilter())
-
-		require.True(t, result.Hit)
-		assert.Equal(t, 1, indexOfShape(t, shapeIDs, result.ShapeID))
-		assert.Positive(t, result.Fraction)
-		assert.InDelta(t, 0.035, result.Fraction, 1e-12)
-	})
-}
-
 // ---------------------------------------------------------------------------
 // CastShape
 // ---------------------------------------------------------------------------
@@ -389,8 +329,10 @@ func TestCastShape(t *testing.T) {
 
 	// Sanity bound against the equivalent ray cast: a fattened cast must stop
 	// earlier than the zero radius ray, but by no more than the extra radius.
-	ray := world.CastRayClosest(origin, translation, box2d.DefaultQueryFilter())
-	require.True(t, ray.Hit)
-	assert.Less(t, shapeFraction, ray.Fraction)
-	assert.Greater(t, shapeFraction, ray.Fraction-0.25/100.0-1e-9)
+	rayCollector := &collector{t: t, shapeIDs: shapeIDs, clip: true}
+	world.CastRay(origin, translation, box2d.DefaultQueryFilter(), rayCollector.cast, nil)
+	require.NotEmpty(t, rayCollector.fractions)
+	rayFraction := rayCollector.fractions[len(rayCollector.fractions)-1]
+	assert.Less(t, shapeFraction, rayFraction)
+	assert.Greater(t, shapeFraction, rayFraction-0.25/100.0-1e-9)
 }
