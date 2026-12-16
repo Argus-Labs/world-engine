@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -253,4 +254,43 @@ func TestWorldRunReturnsStartupErrorsToCaller(t *testing.T) {
 	w, err := world.New(game)
 	require.NoError(t, err)
 	require.ErrorContains(t, w.Run(), "WORLD_TICK_RATE")
+}
+
+func TestNegativeServerOptionsAreRejected(t *testing.T) {
+	t.Parallel()
+
+	mods, _ := combatOnly()
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*server.Options)
+		want   string
+	}{
+		{"negative MaxCatchUp", func(o *server.Options) { o.MaxCatchUp = -1 }, "MaxCatchUp"},
+		{"negative ShutdownTimeout", func(o *server.Options) { o.ShutdownTimeout = -time.Second }, "ShutdownTimeout"},
+		{"negative DebugStateLimit", func(o *server.Options) { o.DebugStateLimit = -1 }, "DebugStateLimit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := options(t, t.TempDir(), mods)
+			tc.mutate(&opts)
+
+			_, err := server.Normalized(opts)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestWhitespaceAuthModeReportsSingleError(t *testing.T) {
+	clearHostEnv(t)
+
+	mods, _ := combatOnly()
+
+	t.Setenv("WORLD_JOURNAL_DIR", t.TempDir())
+	t.Setenv("WORLD_AUTH_MODE", "   ")
+
+	_, err := server.New(combatFromEnv(), mods...)
+	require.Error(t, err)
+	assert.Equal(t, 1, strings.Count(err.Error(), "WORLD_AUTH_MODE"), "error: %v", err)
 }

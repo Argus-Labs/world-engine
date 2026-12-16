@@ -300,14 +300,15 @@ func fromEnv() (Options, error) {
 	authMode, authSet := os.LookupEnv("WORLD_AUTH_MODE")
 	if authSet && strings.TrimSpace(authMode) == "" {
 		errs = append(errs, errors.New("host: WORLD_AUTH_MODE is set and empty: set it to DEV or ARGUS"))
+	} else {
+		mode, err := session.ParseAuthMode(cfg.AuthMode)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("host: WORLD_AUTH_MODE: %w", err))
+		}
+
+		opts.AuthMode = mode
 	}
 
-	mode, err := session.ParseAuthMode(cfg.AuthMode)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("host: WORLD_AUTH_MODE: %w", err))
-	}
-
-	opts.AuthMode = mode
 	opts.devByDefault = !authSet
 
 	return opts, errors.Join(append([]error{renamed}, errs...)...)
@@ -376,8 +377,8 @@ func parseSimVersion(text string) ([32]byte, error) {
 // envError names the variables that did not parse: the library names the struct's fields, which
 // mean nothing to whoever set the environment.
 func envError(err error) error {
-	var all env.AggregateError
-	if !errors.As(err, &all) {
+	all, isAgg := errors.AsType[env.AggregateError](err)
+	if !isAgg {
 		return fmt.Errorf("host: read the environment: %w", err)
 	}
 
@@ -481,11 +482,18 @@ func (o *Options) normalize() error {
 		return err
 	}
 
-	if o.MaxCatchUp <= 0 {
+	switch {
+	case o.MaxCatchUp < 0:
+		return errors.New("host: Options.MaxCatchUp cannot be negative")
+	case o.ShutdownTimeout < 0:
+		return errors.New("host: Options.ShutdownTimeout cannot be negative")
+	}
+
+	if o.MaxCatchUp == 0 {
 		o.MaxCatchUp = o.TickRate
 	}
 
-	if o.ShutdownTimeout <= 0 {
+	if o.ShutdownTimeout == 0 {
 		o.ShutdownTimeout = DefaultShutdownTimeout
 	}
 
@@ -601,6 +609,8 @@ func (o *Options) shutdownBudget() shutdownBudget {
 	}
 
 	journal := o.ShutdownTimeout / 3
+	drain := o.ShutdownTimeout - journal
+	teardown := min(grace+time.Second, drain)
 
-	return shutdownBudget{drain: o.ShutdownTimeout - journal, teardown: grace + time.Second, journal: journal}
+	return shutdownBudget{drain: drain, teardown: teardown, journal: journal}
 }

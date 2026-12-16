@@ -102,12 +102,12 @@ func (l *injector) Committed(res *world.TickResult, _ []world.Reply) {
 // collected is one collection of the host's metrics, by name.
 type collected map[string]metricdata.Metrics
 
-func collect(t testing.TB, reader *sdkmetric.ManualReader) collected {
-	t.Helper()
+func collect(tb testing.TB, reader *sdkmetric.ManualReader) collected {
+	tb.Helper()
 
 	var data metricdata.ResourceMetrics
 
-	require.NoError(t, reader.Collect(context.Background(), &data))
+	require.NoError(tb, reader.Collect(tb.Context(), &data))
 
 	out := collected{}
 
@@ -128,11 +128,11 @@ func attr(set attribute.Set, key string) string {
 
 // counts returns an integer metric's value per value of the attribute key, or under "" for a
 // series with no such attribute. It takes a sum or a gauge.
-func (c collected) counts(t testing.TB, name, key string) map[string]int64 {
-	t.Helper()
+func (c collected) counts(tb testing.TB, name, key string) map[string]int64 {
+	tb.Helper()
 
 	m, ok := c[name]
-	require.True(t, ok, "the metric %s was not collected", name)
+	require.True(tb, ok, "the metric %s was not collected", name)
 
 	out := map[string]int64{}
 
@@ -146,7 +146,7 @@ func (c collected) counts(t testing.TB, name, key string) map[string]int64 {
 			out[attr(point.Attributes, key)] = point.Value
 		}
 	default:
-		require.FailNow(t, "not an integer sum or gauge", "%s is a %T", name, m.Data)
+		require.FailNow(tb, "not an integer sum or gauge", "%s is a %T", name, m.Data)
 	}
 
 	return out
@@ -159,11 +159,11 @@ type series struct {
 }
 
 // histogram returns a histogram's series per value of the attribute key.
-func (c collected) histogram(t testing.TB, name, key string) map[string]series {
-	t.Helper()
+func (c collected) histogram(tb testing.TB, name, key string) map[string]series {
+	tb.Helper()
 
 	m, ok := c[name]
-	require.True(t, ok, "the metric %s was not collected", name)
+	require.True(tb, ok, "the metric %s was not collected", name)
 
 	out := map[string]series{}
 
@@ -177,7 +177,7 @@ func (c collected) histogram(t testing.TB, name, key string) map[string]series {
 			out[attr(point.Attributes, key)] = series{count: point.Count, sum: float64(point.Sum)}
 		}
 	default:
-		require.FailNow(t, "not a histogram", "%s is a %T", name, m.Data)
+		require.FailNow(tb, "not a histogram", "%s is a %T", name, m.Data)
 	}
 
 	return out
@@ -206,9 +206,9 @@ func collectBetween(
 		err  error
 	)
 
-	require.NoError(t, r.host.Between(context.Background(), func() {
+	require.NoError(t, r.host.Between(t.Context(), func() {
 		out.ticks, out.released = uint64(link.committed()), uint64(r.host.Released())
-		err = reader.Collect(context.Background(), &data)
+		err = reader.Collect(t.Context(), &data)
 		out.elapsed = time.Since(began)
 	}))
 	require.NoError(t, err)

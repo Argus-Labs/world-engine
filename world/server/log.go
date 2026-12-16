@@ -21,41 +21,52 @@ var _ slog.Handler = slogHandler{}
 // that a system's log call then costs nothing.
 func shardLog(log zerolog.Logger) slog.Handler {
 	probe := log.Log()
-	if !probe.Enabled() {
+	enabled := probe.Enabled()
+	probe.Discard().Send()
+
+	if !enabled {
 		return nil
 	}
-
-	probe.Discard()
 
 	return slogHandler{log: log}
 }
 
 // Enabled implements [slog.Handler].
 func (h slogHandler) Enabled(_ context.Context, level slog.Level) bool {
-	return h.log.GetLevel() <= zerologLevel(level)
+	return max(h.log.GetLevel(), zerolog.GlobalLevel()) <= zerologLevel(level)
 }
 
 // Handle implements [slog.Handler].
 func (h slogHandler) Handle(_ context.Context, record slog.Record) error {
-	event := h.log.WithLevel(zerologLevel(record.Level))
-
-	record.Attrs(func(attr slog.Attr) bool {
-		event = addAttr(event, h.prefix, attr)
-
-		return true
-	})
-
-	event.Msg(record.Message)
+	h.log.WithLevel(zerologLevel(record.Level)).
+		EmbedObject(slogRecordAttrs{record: record, prefix: h.prefix}).
+		Msg(record.Message)
 
 	return nil
 }
 
+type slogRecordAttrs struct {
+	record slog.Record
+	prefix string
+}
+
+func (a slogRecordAttrs) MarshalZerologObject(event *zerolog.Event) {
+	a.record.Attrs(func(attr slog.Attr) bool {
+		addAttr(event, a.prefix, attr)
+
+		return true
+	})
+}
+
 // WithAttrs implements [slog.Handler].
 func (h slogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	ctx := h.log.With()
+	if len(attrs) == 0 {
+		return h
+	}
 
+	ctx := h.log.With()
 	for _, attr := range attrs {
-		ctx = ctx.Interface(h.prefix+attr.Key, attr.Value.Resolve().Any())
+		ctx = addContextAttr(ctx, h.prefix, attr)
 	}
 
 	return slogHandler{log: ctx.Logger(), prefix: h.prefix}
@@ -70,34 +81,83 @@ func (h slogHandler) WithGroup(name string) slog.Handler {
 	return slogHandler{log: h.log, prefix: h.prefix + name + "."}
 }
 
-func addAttr(event *zerolog.Event, prefix string, attr slog.Attr) *zerolog.Event {
-	key, value := prefix+attr.Key, attr.Value.Resolve()
+func groupPrefix(prefix, key string) string {
+	if key == "" {
+		return prefix
+	}
 
-	switch value.Kind() {
+	return prefix + key + "."
+}
+
+func addAttr(event *zerolog.Event, prefix string, attr slog.Attr) {
+	attr.Value = attr.Value.Resolve()
+	if attr.Equal(slog.Attr{}) {
+		return
+	}
+
+	key := prefix + attr.Key
+
+	switch attr.Value.Kind() {
 	case slog.KindString:
-		return event.Str(key, value.String())
+		event.Str(key, attr.Value.String())
 	case slog.KindInt64:
-		return event.Int64(key, value.Int64())
+		event.Int64(key, attr.Value.Int64())
 	case slog.KindUint64:
-		return event.Uint64(key, value.Uint64())
+		event.Uint64(key, attr.Value.Uint64())
 	case slog.KindFloat64:
-		return event.Float64(key, value.Float64())
+		event.Float64(key, attr.Value.Float64())
 	case slog.KindBool:
-		return event.Bool(key, value.Bool())
+		event.Bool(key, attr.Value.Bool())
 	case slog.KindDuration:
-		return event.Dur(key, value.Duration())
+		event.Dur(key, attr.Value.Duration())
 	case slog.KindTime:
-		return event.Time(key, value.Time())
+		event.Time(key, attr.Value.Time())
 	case slog.KindGroup:
-		for _, member := range value.Group() {
-			event = addAttr(event, key+".", member)
+		sub := groupPrefix(prefix, attr.Key)
+		for _, member := range attr.Value.Group() {
+			addAttr(event, sub, member)
+		}
+	case slog.KindAny, slog.KindLogValuer:
+		event.Interface(key, attr.Value.Any())
+	default:
+		event.Interface(key, attr.Value.Any())
+	}
+}
+
+func addContextAttr(ctx zerolog.Context, prefix string, attr slog.Attr) zerolog.Context {
+	attr.Value = attr.Value.Resolve()
+	if attr.Equal(slog.Attr{}) {
+		return ctx
+	}
+
+	key := prefix + attr.Key
+
+	switch attr.Value.Kind() {
+	case slog.KindString:
+		return ctx.Str(key, attr.Value.String())
+	case slog.KindInt64:
+		return ctx.Int64(key, attr.Value.Int64())
+	case slog.KindUint64:
+		return ctx.Uint64(key, attr.Value.Uint64())
+	case slog.KindFloat64:
+		return ctx.Float64(key, attr.Value.Float64())
+	case slog.KindBool:
+		return ctx.Bool(key, attr.Value.Bool())
+	case slog.KindDuration:
+		return ctx.Dur(key, attr.Value.Duration())
+	case slog.KindTime:
+		return ctx.Time(key, attr.Value.Time())
+	case slog.KindGroup:
+		sub := groupPrefix(prefix, attr.Key)
+		for _, member := range attr.Value.Group() {
+			ctx = addContextAttr(ctx, sub, member)
 		}
 
-		return event
+		return ctx
 	case slog.KindAny, slog.KindLogValuer:
-		return event.Interface(key, value.Any())
+		return ctx.Interface(key, attr.Value.Any())
 	default:
-		return event.Interface(key, value.Any())
+		return ctx.Interface(key, attr.Value.Any())
 	}
 }
 

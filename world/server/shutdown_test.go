@@ -189,7 +189,7 @@ func openSilent(t *testing.T, r *running, name string) *silentSession {
 	httpClient, closeIdle := session.NewH2CClient()
 	t.Cleanup(closeIdle)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
 	stream := worldv2connect.NewSessionServiceClient(httpClient, r.url).Open(ctx)
@@ -242,4 +242,25 @@ func (c *silentSession) awaitGoodbye(t *testing.T) *worldv2.Goodbye {
 
 		return nil
 	}
+}
+
+// TestShortShutdownTimeoutClampsTeardownAndFinishesCleanly: when ShutdownTimeout is smaller than
+// Sessions.TeardownGrace, management shutdown and HTTP shutdown stay within bounds and succeed.
+func TestShortShutdownTimeoutClampsTeardownAndFinishesCleanly(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1)
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+	opts.ShutdownTimeout = 900 * time.Millisecond
+	opts.Sessions.TeardownGrace = 5 * time.Second
+
+	assert.Zero(t, server.SessionsDrain(opts), "clamped teardown leaves zero pre-cutoff drain")
+
+	r := serve(t, opts, mods)
+
+	start := time.Now()
+
+	require.NoError(t, r.stop())
+	assert.Less(t, time.Since(start), 3*time.Second)
 }

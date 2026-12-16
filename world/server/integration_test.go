@@ -123,6 +123,8 @@ type played struct {
 // milliseconds and treats its session as how says. It returns with one open session and every
 // command answered.
 func (p *player) play(r *running, how behaviour, until world.TickNum) played {
+	p.t.Helper()
+
 	var out played
 
 	l, err := p.open(nil)
@@ -215,6 +217,8 @@ func (p *player) play(r *running, how behaviour, until world.TickNum) played {
 // reopen opens a session after old has ended, on old's mirror, as a client that reconnects does,
 // and sends the unanswered commands again.
 func (p *player) reopen(old *stream) *stream {
+	p.t.Helper()
+
 	<-old.done
 
 	old.mu.Lock()
@@ -240,6 +244,8 @@ func (p *player) reopen(old *stream) *stream {
 // supersede opens a second session for the player while old is open. The shard ends old, and
 // replaced reports that it ended it for that.
 func (p *player) supersede(old *stream) (*stream, bool) {
+	p.t.Helper()
+
 	l, err := p.open(nil)
 	require.NoError(p.t, err)
 
@@ -263,6 +269,8 @@ func (p *player) supersede(old *stream) (*stream, bool) {
 
 // stall stops reading old until the shard has ended it as lagged, and reconnects.
 func (p *player) stall(r *running, old *stream) *stream {
+	p.t.Helper()
+
 	deadline := time.Now().Add(60 * time.Second)
 
 	for {

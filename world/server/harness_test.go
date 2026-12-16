@@ -163,7 +163,7 @@ func boot(tb testing.TB, opts server.Options, mods []world.ModuleDef) *running {
 
 // start serves a booted host until the test stops it or ends.
 func (r *running) start() *running {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(r.t.Context())
 	r.cancel = cancel
 
 	go func() { r.done <- r.host.Serve(ctx) }()
@@ -338,7 +338,7 @@ func (p *player) open(mirror *worldsync.Mirror) (*stream, error) {
 		mirror = worldsync.NewMirror(p.catalog)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(p.t.Context())
 
 	hello := mirror.Hello()
 

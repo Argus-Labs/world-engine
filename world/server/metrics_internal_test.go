@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -36,7 +35,7 @@ func BenchmarkObserver(b *testing.B) {
 				b.Fatal(err)
 			}
 
-			o := &observer{m: m, ctx: context.Background(), live: true, systems: make([]observed, systems)}
+			o := &observer{m: m, ctx: b.Context(), live: true, systems: make([]observed, systems)}
 			for i := range o.systems {
 				name := string(rune('a' + i))
 				o.systems[i] = observed{

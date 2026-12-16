@@ -7,8 +7,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-
-	"github.com/goccy/go-json"
+	"unicode/utf8"
 
 	"github.com/argus-labs/world-engine/world/wire"
 )
@@ -43,7 +42,7 @@ func appendJSON(dst []byte, v reflect.Value) ([]byte, error) {
 	case reflect.Float64:
 		return appendFloat(dst, v.Float(), 64), nil
 	case reflect.String:
-		return appendString(dst, v.String())
+		return appendString(dst, v.String()), nil
 	case reflect.Slice:
 		if v.Type().Elem().Kind() == reflect.Uint8 {
 			dst = append(dst, '"')
@@ -84,13 +83,75 @@ func appendFloat(dst []byte, f float64, bits int) []byte {
 	}
 }
 
-func appendString(dst []byte, s string) ([]byte, error) {
-	quoted, err := json.Marshal(s)
-	if err != nil {
-		return dst, fmt.Errorf("a string: %w", err)
+// appendString appends s as a JSON string literal directly into dst without intermediate
+// allocations, matching encoding/json escaping rules.
+func appendString(dst []byte, s string) []byte {
+	const hex = "0123456789abcdef"
+
+	dst = append(dst, '"')
+	start := 0
+
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if b >= 0x20 && b != '\\' && b != '"' && b != '<' && b != '>' && b != '&' {
+				i++
+
+				continue
+			}
+
+			dst = append(dst, s[start:i]...)
+
+			switch b {
+			case '\\', '"':
+				dst = append(dst, '\\', b)
+			case '\b':
+				dst = append(dst, '\\', 'b')
+			case '\f':
+				dst = append(dst, '\\', 'f')
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				// Control bytes < 0x20 and HTML-sensitive ASCII (<, >, &).
+				dst = append(dst, '\\', 'u', '0', '0', hex[b>>4], hex[b&0x0f])
+			}
+
+			i++
+			start = i
+
+			continue
+		}
+
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			dst = append(dst, s[start:i]...)
+			dst = utf8.AppendRune(dst, utf8.RuneError)
+			i += size
+			start = i
+
+			continue
+		}
+
+		if r == '\u2028' || r == '\u2029' {
+			dst = append(dst, s[start:i]...)
+			dst = append(dst, `\u202`...)
+			dst = append(dst, hex[r&0x0f])
+			i += size
+			start = i
+
+			continue
+		}
+
+		i += size
 	}
 
-	return append(dst, quoted...), nil
+	dst = append(dst, s[start:]...)
+
+	return append(dst, '"')
 }
 
 func appendArray(dst []byte, n int, at func(int) reflect.Value) ([]byte, error) {
@@ -137,13 +198,10 @@ func appendStruct(dst []byte, v reflect.Value) ([]byte, error) {
 
 		first = false
 
-		var err error
-		if dst, err = appendString(dst, field.Name); err != nil {
-			return dst, err
-		}
-
+		dst = appendString(dst, field.Name)
 		dst = append(dst, ':')
 
+		var err error
 		if dst, err = appendJSON(dst, v.Field(i)); err != nil {
 			return dst, fmt.Errorf("%s: %w", field.Name, err)
 		}
@@ -161,8 +219,12 @@ func appendList(dst []byte, v reflect.Value) ([]byte, error) {
 
 	length := int(n.Call(nil)[0].Int())
 
+	var args [1]reflect.Value
+
 	return appendArray(dst, length, func(i int) reflect.Value {
-		return at.Call([]reflect.Value{reflect.ValueOf(i)})[0]
+		args[0] = reflect.ValueOf(i)
+
+		return at.Call(args[:])[0]
 	})
 }
 

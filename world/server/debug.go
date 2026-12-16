@@ -224,9 +224,10 @@ func (d *debugService) Step(
 	}
 
 	var (
-		tick   world.TickNum
-		paused bool
-		failed error
+		tick     world.TickNum
+		paused   bool
+		failed   error
+		canceled error
 	)
 
 	if err := d.between(ctx, func() {
@@ -236,6 +237,18 @@ func (d *debugService) Step(
 		}
 
 		for range ticks {
+			select {
+			case <-h.loop.stopping:
+				canceled = errStopped
+			case <-ctx.Done():
+				canceled = ctx.Err()
+			default:
+			}
+
+			if canceled != nil {
+				break
+			}
+
 			// Each stepped tick is a boundary like any other: the commands that arrived are taken.
 			start := time.Now()
 
@@ -251,7 +264,9 @@ func (d *debugService) Step(
 
 		// The shard stays paused after the step: the last stepped tick's commit record goes to
 		// storage now, not with a next tick.
-		h.driver.Flush()
+		if failed == nil {
+			h.driver.Flush()
+		}
 
 		tick = h.world.TickNum()
 	}); err != nil {
@@ -263,6 +278,10 @@ func (d *debugService) Step(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("the shard is not paused"))
 	case failed != nil:
 		return nil, connect.NewError(connect.CodeInternal, failed)
+	case errors.Is(canceled, errStopped):
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("the shard is stopping"))
+	case canceled != nil:
+		return nil, connect.NewError(connect.CodeCanceled, canceled)
 	}
 
 	return connect.NewResponse(&worldv2.StepResponse{TickHeight: uint64(tick)}), nil
