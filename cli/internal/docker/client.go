@@ -2,11 +2,12 @@ package docker
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/moby/moby/client"
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
 	"github.com/argus-labs/world-engine/cli/internal/version"
@@ -52,7 +53,7 @@ type dockerContainerClient interface {
 func NewClient(cfg *service.Config, opts *ClientOptions) (*Client, error) {
 	cli, err := client.New(client.FromEnv)
 	if err != nil {
-		return nil, eris.Wrap(err, "Failed to create docker client")
+		return nil, fmt.Errorf("failed to create docker client: %w", err)
 	}
 
 	logger := slog.New(slog.DiscardHandler)
@@ -69,11 +70,6 @@ func NewClient(cfg *service.Config, opts *ClientOptions) (*Client, error) {
 
 func (c *Client) Close() error {
 	return c.client.Close()
-}
-
-// SetConfig updates the client's project config (used when world.toml is reloaded in-place).
-func (c *Client) SetConfig(cfg *service.Config) {
-	c.cfg = cfg
 }
 
 // PruneWorldImages removes the Docker images world built for THIS project, as
@@ -170,13 +166,9 @@ func pruneWorldImages(
 
 // hasWorldImagePrefix reports whether tag starts with any of the given prefixes.
 func hasWorldImagePrefix(tag string, prefixes []string) bool {
-	for _, prefix := range prefixes {
-		if strings.HasPrefix(tag, prefix) {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(prefixes, func(prefix string) bool {
+		return strings.HasPrefix(tag, prefix)
+	})
 }
 
 // builtImageNames is the set of image names this project's world.toml would build.

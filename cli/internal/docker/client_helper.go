@@ -1,7 +1,7 @@
 package docker
 
 import (
-	"github.com/rotisserie/eris"
+	"fmt"
 
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
 )
@@ -19,7 +19,7 @@ func WithClient(
 
 	client, err := NewClient(cfg, opts)
 	if err != nil {
-		return eris.Wrap(err, "failed to create docker client")
+		return fmt.Errorf("failed to create docker client: %w", err)
 	}
 	defer func() {
 		if err := client.Close(); err != nil {

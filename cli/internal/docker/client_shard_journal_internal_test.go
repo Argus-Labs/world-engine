@@ -272,9 +272,11 @@ func TestRunShardModeRemovesTheContainerWhenTheCallerGivesUp(t *testing.T) {
 	j, err := shardJournalFromInspect("demo", "game-2", stoppedShard())
 	require.NoError(t, err)
 
-	daemon := &fakeDaemon{stdout: "tick=1 digest=00000000000000aa\n", hang: true}
+	daemon := &fakeDaemon{stdout: "tick=1 digest=00000000000000aa\n", stderr: "partial diagnostic\n", hang: true}
 	ctx, cancel := context.WithCancel(t.Context())
 	stdout := &startedWriter{started: make(chan struct{})}
+
+	var stderr bytes.Buffer
 
 	go func() {
 		// Cancelled once the mode has started printing.
@@ -282,8 +284,10 @@ func TestRunShardModeRemovesTheContainerWhenTheCallerGivesUp(t *testing.T) {
 		cancel()
 	}()
 
-	err = runShardMode(ctx, daemon, j, stdout, &bytes.Buffer{}, "replay")
+	err = runShardMode(ctx, daemon, j, stdout, &stderr, "replay")
 	require.ErrorIs(t, err, context.Canceled)
+	// Reading stderr immediately after return must not race with the stdcopy goroutine.
+	_ = stderr.String()
 
 	daemon.mu.Lock()
 	defer daemon.mu.Unlock()

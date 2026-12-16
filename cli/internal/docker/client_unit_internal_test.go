@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -459,4 +460,85 @@ func TestStopOptionsOutlastAShardsCleanShutdown(t *testing.T) {
 	if opts.Timeout == nil || *opts.Timeout <= 2*15 {
 		t.Fatalf("stop timeout %v s: a shard needs more than 30 s, and none is Docker's 10 s", opts.Timeout)
 	}
+}
+
+type failingStreamReader struct {
+	chunks []string
+	idx    int
+	err    error
+}
+
+func (r *failingStreamReader) Read(p []byte) (int, error) {
+	if r.idx < len(r.chunks) {
+		n := copy(p, r.chunks[r.idx])
+		r.idx++
+
+		return n, nil
+	}
+
+	return 0, r.err
+}
+
+func (r *failingStreamReader) Close() error { return nil }
+
+func TestDrainBuildResponseSurfacesMidStreamReadError(t *testing.T) {
+	t.Parallel()
+
+	boom := errors.New("connection reset by peer")
+	body := &failingStreamReader{
+		chunks: []string{`{"stream":"Step 1/2"}` + "\n"},
+		err:    boom,
+	}
+
+	err := drainBuildResponse(t.Context(), body, "demo-game-shard")
+	if !errors.Is(err, boom) {
+		t.Fatalf("drainBuildResponse error = %v, want %v", err, boom)
+	}
+}
+
+func TestProcessPullEventsSurfacesReadErrorAndResetsEvent(t *testing.T) {
+	t.Parallel()
+
+	c := &Client{logger: slog.New(slog.DiscardHandler)}
+
+	t.Run("mid-stream read error", func(t *testing.T) {
+		t.Parallel()
+
+		boom := errors.New("unexpected EOF from daemon")
+		body := &failingStreamReader{
+			chunks: []string{`{"status":"Downloading","progressDetail":{"current":10,"total":100}}` + "\n"},
+			err:    boom,
+		}
+
+		err := c.processPullEvents(t.Context(), body, "img:latest", nil)
+		if !errors.Is(err, boom) {
+			t.Fatalf("processPullEvents error = %v, want %v", err, boom)
+		}
+	})
+
+	t.Run("omitted progressDetail does not reuse prior layer totals", func(t *testing.T) {
+		t.Parallel()
+
+		// Layer 1 has total=100, current=20 (20%). Layer 2 reports current=50 with no total
+		// (omitted); stale event reuse would falsely compute 50/100 = 50%.
+		stream := `{"status":"Downloading","progressDetail":{"current":20,"total":100}}` + "\n" +
+			`{"status":"Downloading","progressDetail":{"current":50}}` + "\n" +
+			`{"status":"Verifying Checksum"}` + "\n"
+
+		var percents []int64
+
+		err := c.processPullEvents(
+			t.Context(),
+			io.NopCloser(strings.NewReader(stream)),
+			"img:latest",
+			func(p int64) { percents = append(percents, p) },
+		)
+		if err != nil {
+			t.Fatalf("processPullEvents error = %v", err)
+		}
+
+		if len(percents) != 1 || percents[0] != 20 {
+			t.Fatalf("percents = %v, want [20]", percents)
+		}
+	})
 }

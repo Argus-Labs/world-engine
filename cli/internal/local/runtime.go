@@ -55,18 +55,6 @@ func New(dc *docker.Client, cfg *service.Config) *Runtime {
 	}
 }
 
-// Config returns the project config the runtime was opened on.
-func (r *Runtime) Config() *service.Config { return r.cfg }
-
-// SetConfig replaces the runtime's (and underlying Docker client's) project config
-// in place, keeping the running edge proxy alive across world.toml edits.
-func (r *Runtime) SetConfig(cfg *service.Config) {
-	r.cfg = cfg
-	if r.docker != nil {
-		r.docker.SetConfig(cfg)
-	}
-}
-
 func (r *Runtime) project() string { return r.cfg.WorldToml.Project }
 
 // StartPlatform prunes orphaned shard containers, creates the network, and starts

@@ -3,10 +3,10 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
-	"github.com/rotisserie/eris"
 )
 
 // dockerVolumeClient is the moby subset the volume sweep uses, so it can be unit-tested with a fake.
@@ -35,7 +35,7 @@ func removeVolumes(ctx context.Context, cli dockerVolumeClient, names []string) 
 
 		if _, err := cli.VolumeRemove(ctx, name, client.VolumeRemoveOptions{Force: true}); err != nil &&
 			!cerrdefs.IsNotFound(err) {
-			errs = append(errs, eris.Wrapf(err, "remove volume %s", name))
+			errs = append(errs, fmt.Errorf("remove volume %s: %w", name, err))
 		}
 	}
 

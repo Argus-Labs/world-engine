@@ -424,9 +424,37 @@ func TestHTTPReady(t *testing.T) {
 		addr := srv.URL
 		srv.Close() // immediately torn down -> connection refused
 
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 
 		assert.False(t, httpReady(ctx, addr+"/healthz"))
 	})
+}
+
+func TestWaitForReady_CanceledSkipsDebugDump(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	var calls int
+
+	fake := &fakeContainerClient{
+		inspectFn: func() (client.ContainerInspectResult, error) {
+			calls++
+			if calls == 1 {
+				// Cancel right after baseline inspect so the select observes ctx.Done deterministically.
+				cancel()
+			}
+
+			return client.ContainerInspectResult{
+				Container: container.InspectResponse{State: startingHealthState()},
+			}, nil
+		},
+	}
+
+	var logged int
+
+	err := waitContainerReady(ctx, fake, func(string) { logged++ }, time.Hour, service.Service{Name: "demo"})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, logged, "user cancellation must not trigger a blocking debug dump")
 }

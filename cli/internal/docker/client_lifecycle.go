@@ -2,14 +2,15 @@ package docker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
-	"github.com/rotisserie/eris"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
 )
@@ -34,17 +35,12 @@ const (
 //nolint:gochecknoglobals // a stateless client shared by every readiness probe
 var probeClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 
-// StartContainers creates (if missing) and starts containers in dependency order:
-// NATS, then the project DB, then [[services]] in declaration order (each waiting
-// for readiness), then shards concurrently. progress may be nil.
-func (c *Client) StartContainers(ctx context.Context, services []service.Service, progress func(Progress)) error {
-	return c.startContainers(ctx, services, progress, false)
-}
-
 // RecreateContainers replaces containers: it removes each one it owns, keeping volumes (see
-// removeContainer), then creates and starts a fresh container per service, in StartContainers'
-// order. It never adopts a container it did not create: if another container takes a name between
-// the remove and the create, the create fails rather than starting that container.
+// removeContainer), then creates and starts a fresh container per service in dependency order:
+// NATS, then the project DB, then [[services]] in declaration order (each waiting for readiness),
+// then shards concurrently. It never adopts a container it did not create: if another container
+// takes a name between the remove and the create, the create fails rather than starting that
+// container.
 func (c *Client) RecreateContainers(ctx context.Context, services []service.Service, progress func(Progress)) error {
 	names := make([]string, 0, len(services))
 	for _, s := range services {
@@ -55,16 +51,14 @@ func (c *Client) RecreateContainers(ctx context.Context, services []service.Serv
 		return err
 	}
 
-	return c.startContainers(ctx, services, progress, true)
+	return c.startContainers(ctx, services, progress)
 }
 
-// startContainers starts services in dependency order. With fresh set, each container is created
-// anew instead of reused by name.
+// startContainers creates and starts services in dependency order.
 func (c *Client) startContainers(
 	ctx context.Context,
 	services []service.Service,
 	progress func(Progress),
-	fresh bool,
 ) error {
 	progress = synchronized(progress)
 
@@ -76,7 +70,7 @@ func (c *Client) startContainers(
 	startAndWait := func(svc service.Service) error {
 		notify(progress, Progress{Name: svc.Name, State: StateStarting})
 
-		if err := c.startContainer(ctx, svc, fresh); err != nil {
+		if err := c.startContainer(ctx, svc); err != nil {
 			notify(progress, Progress{Name: svc.Name, State: StateStarting, Err: err})
 			return err
 		}
@@ -94,28 +88,33 @@ func (c *Client) startContainers(
 	for _, role := range []string{service.RoleNATS, service.RoleDB, service.RoleService} {
 		for _, svc := range byRole[role] {
 			if err := startAndWait(svc); err != nil {
-				return eris.Wrapf(err, "start %s", svc.Name)
+				return fmt.Errorf("start %s: %w", svc.Name, err)
 			}
 		}
 	}
 
-	var g errgroup.Group
-	for _, svc := range byRole[service.RoleShard] {
-		g.Go(func() error {
+	shards := byRole[service.RoleShard]
+	errs := make([]error, len(shards))
+
+	var wg sync.WaitGroup
+	for i, svc := range shards {
+		wg.Go(func() {
 			notify(progress, Progress{Name: svc.Name, State: StateStarting})
 
-			if err := c.startContainer(ctx, svc, fresh); err != nil {
+			if err := c.startContainer(ctx, svc); err != nil {
 				notify(progress, Progress{Name: svc.Name, State: StateStarting, Err: err})
-				return eris.Wrapf(err, "start %s", svc.Name)
+				errs[i] = fmt.Errorf("start %s: %w", svc.Name, err)
+
+				return
 			}
 
 			notify(progress, Progress{Name: svc.Name, State: StateStarted})
-
-			return nil
 		})
 	}
 
-	return g.Wait()
+	wg.Wait()
+
+	return errors.Join(errs...)
 }
 
 // waitForReady blocks until the container's Docker health is "healthy", or its
@@ -123,6 +122,60 @@ func (c *Client) startContainers(
 // waitContainerReady, polling the Docker state once per second.
 func (c *Client) waitForReady(ctx context.Context, svc service.Service) error {
 	return waitContainerReady(ctx, c.client, c.logContainerDebugInfo, time.Second, svc)
+}
+
+type readinessTracker struct {
+	svc          service.Service
+	baseRestarts int
+	stable       int
+	lastRestarts int
+	lastExit     int
+	sawExit      bool // Docker resets ExitCode to 0 on each policy restart
+}
+
+// evaluate inspects one container state sample and reports (ready, err).
+func (t *readinessTracker) evaluate(ctx context.Context, res client.ContainerInspectResult) (bool, error) {
+	st := res.Container.State
+	if st == nil {
+		return false, nil
+	}
+
+	restarts := res.Container.RestartCount - t.baseRestarts
+	if st.Restarting {
+		t.lastExit, t.sawExit = st.ExitCode, true
+	}
+
+	if restarts >= crashLoopRestarts {
+		if t.sawExit {
+			return false, fmt.Errorf("%s crash-looping: %d restarts, last exit code %d",
+				t.svc.Name, restarts, t.lastExit)
+		}
+
+		return false, fmt.Errorf("%s crash-looping: %d restarts", t.svc.Name, restarts)
+	}
+
+	if st.Status == container.StateExited {
+		return false, fmt.Errorf("%s exited with code %d", t.svc.Name, st.ExitCode)
+	}
+
+	if restarts != t.lastRestarts || !st.Running || st.Restarting {
+		t.lastRestarts, t.stable = restarts, 0
+		return false, nil
+	}
+
+	return t.checkProbe(ctx, st), nil
+}
+
+func (t *readinessTracker) checkProbe(ctx context.Context, st *container.State) bool {
+	switch {
+	case st.Health != nil:
+		return st.Health.Status == container.Healthy
+	case t.svc.ReadyURL != "":
+		return httpReady(ctx, t.svc.ReadyURL)
+	default:
+		t.stable++
+		return t.stable >= stablePolls
+	}
 }
 
 // waitContainerReady polls cli every poll until the container is ready, ctx ends,
@@ -141,74 +194,40 @@ func waitContainerReady(
 	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
 	defer cancel()
 	// RestartCount is lifetime and survives a start of an existing container, so count from here.
-	res, err := cli.ContainerInspect(ctx, svc.Name, client.ContainerInspectOptions{})
+	baseline, err := cli.ContainerInspect(ctx, svc.Name, client.ContainerInspectOptions{})
 	if err != nil {
-		return eris.Wrapf(err, "inspect %s", svc.Name)
+		return fmt.Errorf("inspect %s: %w", svc.Name, err)
 	}
 
-	base := res.Container.RestartCount
+	tracker := readinessTracker{svc: svc, baseRestarts: baseline.Container.RestartCount}
 
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 
-	stable, lastRestarts := 0, 0
-	lastExit, sawExit := 0, false // Docker resets ExitCode to 0 on each policy restart
-
 	for {
 		select {
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return ctx.Err()
+			}
+
 			logDebug(svc.Name)
-			return eris.Wrapf(ctx.Err(), "timeout waiting for %s to become ready", svc.Name)
+
+			return fmt.Errorf("timeout waiting for %s to become ready: %w", svc.Name, ctx.Err())
 		case <-ticker.C:
-			res, err := cli.ContainerInspect(ctx, svc.Name, client.ContainerInspectOptions{})
+			sample, err := cli.ContainerInspect(ctx, svc.Name, client.ContainerInspectOptions{})
 			if err != nil {
-				return eris.Wrapf(err, "inspect %s", svc.Name)
+				return fmt.Errorf("inspect %s: %w", svc.Name, err)
 			}
 
-			st := res.Container.State
-			if st == nil {
-				continue
-			}
-
-			restarts := res.Container.RestartCount - base
-
-			if st.Restarting {
-				lastExit, sawExit = st.ExitCode, true
-			}
-
-			if restarts >= crashLoopRestarts {
+			ready, evalErr := tracker.evaluate(ctx, sample)
+			if evalErr != nil {
 				logDebug(svc.Name)
-
-				if sawExit {
-					return eris.Errorf("%s crash-looping: %d restarts, last exit code %d", svc.Name, restarts, lastExit)
-				}
-
-				return eris.Errorf("%s crash-looping: %d restarts", svc.Name, restarts)
+				return evalErr
 			}
 
-			if st.Status == container.StateExited {
-				logDebug(svc.Name)
-				return eris.Errorf("%s exited with code %d", svc.Name, st.ExitCode)
-			}
-
-			if restarts != lastRestarts || !st.Running || st.Restarting {
-				lastRestarts, stable = restarts, 0
-				continue
-			}
-
-			switch {
-			case st.Health != nil:
-				if st.Health.Status == container.Healthy {
-					return nil
-				}
-			case svc.ReadyURL != "":
-				if httpReady(ctx, svc.ReadyURL) {
-					return nil
-				}
-			default:
-				if stable++; stable >= stablePolls {
-					return nil
-				}
+			if ready {
+				return nil
 			}
 		}
 	}
@@ -263,24 +282,27 @@ func (c *Client) logContainerDebugInfo(name string) {
 // StopContainers stops containers concurrently; missing ones are skipped. Volumes stay.
 func (c *Client) StopContainers(ctx context.Context, names []string, progress func(Progress)) error {
 	progress = synchronized(progress)
+	errs := make([]error, len(names))
 
-	var g errgroup.Group
-	for _, name := range names {
-		g.Go(func() error {
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() {
 			notify(progress, Progress{Name: name, State: StateStopping})
 
 			if err := c.stopContainer(ctx, name); err != nil {
 				notify(progress, Progress{Name: name, State: StateStopping, Err: err})
-				return err
+				errs[i] = err
+
+				return
 			}
 
 			notify(progress, Progress{Name: name, State: StateStopped})
-
-			return nil
 		})
 	}
 
-	return g.Wait()
+	wg.Wait()
+
+	return errors.Join(errs...)
 }
 
 // RemoveContainers stops and removes containers concurrently; keepVolumes false
@@ -292,24 +314,27 @@ func (c *Client) RemoveContainers(
 	progress func(Progress),
 ) error {
 	progress = synchronized(progress)
+	errs := make([]error, len(names))
 
-	var g errgroup.Group
-	for _, name := range names {
-		g.Go(func() error {
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() {
 			notify(progress, Progress{Name: name, State: StateRemoving})
 
 			if err := c.removeContainer(ctx, name, keepVolumes); err != nil {
 				notify(progress, Progress{Name: name, State: StateRemoving, Err: err})
-				return err
+				errs[i] = err
+
+				return
 			}
 
 			notify(progress, Progress{Name: name, State: StateRemoved})
-
-			return nil
 		})
 	}
 
-	return g.Wait()
+	wg.Wait()
+
+	return errors.Join(errs...)
 }
 
 // ContainerState is the subset of docker inspect that status and readiness read.
@@ -330,7 +355,7 @@ type ContainerState struct {
 func (c *Client) ContainerState(ctx context.Context, name string) (ContainerState, error) {
 	res, err := c.client.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if err != nil {
-		return ContainerState{}, eris.Wrapf(err, "inspect %s", name)
+		return ContainerState{}, fmt.Errorf("inspect %s: %w", name, err)
 	}
 
 	cont := res.Container
@@ -377,7 +402,7 @@ func (c *Client) ListProjectContainers(ctx context.Context, project string) ([]C
 		Filters: make(client.Filters).Add("label", service.ProjectLabel+"="+project),
 	})
 	if err != nil {
-		return nil, eris.Wrapf(err, "list containers for project %q", project)
+		return nil, fmt.Errorf("list containers for project %q: %w", project, err)
 	}
 
 	out := make([]ContainerSummary, 0, len(res.Items))
