@@ -39,7 +39,7 @@ func (f *fakeSource) FreeList() []uint32                { return f.free }
 
 func (f *fakeSource) LoadTable(entry *world.SchemaEntry, into *world.TableLoader) error {
 	if into.Entry() != entry {
-		return fmt.Errorf("loader is for %s, not %s", into.Entry().Name, entry.Name) //nolint:err113 // test.
+		return fmt.Errorf("loader is for %s, not %s", into.Entry().Name, entry.Name)
 	}
 
 	for _, row := range f.rows[entry.Name] {
