@@ -1,0 +1,127 @@
+export type InputFrame<Input> = Readonly<{ sequence: number; input: Input }>;
+type Snapshot<State> = { through: number; state: State };
+
+export interface InputOptions<State, Input> {
+  /** A pure fixed step, used for both prediction and replay. */
+  simulate: (state: State, input: Input) => State;
+  /** Send the whole pending prefix in sequence order. A reply does not retire any input. */
+  send: (batch: readonly InputFrame<Input>[]) => Promise<void>;
+  /** Speculative steps allowed by the server's catch-up budget. Defaults to 12. */
+  window?: number;
+  /** Reset an external physics solver to an authoritative pose before replay. */
+  restore?: (state: State) => void;
+}
+
+function cursor(value: number): void {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff)
+    throw new RangeError("Expected a uint32 input sequence");
+}
+
+/** Fixed-step prediction for one locally controlled entity. Keep inputs and poses immutable. */
+export class InputStream<State, Input> {
+  private frames: InputFrame<Input>[] = [];
+  private snapshots: Snapshot<State>[] = [];
+  private uploads = new Set<number>();
+  private issued = 0;
+  private acknowledged = 0;
+  private limit = 12;
+  private quietTicks = 0;
+  private unsent = false;
+  private failure: unknown;
+  private dropped = 0;
+  private coalesced = 0;
+
+  constructor(private readonly options: InputOptions<State, Input>) {
+    this.window = options.window ?? 12;
+  }
+
+  get window() { return this.limit; }
+  set window(value: number) {
+    if (!Number.isInteger(value) || value < 1 || value > 128)
+      throw new RangeError("Prediction window must be 1–128 steps");
+    this.limit = value;
+  }
+
+  get pending(): readonly InputFrame<Input>[] { return this.frames; }
+  get confirmed() { return this.acknowledged; }
+  get droppedSnapshots() { return this.dropped; }
+  get coalescedBatches() { return this.coalesced; }
+  get lastSendError() { return this.failure; }
+
+  /** Advance once per fixed tick. At the limit, hold position and retry outstanding input. */
+  step(state: State, input: Input): State {
+    if (this.frames.length < this.limit) {
+      if (this.issued === 0xffffffff) throw new RangeError("Input sequence exhausted");
+      state = this.options.simulate(state, input);
+      this.frames.push({ sequence: ++this.issued, input });
+      if (this.unsent) this.coalesced++;
+      this.unsent = true;
+    }
+    if (this.unsent || ++this.quietTicks >= 4) this.flush();
+    return state;
+  }
+
+  private flush() {
+    if (this.uploads.size >= 4 || this.uploads.has(this.issued)) return;
+    this.quietTicks = 0;
+    this.unsent = false;
+    const uploads = this.uploads;
+    const through = this.issued;
+    const task = this.options.send(this.frames.slice());
+    uploads.add(through);
+    void task.then(
+      () => uploads.delete(through),
+      (error: unknown) => {
+        uploads.delete(through);
+        if (this.uploads === uploads) this.failure = error;
+      },
+    );
+  }
+
+  /** Retain only the first snapshot for each advancing input sequence. */
+  queueSnapshot(through: number, state: State) {
+    cursor(through);
+    if (through <= (this.snapshots.at(-1)?.through ?? this.acknowledged)) return;
+    if (this.snapshots.length === 32) {
+      this.snapshots.shift();
+      this.dropped++;
+    }
+    this.snapshots.push({ through, state });
+  }
+
+  /** Drain before taking any new steps for the render frame. */
+  reconcile(): Snapshot<State> | undefined {
+    const pose = this.snapshots.shift();
+    if (!pose) return;
+    this.acknowledged = pose.through;
+    this.issued = Math.max(this.issued, pose.through);
+    while (this.frames.length && this.frames[0].sequence <= pose.through) this.frames.shift();
+    this.options.restore?.(pose.state);
+    for (const frame of this.frames) pose.state = this.options.simulate(pose.state, frame.input);
+    return pose;
+  }
+
+  /** Recompute derived input data, for example after a speed correction. */
+  updatePending(update: (input: Input) => Input) {
+    this.frames = this.frames.map(({ sequence, input }) => ({ sequence, input: update(input) }));
+  }
+
+  clearSnapshots() {
+    this.snapshots.length = 0;
+  }
+
+  /** New baseline for the same avatar. Never reuse a sequence, even if the server rolled back. */
+  resume(through: number) {
+    cursor(through);
+    this.acknowledged = through;
+    this.issued = Math.max(this.issued, through);
+    this.frames.length = 0;
+    this.clearSnapshots();
+    this.quietTicks = 0;
+    this.unsent = false;
+    this.uploads = new Set();
+    this.failure = undefined;
+  }
+
+  discard() { this.resume(this.issued); }
+}

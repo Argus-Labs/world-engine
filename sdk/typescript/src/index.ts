@@ -351,3 +351,4 @@ export async function openShard<T extends object>(
 }
 
 export { Prediction } from "./prediction.js";
+export { InputStream, type InputFrame, type InputOptions } from "./input.js";

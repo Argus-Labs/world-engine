@@ -481,3 +481,66 @@ the expected update interval and jitter. At 20 Hz, four ticks add 200 ms of
 presentation delay. After a teleport, call `views.snap(id)` or `views.Snap(id)`.
 Omit the delay for the original one-tick blend. Read discrete state directly
 from the current row.
+
+### Continuous controls
+
+For steering, an accepted command can contain several steps. The server can
+confirm part of that batch or ignore a step while a player is stunned. Use an
+`InputStream` per controlled avatar when a snapshot carries the last processed
+input sequence. Use `Prediction` above when each command reply confirms one move.
+
+The game supplies a fixed step and a sender. Numbering starts at one. The
+sender encodes the supplied steps in order, including each frame's sequence.
+On the server, check ownership, skip duplicate sequences, bound catch-up by
+server time and publish the last processed sequence with the authoritative
+pose. Count processed stops and rejected movement in that cursor too.
+
+In this C# example, `Send` encodes a batch before returning a task. The
+`ReadOnlySpan<InputFrame<int>>` passed to it is valid only during the call.
+
+```csharp
+var controls = new InputStream<int, int>((position, delta) => position + delta, Send, window: 10);
+
+// When an owner update arrives.
+controls.QueueSnapshot(lastProcessed, serverPosition);
+
+// Once per render frame, before stepping any elapsed ticks.
+while (controls.TryReconcile(out int corrected)) position = corrected;
+
+// Once per fixed tick, including a zero input after release.
+controls.TryStep(ref position, direction);
+```
+
+The TypeScript equivalent passes a read-only batch of `{ sequence, input }`
+pairs to `send`. Keep poses and inputs immutable so they can be replayed.
+
+```ts
+import { InputStream } from "@argus-labs/world";
+
+const controls = new InputStream<number, number>({
+  simulate: (position, delta) => position + delta,
+  send,
+  window: 10,
+});
+controls.queueSnapshot(lastProcessed, serverPosition);
+for (let pose; (pose = controls.reconcile()); ) position = pose.state;
+position = controls.step(position, direction);
+```
+
+- Set the window to the number of steps the server permits in one catch-up.
+  It defaults to 12. The stream holds position when full and retries the
+  prefix after four ticks without another send. Up to four batches may be in
+  flight. The next available send includes every step still awaiting a pose.
+  A transport reply alone never advances the input cursor.
+- The stream keeps the first snapshot of each advancing sequence and up to
+  32 snapshots between drains. `DroppedSnapshots`, `CoalescedBatches` and
+  `LastSendError` help diagnose a slow frame or sender.
+- Replay runs the same movement function once per remaining step. Keep
+  sounds, particles and other one-time effects outside that function.
+  Supply `restore` to reposition an external physics solver before replay.
+  Use `UpdatePending` to recompute derived values such as velocity.
+- On a new baseline for the same avatar, take the server pose and call
+  `Resume(lastProcessed)`. This discards all speculation and continues above
+  both the client's issued sequence and the server's recovered cursor.
+  `Discard()` skips through the last issued step on a local discontinuity.
+  Neither withdraws commands already sent. Use a new stream for a new avatar.
