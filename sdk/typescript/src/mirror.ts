@@ -37,6 +37,9 @@ class Rows<T> extends Map<bigint, T> {
   }
 
   get jitterTicks() { return this.clock.networkClock.jitterTicks; }
+  get tickRate() { return this.clock.tickRate; }
+  /** Local monotonic seconds when the latest complete frame arrived. */
+  get receivedAt() { return this.clock.receivedAt; }
 
   first(): T | undefined {
     return this.values().next().value;
@@ -125,7 +128,7 @@ class Rows<T> extends Map<bigint, T> {
 }
 
 export type TableView<T> = ReadonlyMap<bigint, T> &
-  Pick<Rows<T>, "first" | "only" | "sample" | "watch" | "tick" | "elapsedTicks" | "jitterTicks">;
+  Pick<Rows<T>, "first" | "only" | "sample" | "watch" | "tick" | "elapsedTicks" | "jitterTicks" | "tickRate" | "receivedAt">;
 
 // Decode a whole message before changing the visible state. One deferred
 // write per batch keeps memory proportional to the delta, not the world.
@@ -167,6 +170,7 @@ export class Mirror {
   protected readonly timing: SessionClock;
   get networkClock(): NetworkClock { return this.timing; }
   private frameTime = 0;
+  get receivedAt() { return this.frameTime / 1000; }
   protected readonly checks: ReturnType<typeof payloadChecks>;
   constructor(
     readonly file: GenFile,

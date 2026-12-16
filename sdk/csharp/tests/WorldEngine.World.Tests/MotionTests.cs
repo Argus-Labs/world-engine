@@ -1,3 +1,4 @@
+using System;
 using System.Threading.Tasks;
 using NUnit.Framework;
 
@@ -5,6 +6,85 @@ namespace WorldEngine.World.Tests
 {
     public sealed class MotionTests
     {
+        private static double Render(MotionBuffer<int> poses, double seconds)
+        {
+            var (a, b, alpha) = poses.SampleAt(seconds, .05, 4);
+            return a + (b - a) * (double)alpha;
+        }
+
+        [Test]
+        public void BurstIgnoresLateTicksAndDuplicatesCannotDelayTheEndpoint()
+        {
+            var poses = new MotionBuffer<int>();
+            const ulong start = 1UL << 60;
+            for (int i = 1; i <= 6; i++) poses.Track(start + (ulong)i, i, 0);
+            poses.Track(start + 5, -10, .01);
+            poses.Track(start + 6, 6, .02);
+            Assert.That(Render(poses, 0), Is.EqualTo(2));
+            Assert.That(Render(poses, .025), Is.EqualTo(2.5));
+            Assert.That(Render(poses, 1), Is.EqualTo(6));
+            poses.Clear();
+            Assert.That(poses.HasSamples, Is.False);
+            poses.Track(1, 42, 2);
+            Assert.That(Render(poses, 2), Is.EqualTo(42));
+        }
+
+        [Test]
+        public void StationaryGapDoesNotAddASecondOfDelayOnResume()
+        {
+            var poses = new MotionBuffer<int>();
+            poses.Track(1, 1, 0);
+            poses.Track(2, 2, .05);
+            Assert.That(Render(poses, .2), Is.EqualTo(2));
+            poses.Track(22, 3, 1.05);
+            Assert.That(Render(poses, 1.05), Is.EqualTo(2));
+            Assert.That(Render(poses, 1.075), Is.EqualTo(2.5).Within(.001));
+            Assert.That(Render(poses, 1.2), Is.EqualTo(3));
+        }
+
+        [TestCase(0)]
+        [TestCase(.02)]
+        public void PlaybackStaysSmoothAtSixtyFramesPerSecond(double jitter)
+        {
+            var poses = new MotionBuffer<int>();
+            int next = 0;
+            double previous = 0;
+            for (int frame = 0; frame < 600; frame++)
+            {
+                double now = frame / 60d;
+                while (next / 20d + next % 2 * jitter <= now)
+                {
+                    poses.Track((ulong)next, next, now);
+                    next++;
+                }
+                double x = Render(poses, now);
+                Assert.That(x, Is.InRange(previous, next - 1d));
+                if (frame > 120)
+                {
+                    Assert.That(x - previous, Is.InRange(.2, .46));
+                    if (jitter == 0) Assert.That(now * 20 - x, Is.EqualTo(1).Within(.01));
+                }
+                previous = x;
+            }
+        }
+
+        [Test]
+        public void SteadyPlaybackDoesNotAllocatePerPoseOrFrame()
+        {
+            var poses = new MotionBuffer<int>();
+            for (int i = 0; i < 50; i++) poses.Track((ulong)i, i, i / 20d);
+            Render(poses, 2.5);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 50; i < 1050; i++)
+            {
+                poses.Track((ulong)i, i, i / 20d);
+                Render(poses, i / 20d);
+                Render(poses, i / 20d + .025);
+            }
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            Assert.That(bytes, Is.Zero);
+        }
+
         [Test]
         public void SparseSamplesKeepMovingAcrossEmptyAndLateFrames()
         {

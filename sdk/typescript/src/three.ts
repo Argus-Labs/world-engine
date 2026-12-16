@@ -47,7 +47,7 @@ export function bindTable<T, V extends Object3D>(
       buffer = new MotionBuffer<T>(delay);
       motion.set(id, buffer);
     }
-    buffer.push(table.tick, row);
+    buffer.track(table.tick, row, table.receivedAt);
   }
   if (delay !== undefined) {
     if (!Number.isInteger(delay) || delay < 1 || delay > 30)
@@ -142,13 +142,19 @@ export function bindTable<T, V extends Object3D>(
       }
       dirty.clear();
       if (options.interpolate || options.renderOwner) {
+        const elapsed = table.elapsedTicks;
+        const step = table.tickRate > 0 ? 1 / table.tickRate : 0;
+        const now = table.receivedAt + elapsed * step;
         for (const [id, view] of views) {
           if (local.has(id)) {
             const row = table.get(id);
             if (row !== undefined) options.renderOwner?.(view, row, id);
             continue;
           }
-          const sample = motion.get(id)?.sample(table.tick, table.elapsedTicks, table.jitterTicks);
+          const buffer = motion.get(id);
+          const sample = step && delay === undefined
+            ? buffer?.sampleAt(now, step)
+            : buffer?.sample(table.tick, elapsed, table.jitterTicks);
           if (sample) options.interpolate?.(view, sample, id);
         }
       }

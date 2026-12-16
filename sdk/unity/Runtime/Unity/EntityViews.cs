@@ -138,7 +138,7 @@ namespace WorldEngine.World.Unity
             }
             if (!_motion.TryGetValue(entity, out var buffer))
                 _motion[entity] = buffer = _delay == 0 ? new MotionBuffer<T>() : new MotionBuffer<T>(_delay);
-            buffer.Push(_session.State.Tick, row);
+            buffer.Track(_session.State.Tick, row, Time.unscaledTimeAsDouble);
         }
 
         private void Changed(Table table, Entity entity, RowChange change)
@@ -170,6 +170,7 @@ namespace WorldEngine.World.Unity
                 var render = Interpolate;
                 if (_disposed || (render == null && RenderOwner == null)) return;
                 double now = Time.unscaledTimeAsDouble;
+                double step = _session.TickRate == 0 ? 0 : 1d / _session.TickRate;
                 foreach (var pair in _views)
                 {
                     View view = pair.Value;
@@ -180,8 +181,9 @@ namespace WorldEngine.World.Unity
                         continue;
                     }
                     if (render == null || !_motion.TryGetValue(pair.Key, out var buffer)) continue;
-                    var point = buffer.Sample(_session.State.Tick, (now - _frameTime) * _session.TickRate,
-                        _session.Clock.JitterTicks);
+                    var point = _delay == 0 && step > 0
+                        ? buffer.SampleAt(now, step)
+                        : buffer.Sample(_session.State.Tick, (now - _frameTime) * _session.TickRate);
                     render(view.Object, point.Previous, point.Current, point.Alpha);
                     if (_disposed) return;
                 }

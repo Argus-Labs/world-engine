@@ -1,51 +1,121 @@
 import type { Sample } from "./mirror.js";
 
-/** A bounded source-tick timeline for one moving object. */
+/** A bounded source-tick timeline for one moving object. Times are monotonic seconds. */
 export class MotionBuffer<T> {
-  private points: { tick: bigint; row: T }[] = [];
+  private points: { tick: bigint; row: T; span: number }[] = [];
   private progress = 0;
+  private interval = 0;
+  private lastGap = 0;
+  private arrival = 0;
+  private renderedAt?: number;
+  private renderedArrival = 0;
+  private advanced = 0;
+  private resumed = false;
+  private jitter = 0;
+  private lag = 0;
 
-  private interval = 1;
-  constructor(readonly delayTicks?: number) {}
+  constructor(readonly delayTicks?: number) {
+    if (delayTicks !== undefined && (!Number.isInteger(delayTicks) || delayTicks < 1 || delayTicks > 30))
+      throw new RangeError("Choose a render delay of 1–30 ticks");
+  }
 
+  /** Record a pose from an event or snapshot. A late arrival cannot rewind time. */
+  track(tick: bigint, row: T, now: number) {
+    if (!Number.isFinite(now)) throw new RangeError("Expected a finite arrival time");
+    const last = this.points.at(-1);
+    if (last && tick < last.tick) return;
+    if (!last || tick !== last.tick) this.arrival = last ? Math.max(now, this.arrival) : now;
+    this.push(tick, row);
+  }
+
+  /** For callers already driving a source clock. A lower tick starts a new timeline. */
   push(tick: bigint, row: T) {
     const last = this.points.at(-1);
-    if (last && tick < last.tick) this.clear();
-    if (last && tick > last.tick) {
-      const gap = tick - last.tick;
-      this.interval = gap <= 30n ? Number(gap) : 1;
-    }
+    let span = 1;
     if (last && tick === last.tick) {
       last.row = row;
       return;
     }
-    if (this.points.length === 32) {
-      this.points.shift();
-      this.progress = 0;
+    if (last && tick < last.tick) this.clear();
+    else if (last) {
+      const gap = Number(tick - last.tick);
+      // Delta replication omits stationary rows. Don't turn an isolated
+      // silence into the new send rate, or spread one step over the pause.
+      if (gap <= 30 && (gap <= (this.interval || 4) || gap === this.lastGap)) this.interval = gap;
+      this.lastGap = gap;
+      span = this.delayTicks === undefined ? Math.min(gap, this.interval || 1) : gap;
+      this.resumed ||= gap !== span;
+      this.advanced = Math.min(32, this.advanced + span);
     }
-    this.points.push({ tick, row });
+    if (this.points.length === 32) this.advance();
+    this.points.push({ tick, row, span });
+  }
+
+  private advance() {
+    this.points.shift();
+    this.progress = 0;
   }
 
   clear() {
     this.points.length = 0;
-    this.interval = 1;
-    this.progress = 0;
+    this.interval = this.lastGap = this.progress = 0;
+    this.renderedAt = undefined;
+    this.resumed = false;
+    this.advanced = this.lag = this.jitter = 0;
+  }
+
+  /** Pair with track. Render at the measured source cadence without extrapolating past the newest row. */
+  sampleAt(now: number, stepSeconds: number, maxDelayTicks = 30): Sample<T> | undefined {
+    if (!Number.isFinite(now) || !Number.isFinite(stepSeconds) || stepSeconds <= 0)
+      throw new RangeError("Expected a finite time and positive tick duration");
+    if (!Number.isInteger(maxDelayTicks) || maxDelayTicks < 1 || maxDelayTicks > 30)
+      throw new RangeError("Choose a maximum delay of 1–30 ticks");
+    const latest = this.points.at(-1);
+    if (!latest) return;
+    const age = Math.max(0, (now - this.arrival) / stepSeconds);
+    if (this.delayTicks !== undefined) return this.sample(latest.tick, age);
+    const dt = this.renderedAt === undefined ? 0 : Math.max(0, (now - this.renderedAt) / stepSeconds);
+    const cadence = this.interval || 1;
+    if (this.renderedAt === undefined) {
+      // A player entering on a burst has no previous render time. Start
+      // with the available history, then adapt as fresh poses arrive.
+      this.jitter = Math.max(0, Math.min(3, this.advanced - cadence)) / 1.5;
+    } else if (this.advanced > 0 && !this.resumed && this.arrival > this.renderedArrival) {
+      const error = Math.abs((this.arrival - this.renderedArrival) / stepSeconds - this.advanced);
+      this.jitter += (Math.min(8, error) - this.jitter) / 8;
+    }
+    // Advance at the source rate. Ease toward the target by varying playback
+    // speed, instead of jumping a whole tick when measured jitter changes.
+    const limit = Math.min(maxDelayTicks, cadence + 3);
+    const rebase = dt > 2;
+    const extra = rebase ? Math.floor(2 * this.jitter) : 1.5 * this.jitter;
+    const target = Math.min(limit, cadence + extra) - age;
+    const predicted = this.lag + this.advanced - dt;
+    const adjustment = Math.max(-dt * .25, Math.min(dt * .25, (target - predicted) * .25));
+    const lag = this.renderedAt === undefined || rebase ? target : predicted + adjustment;
+    this.resumed = false;
+    this.lag = this.points.length === 1 ? 0 : Math.max(0, Math.min(limit, lag));
+    this.advanced = 0;
+    this.renderedAt = now;
+    this.renderedArrival = this.arrival;
+    return this.read(latest.tick, -this.lag);
   }
 
   sample(tick: bigint, elapsedTicks: number, jitterTicks = 0): Sample<T> | undefined {
-    const delay = this.delayTicks ?? Math.min(30, this.interval + jitterTicks);
+    const delay = this.delayTicks ?? Math.min(30, (this.interval || 1) + Math.min(8, Math.max(0, jitterTicks)));
+    return this.read(tick, elapsedTicks - delay);
+  }
+
+  private read(tick: bigint, offset: number): Sample<T> | undefined {
     while (this.points.length > 1) {
       const [a, b] = this.points;
-      const span = Number(b.tick - a.tick);
       // Subtract before converting to preserve precision on long-running worlds.
-      const offset = Number(tick - a.tick) + elapsedTicks - delay;
-      if (offset < span) {
-        // A late frame must never rewind the displayed position.
-        this.progress = Math.max(this.progress, offset / span);
+      const remaining = Number(b.tick - tick) - offset;
+      if (remaining > 0) {
+        this.progress = Math.max(this.progress, 1 - remaining / b.span);
         return { previous: a.row, current: b.row, alpha: this.progress };
       }
-      this.points.shift();
-      this.progress = 0;
+      this.advance();
     }
     const last = this.points[0];
     if (last) return { previous: last.row, current: last.row, alpha: 1 };

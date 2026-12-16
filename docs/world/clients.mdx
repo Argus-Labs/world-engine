@@ -498,14 +498,46 @@ Handle the reply separately. The browser promise rejects for blocked moves.
 In Unity check the result's `Ok` property. See `examples/arena/client/threejs/main.ts`
 and `examples/arena/client/unity/Arena.cs` for complete examples.
 
-For remote movement, set `delayTicks: 4` on `bindTable` or `views.DelayTicks = 4`
-in Unity for rows sent every four ticks. The adapters keep up to 32 samples
-per entity and interpolate by source tick. Choose 1–30 ticks of delay to cover
-the expected update interval and jitter. At 20 Hz, four ticks add 200 ms of
-presentation delay. After a teleport, call `views.snap(id)` or `views.Snap(id)`.
-Omit the delay (zero in Unity) to adapt to the last sample interval and
-measured frame jitter. A fixed delay of one always blends over one tick.
-Read discrete state directly from the current row.
+For remote movement, set `interpolate` on `bindTable` or `views.Interpolate`
+in Unity. The adapters keep up to 32 poses per entity. On a steady link the
+view follows by one update interval. Jitter can add up to three ticks of
+delay. Playback speeds up or slows down to catch up without running ahead of
+the latest pose. A stationary row can resume without waiting through the
+whole pause again. Read discrete state directly from the current row.
+
+For a fixed delay, choose 1–30 ticks with `delayTicks` or `views.DelayTicks`.
+At 20 Hz, four ticks add 200 ms of presentation delay. After a teleport, call
+`views.snap(id)` or `views.Snap(id)`.
+
+### Interpolate event snapshots
+
+For games that send poses as events, keep a `MotionBuffer` per remote avatar.
+Use the server tick to order poses and the same local clock in seconds for
+arrival and render time. The second argument to `SampleAt` is the duration
+of **one server tick**, independent of the render frame rate.
+
+```csharp
+var poses = new MotionBuffer<Vector3>();
+// On receipt
+poses.Track(serverTick, position, Time.timeAsDouble);
+// Each render
+if (poses.HasSamples) {
+    var (a, b, alpha) = poses.SampleAt(Time.timeAsDouble, 1d / session.TickRate);
+    transform.position = Vector3.Lerp(a, b, alpha);
+}
+```
+
+```ts
+import { MotionBuffer } from "@argus-labs/world";
+
+const poses = new MotionBuffer<number>();
+poses.track(serverTick, x, performance.now() / 1000);
+const frame = poses.sampleAt(performance.now() / 1000, 1 / game.tickRate);
+if (frame) model.position.x = frame.previous + (frame.current - frame.previous) * frame.alpha;
+```
+
+Pass a third argument to cap adaptive delay in ticks. Older poses are
+ignored. Clear the buffer on teleport, a new baseline or an avatar change.
 
 ### Local and remote views
 
