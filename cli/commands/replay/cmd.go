@@ -114,6 +114,12 @@ func (c *Cmd) Run(ctx context.Context) error {
 	return c.replay(ctx, os.Stdout)
 }
 
+// TickDigest identifies one computed state in replay order, including the first divergence.
+type TickDigest struct {
+	Tick   uint64 `json:"tick"`
+	Digest string `json:"digest"`
+}
+
 // Result is what a replay found, and what `world replay --json` prints.
 type Result struct {
 	// Outcome is OutcomeOK when every tick replayed was verified, OutcomeUnverified when none
@@ -142,6 +148,9 @@ type Result struct {
 	// Digest is the state digest after the last tick that reproduced, as 16 hex digits. It is
 	// empty when no tick was replayed, and after a divergence.
 	Digest string `json:"digest,omitempty"`
+	// Digests is included only with --json --digests. It can include one more entry
+	// than Ticks, since the first tick that diverges does not count as reproduced.
+	Digests []TickDigest `json:"digests,omitempty"`
 	// OpenTail is set when the range reaches the journal's last tick and the journal does not
 	// hold its outcome. When the tick committed in the replay it is To, counted reconstructed;
 	// when it aborted it is past To, counted in none of the counts, and its reason names the
@@ -193,7 +202,12 @@ func (c *Cmd) replay(ctx context.Context, stdout io.Writer) error {
 	parsed := make(chan parseOutcome, 1)
 
 	go func() {
-		result, parseErr := parse(reader, c.observer(stdout))
+		var trace []TickDigest
+
+		result, parseErr := parse(reader, c.observer(stdout, &trace))
+		if result != nil {
+			result.Digests = trace
+		}
 		// Whatever is left is the binary's to write, and must not block it.
 		_, _ = io.Copy(io.Discard, reader)
 
@@ -385,8 +399,12 @@ func shortImageID(id string) string {
 // observer returns what is done with each replayed tick: its digest is printed when --digests
 // asks for it, and otherwise a progress line every progressEvery ticks. With --json nothing is
 // printed until the result.
-func (c *Cmd) observer(stdout io.Writer) func(tick uint64, digest string, count uint64) {
+func (c *Cmd) observer(stdout io.Writer, trace *[]TickDigest) func(tick uint64, digest string, count uint64) {
 	switch {
+	case c.JSON && c.Digests:
+		return func(tick uint64, digest string, _ uint64) {
+			*trace = append(*trace, TickDigest{Tick: tick, Digest: digest})
+		}
 	case c.JSON:
 		return func(uint64, string, uint64) {}
 	case c.Digests:

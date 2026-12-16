@@ -142,6 +142,19 @@ world replay game --docker                       # a stopped shard from world st
 world replay ./shards/game --journal ./journal   # a journal from go run: by the shard's package
 ```
 
+To investigate a correction, note the server tick in the client's network
+inspector. Stop the server and run a short range on the same build.
+
+```bash
+world replay --from 120 --to 160 --digests --json
+```
+
+The optional `digests` array contains a `tick` and the computed `digest` for
+each step in order, including the first mismatch. `divergence.want` gives the
+recorded digest at that tick. The `ticks` count includes only steps that
+reproduced. For long sessions omit `--json` to stream one line per tick
+without collecting the array in memory.
+
 - **A journal from `world dev`** lives under `journal/<instance>` by default. Stop the
   server before replaying. Use the same `--journal DIR` or `WORLD_JOURNAL_DIR` if you
   changed the directory. Both `--watch` and `--ephemeral` discard the journal on exit.
