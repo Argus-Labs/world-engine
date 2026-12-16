@@ -34,6 +34,32 @@ namespace WorldEngine.World.Tests
             return shard;
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ReconnectingDropsTransientInputsButPreservesOrdinaryActions(bool pollDisconnect)
+        {
+            FakeShard shard = Live("same");
+            var input = shard.Session.Send(CombatSchema.Attack, new Attack(Ann, 3), retryOnReconnect: false);
+            var ordinary = shard.Client.Combat.CastShatter(Ann);
+            byte[] original = shard.Transport.Sent[2];
+            if (pollDisconnect)
+            {
+                shard.End(StreamEnd.Unavailable);
+                Assert.That(input.IsCompleted, Is.True);
+            }
+            shard.Connect();
+            shard.Hello(token: "same");
+            Assert.That(input.IsCompleted, Is.True);
+            Assert.That(input.Result.Code, Is.EqualTo(ResultCode.Disconnected));
+            Assert.That(shard.Transport.Sent, Has.Count.EqualTo(2));
+            Assert.That(shard.Transport.Sent[1], Is.EqualTo(original));
+            Assert.That(ordinary.IsCompleted, Is.False);
+            shard.Baseline(11, false);
+            shard.Tick(new Frame.TickFrame { Tick = 12, Replies = { FakeShard.Reply(2) } });
+            Assert.That(ordinary.Result.Ok, Is.True);
+            Assert.That(shard.Session.PendingCommands, Is.Zero);
+        }
+
         [Test]
         public void RetryNumbersCountUnansweredHellosAndResetOnlyOnANewToken()
         {

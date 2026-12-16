@@ -114,3 +114,46 @@ test("an authoritative rebase is explicit, bounded and never wraps the cursor", 
   stream.resume(0xffffffff);
   assert.throws(() => stream.step(0, 0), /exhausted/);
 });
+
+test("release while all sender slots are busy drains without another gameplay step", async () => {
+  const blocked = Promise.withResolvers<void>();
+  const seen: number[][] = [];
+  const input = new InputStream({
+    simulate,
+    send: batch => {
+      seen.push(batch.map(step => step.input));
+      return blocked.promise;
+    },
+  });
+  for (const direction of [1, 1, 1, 1, 0]) input.step(0, direction);
+  assert.equal(seen.length, 4);
+  blocked.resolve();
+  await blocked.promise;
+  input.queueSnapshot(4, 4);
+  assert.deepEqual(input.reconcile(), { through: 4, state: 4 });
+  assert.equal(input.reconcile(), undefined);
+  assert.deepEqual(seen.at(-1), [0]);
+});
+
+test("long render frames send one bounded batch and idle ticks retry only the missing suffix", async () => {
+  const sent: number[][] = [];
+  const stream = new InputStream({
+    simulate, window: 8,
+    send: async batch => { sent.push(batch.map(i => i.sequence)); },
+  });
+  assert.equal(stream.step(0, 3, 200), 24);
+  assert.deepEqual(sent, [[1,2,3,4,5,6,7,8]]);
+  await Promise.resolve();
+  stream.queueSnapshot(6, 18);
+  assert.equal(stream.reconcile()?.state, 24);
+  stream.idle(3);
+  assert.equal(sent.length, 1);
+  stream.idle();
+  assert.deepEqual(sent.at(-1), [7,8]);
+  stream.queueSnapshot(8,24);
+  stream.reconcile();
+  stream.idle(20);
+  assert.equal(sent.length, 2);
+  assert.throws(() => stream.step(0,1,-1), RangeError);
+  assert.throws(() => stream.idle(NaN), RangeError);
+});

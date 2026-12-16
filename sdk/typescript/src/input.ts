@@ -48,17 +48,28 @@ export class InputStream<State, Input> {
   get coalescedBatches() { return this.coalesced; }
   get lastSendError() { return this.failure; }
 
-  /** Advance once per fixed tick. At the limit, hold position and retry outstanding input. */
-  step(state: State, input: Input): State {
-    if (this.frames.length < this.limit) {
-      if (this.issued === 0xffffffff) throw new RangeError("Input sequence exhausted");
+  /** Sample one input for the elapsed fixed ticks. Send one batch, even after a long frame. */
+  step(state: State, input: Input, ticks = 1): State {
+    if (!Number.isSafeInteger(ticks) || ticks < 1) throw new RangeError("Expected a positive tick count");
+    const steps = Math.max(0, Math.min(ticks, this.limit - this.frames.length));
+    if (this.issued + steps > 0xffffffff) throw new RangeError("Input sequence exhausted");
+    for (let i = 0; i < steps; i++) {
       state = this.options.simulate(state, input);
       this.frames.push({ sequence: ++this.issued, input });
       if (this.unsent) this.coalesced++;
       this.unsent = true;
     }
-    if (this.unsent || ++this.quietTicks >= 4) this.flush();
+    if (steps) this.flush();
+    else this.idle(ticks);
     return state;
+  }
+
+  /** Retry pending input on fixed ticks that produce no new movement. */
+  idle(ticks = 1) {
+    if (!Number.isSafeInteger(ticks) || ticks < 1) throw new RangeError("Expected a positive tick count");
+    if (!this.frames.length) return;
+    this.quietTicks += ticks;
+    if (this.unsent || this.quietTicks >= 4) this.flush();
   }
 
   private flush() {
@@ -92,10 +103,15 @@ export class InputStream<State, Input> {
   /** Drain before taking any new steps for the render frame. */
   reconcile(): Snapshot<State> | undefined {
     const pose = this.snapshots.shift();
-    if (!pose) return;
+    if (!pose) {
+      // A release can be the last coalesced step. Flush even if the game takes no more steps.
+      if (this.unsent && this.frames.length) this.flush();
+      return;
+    }
     this.acknowledged = pose.through;
     this.issued = Math.max(this.issued, pose.through);
     while (this.frames.length && this.frames[0].sequence <= pose.through) this.frames.shift();
+    if (!this.frames.length) this.unsent = false;
     this.options.restore?.(pose.state);
     for (const frame of this.frames) pose.state = this.options.simulate(pose.state, frame.input);
     return pose;

@@ -534,6 +534,44 @@ On the server, check ownership, skip duplicate sequences, bound catch-up by
 server time and publish the last processed sequence with the authoritative
 pose. Count processed stops and rejected movement in that cursor too.
 
+For a browser game with one controlled entity per player, bind its public
+state and its owner-only marker once. This is the shape of the controller in
+`examples/wake/client/threejs/pilot.ts`. The game supplies its movement rule.
+
+```ts
+const round = () => game.singletons.Course().Round;
+const driver = game.control({
+  state: game.tables.Skiff,
+  owner: game.tables.Helm,
+  through: helm => helm.Cursor?.Through ?? 0,
+  resetKey: round,
+  simulate: (boat, input: Steering) => move(boat, input, game.singletons.Lagoon()),
+  send: (First, Steps) => game.commands.Drive(
+    { Round: round(), First, Steps }, { retryOnReconnect: false }),
+});
+
+// Each render. Pass seconds and the current input, including release.
+const boat = driver.advance(dt, steering);
+```
+
+`advance` follows the shard's tick rate. It returns the predicted pose or
+`undefined` before ownership arrives. It sends one batch per render even
+when several ticks elapsed. Once at rest, omit the input to retry outstanding
+steps without predicting new ones. The optional `corrected(before, after)`
+callback is a good place to preserve a visual offset. Clear it in `reset()`
+on a new avatar, baseline or round. A stalled link holds the last pose.
+Release held keys on disconnect and focus loss.
+
+Actions retry across a reconnect by default. For inputs that expire with
+the link, pass `{ retryOnReconnect: false }` in TypeScript or call
+`shard.Session.Send(GameSchema.Drive, drive, retryOnReconnect: false)` in C#.
+This stops resends. An input may have reached the shard before the disconnect,
+so resume from the next baseline's cursor.
+
+For custom control loops, use `InputStream` directly. Call `Idle()` in C#
+or `idle()` in TypeScript on a fixed tick that produces no input. It retries
+any unconfirmed suffix and stops sending once the server confirms it.
+
 In this C# example, `Send` encodes a batch before returning a task. The
 `ReadOnlySpan<InputFrame<int>>` passed to it is valid only during the call.
 

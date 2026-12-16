@@ -268,3 +268,19 @@ test("invalid command fields consume no sequence number", { timeout: 2000 }, asy
   await good;
   game.close();
 });
+
+test("a replaced link drops transient input while replaying ordinary actions", { timeout: 4000 }, async t => {
+  const shard = server(t, { epoch: 1n, token: [1] }, { epoch: 1n, token: [1] });
+  const game = await connect({ devPlayer: "lee", signal: t.signal, reconnect: true });
+  t.after(game.close);
+  const input = assert.rejects(game.send({}, { retryOnReconnect: false }), /expired/);
+  const action = game.send({});
+  assert.deepEqual(await shard.batch(), [1n, 2n]);
+  shard.interrupt();
+  await input;
+  assert.deepEqual(await shard.batch(), [2n]);
+  shard.reply(2n);
+  await action;
+  assert.equal(game.pendingCommands, 0);
+  assert.ok(game.clock.commandLatencyMs > 0);
+});

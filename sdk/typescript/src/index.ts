@@ -5,10 +5,11 @@ import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
 import { SessionService } from "./proto/worldengine/world/v2/session_pb.js";
 import { GoodbyeReason, HelloStatus, ReplyCode, type Reply } from "./proto/worldengine/world/v2/frame_pb.js";
+import { control, type ControlOptions } from "./control.js";
 import { Mirror } from "./mirror.js";
 import type { Limits } from "./payload.js";
 
-export type { Message };
+export type { Message, ControlOptions };
 export type { NetworkClock } from "./clock.js";
 export type { Sample, TableView } from "./mirror.js";
 export { ReplyCode };
@@ -34,7 +35,7 @@ export type ConnectOptions = {
 
 type Schema = { protocolEpoch: number; schemaHash: string; descriptor: string; limits?: Limits };
 type Command = { typeId: number; payload: Uint8Array; seq: bigint };
-type Pending = { sent: number; command: Command; resolve: () => void; reject: (error: Error) => void };
+type Pending = { retry: boolean; sent: number; command: Command; resolve: () => void; reject: (error: Error) => void };
 
 export class CommandError extends Error {
   constructor(
@@ -48,6 +49,7 @@ export class CommandError extends Error {
 // Subscribe delivers the actual command result. A successful Send only acknowledges receipt.
 class Session extends Mirror {
   private pending = new Map<bigint, Pending>();
+  get online() { return this.transport !== undefined; }
   private sequence = 1n;
   private queued: Command[] = [];
   private sending = false;
@@ -65,6 +67,12 @@ class Session extends Mirror {
 
   detach() {
     this.transport = undefined;
+    for (const [seq, pending] of this.pending) {
+      if (!pending.retry) {
+        this.pending.delete(seq);
+        pending.reject(new Error("Input expired on disconnect"));
+      }
+    }
     this.sending = false;
     this.queued = [];
   }
@@ -77,7 +85,7 @@ class Session extends Mirror {
   command<T extends Message>(typeId: number, index: number) {
     const schema = messageDesc<T>(this.file, index);
     const check = this.checks(schema);
-    return async (input: MessageInitShape<typeof schema>) => {
+    return async (input: MessageInitShape<typeof schema>, options?: { retryOnReconnect?: boolean }) => {
       if (this.stopped) throw this.stopped;
       if (!this.transport) throw new Error("Session reconnecting");
       const oldest = this.pending.keys().next().value;
@@ -89,7 +97,7 @@ class Session extends Mirror {
       const seq = this.sequence++;
       return new Promise<void>((resolve, reject) => {
         const command = { seq, typeId, payload };
-        this.pending.set(seq, { sent: this.timing.now(), command, resolve, reject });
+        this.pending.set(seq, { retry: options?.retryOnReconnect ?? true, sent: this.timing.now(), command, resolve, reject });
         this.queued.push(command);
         this.schedule();
       });
@@ -347,6 +355,9 @@ export async function openShard<T extends object>(
   return {
     ...game,
     ordered: session.ordered.bind(session),
+    control<State extends object, Marker, Input>(options: ControlOptions<State, Marker, Input>) {
+      return control(session, options);
+    },
     clock: session.networkClock,
     get pendingCommands() { return session.pendingCommands; },
     get tick() {

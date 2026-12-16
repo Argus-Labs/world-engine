@@ -183,6 +183,7 @@ namespace WorldEngine.World
             public byte[] Message;
             public int Length;
             public double Sent;
+            public bool Retry;
         }
 
         public ShardSession(Schema schema) : this(schema, null) { }
@@ -577,6 +578,8 @@ namespace WorldEngine.World
                     Note(ref errors, e);
                 }
 
+                if (Status == SessionStatus.Disconnected)
+                    FailPending(ResultCode.Disconnected, "input expired on disconnect", ref errors, transientOnly: true);
                 return;
             }
 
@@ -674,6 +677,13 @@ namespace WorldEngine.World
         /// the oldest command that still waits.
         /// </remarks>
         public Task<Result> Send<T>(CommandType<T> type, in T body)
+            where T : struct => Send(type, in body, retryOnReconnect: true);
+
+        /// <summary>
+        /// Set retryOnReconnect to false for controls superseded by the next baseline.
+        /// A disconnected command may already have run. Check the input cursor on resume.
+        /// </summary>
+        public Task<Result> Send<T>(CommandType<T> type, in T body, bool retryOnReconnect)
             where T : struct
         {
             if (type == null)
@@ -686,14 +696,14 @@ namespace WorldEngine.World
                 throw new ArgumentException(type.Name + " is not a command of this session's schema", nameof(type));
             }
 
-            return SendCommand(type.Id, type, in body, default);
+            return SendCommand(type.Id, type, in body, default, retryOnReconnect);
         }
 
         /// <summary>Sends an encoded command payload unchanged, without decoding it.</summary>
         public Task<Result> SendEncoded(uint typeId, ReadOnlySpan<byte> payload)
         {
             RequireCommand(typeId);
-            return SendCommand<byte>(typeId, null, 0, payload);
+            return SendCommand<byte>(typeId, null, 0, payload, true);
         }
 
         /// <summary>
@@ -713,7 +723,7 @@ namespace WorldEngine.World
             return type;
         }
 
-        private Task<Result> SendCommand<T>(uint typeId, CommandType<T>? type, in T body, ReadOnlySpan<byte> encoded)
+        private Task<Result> SendCommand<T>(uint typeId, CommandType<T>? type, in T body, ReadOnlySpan<byte> encoded, bool retry)
             where T : struct
         {
             ITransport? transport = _transport;
@@ -746,7 +756,7 @@ namespace WorldEngine.World
                 }
 
                 writer.EndMessage(command);
-                return Dispatch(transport, writer, seq);
+                return Dispatch(transport, writer, seq, retry);
             }
             finally
             {
@@ -754,7 +764,7 @@ namespace WorldEngine.World
             }
         }
 
-        private Task<Result> Dispatch(ITransport transport, WireWriter writer, ulong seq)
+        private Task<Result> Dispatch(ITransport transport, WireWriter writer, ulong seq, bool retry)
         {
             // The command is whole: only now is its sequence number spent.
             _nextSeq = seq + 1;
@@ -765,7 +775,7 @@ namespace WorldEngine.World
             message.CopyTo(kept);
 
             var waiting = new TaskCompletionSource<Result>();
-            _pending.Add(seq, new Pending { Waiting = waiting, Message = kept, Length = message.Length, Sent = Clock.Now });
+            _pending.Add(seq, new Pending { Waiting = waiting, Message = kept, Length = message.Length, Sent = Clock.Now, Retry = retry });
             if (_latency != null) _latency.Queue(seq, Clock.Now);
             else
             {
@@ -834,6 +844,14 @@ namespace WorldEngine.World
 
                 if (_pending.TryGetValue(seq, out Pending pending))
                 {
+                    // Connect may directly replace a transport before Poll observes its end.
+                    if (!pending.Retry)
+                    {
+                        _pending.Remove(seq);
+                        try { Complete(seq, pending, new Result(ResultCode.Disconnected, "input expired on reconnect")); }
+                        catch (Exception e) { Note(ref _deferred, e); }
+                        continue;
+                    }
                     pending.Sent = Clock.Now;
                     _pending[seq] = pending;
                     CommandBytes += pending.Length;
@@ -1020,7 +1038,7 @@ namespace WorldEngine.World
         /// called, whatever an observer before it threw: what they throw is added to
         /// <paramref name="errors"/>.
         /// </summary>
-        private void FailPending(ResultCode code, string message, ref List<Exception>? errors)
+        private void FailPending(ResultCode code, string message, ref List<Exception>? errors, bool transientOnly = false)
         {
             if (_pending.Count == 0)
             {
@@ -1034,6 +1052,7 @@ namespace WorldEngine.World
             var result = new Result(code, message);
             foreach (ulong seq in seqs)
             {
+                if (transientOnly && _pending.TryGetValue(seq, out var candidate) && candidate.Retry) continue;
                 if (!_pending.Remove(seq, out Pending pending))
                 {
                     continue;

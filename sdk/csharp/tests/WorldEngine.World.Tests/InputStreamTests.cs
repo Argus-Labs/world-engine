@@ -73,6 +73,26 @@ namespace WorldEngine.World.Tests
         }
 
         [Test]
+        public void LastReleaseDrainsWhenRenderingContinuesWithoutANewInput()
+        {
+            var done = new TaskCompletionSource<bool>();
+            var sent = new List<int>();
+            var stream = new InputStream<int, int>((x, dx) => x + dx, batch =>
+            {
+                sent.Add(batch[^1].Input);
+                return done.Task;
+            });
+            int x = 0;
+            foreach (int dx in new[] { 1, 1, 1, 1, 0 }) stream.TryStep(ref x, dx);
+            Assert.That(sent.Count, Is.EqualTo(4));
+            done.SetResult(true);
+            stream.QueueSnapshot(4, 4);
+            Assert.That(stream.TryReconcile(out _), Is.True);
+            Assert.That(stream.TryReconcile(out _), Is.False);
+            Assert.That(sent, Is.EqualTo(new[] { 1, 1, 1, 1, 0 }));
+        }
+
+        [Test]
         public void ThrottledStepsRetryWithTheSameSequenceAfterARefusal()
         {
             int n = 0;
@@ -109,6 +129,28 @@ namespace WorldEngine.World.Tests
             stream.Resume(uint.MaxValue);
             Assert.Throws<InvalidOperationException>(() => stream.TryStep(ref x, 1));
             Assert.That(x, Is.EqualTo(5));
+        }
+
+        [Test]
+        public void IdleTicksRetryTheSuffixThenStopWhenTheReleaseIsConfirmed()
+        {
+            var sent = new List<uint>();
+            var stream = new InputStream<int, int>((x, dx) => x + dx, batch =>
+            {
+                sent.Add(batch[0].Sequence);
+                return Task.CompletedTask;
+            });
+            int x = 0;
+            stream.TryStep(ref x, 1);
+            stream.TryStep(ref x, 0);
+            stream.QueueSnapshot(1, 1);
+            Assert.That(stream.TryReconcile(out x), Is.True);
+            for (int i = 0; i < 4; i++) stream.Idle();
+            Assert.That(sent, Is.EqualTo(new[] { 1u, 1u, 2u }));
+            stream.QueueSnapshot(2, 1);
+            Assert.That(stream.TryReconcile(out x), Is.True);
+            for (int i = 0; i < 20; i++) stream.Idle();
+            Assert.That(sent.Count, Is.EqualTo(3));
         }
 
         [Test]

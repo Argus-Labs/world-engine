@@ -162,6 +162,8 @@ export class Mirror {
   tick?: bigint;
 
   tickRate = 0;
+  baselineId = 0;
+  worldId = 0;
   protected readonly timing: SessionClock;
   get networkClock(): NetworkClock { return this.timing; }
   private frameTime = 0;
@@ -197,6 +199,7 @@ export class Mirror {
     this.baselineWrites.length = 0;
     this.waitingForBaseline = true;
     if (changedEpoch) {
+      this.worldId++;
       this.tick = undefined;
       this.clear();
       this.publish(true);
@@ -316,6 +319,7 @@ export class Mirror {
     this.baselineWrites.length = 0;
     this.baselineTick = undefined;
     this.waitingForBaseline = false;
+    this.baselineId++;
     this.frameTime = this.now();
     this.tick = part.tick;
     this.timing.baseline(part.tick, this.tickRate);
@@ -341,8 +345,10 @@ export class Mirror {
     this.frameTime = this.now();
     for (const table of this.tables.values()) table.begin(false);
     this.tick = frame.tick;
-    if (frame.reset) this.timing.baseline(frame.tick, this.tickRate);
-    else this.timing.frame(frame.tick);
+    if (frame.reset) {
+      this.worldId++;
+      this.timing.baseline(frame.tick, this.tickRate);
+    } else this.timing.frame(frame.tick);
     try {
       // Event handlers see the upserts. Replies observe the deletions too.
       for (const apply of writes) apply();

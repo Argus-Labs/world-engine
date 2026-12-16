@@ -78,8 +78,14 @@ namespace WorldEngine.World
                 _unsent = true;
             }
 
-            if (_unsent || ++_quietTicks >= 4) Flush();
+            Idle();
             return advanced;
+        }
+
+        /// <summary>Retry pending input on fixed ticks that produce no new movement.</summary>
+        public void Idle()
+        {
+            if (_count != 0 && (_unsent || ++_quietTicks >= 4)) Flush();
         }
 
         private void Flush()
@@ -122,6 +128,9 @@ namespace WorldEngine.World
         {
             if (!_snapshots.TryDequeue(out var snapshot))
             {
+                // The last coalesced step may be a release. Rendering can continue
+                // without another fixed step to unblock the sender.
+                if (_unsent && _count != 0) Flush();
                 corrected = default!;
                 return false;
             }
@@ -134,6 +143,7 @@ namespace WorldEngine.World
                 _count -= retired;
                 Array.Copy(_pending, retired, _pending, 0, _count);
                 Array.Clear(_pending, _count, retired);
+                if (_count == 0) _unsent = false;
             }
             corrected = snapshot.State;
             _restore?.Invoke(corrected);
