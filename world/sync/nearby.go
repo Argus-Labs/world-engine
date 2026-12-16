@@ -62,6 +62,8 @@ type grid[T any] struct {
 	w        *world.World
 	radius   float64
 	position func(T) (float64, float64)
+	tableIdx int
+	tableSet bool
 	digest   uint64
 	ready    bool
 	heads    map[cell]int
@@ -82,45 +84,68 @@ func (g *grid[T]) locate(row T) (point, cell, bool) {
 	return point{x: x, y: y}, cell{int64(cx), int64(cy)}, true
 }
 
+func (g *grid[T]) resolveTable(view world.StateView) (world.TableView, bool) {
+	if !g.tableSet {
+		g.tableIdx = -1
+		g.tableSet = true
+
+		for i := range view.Tables() {
+			if view.Table(i).Entry().Type == reflect.TypeFor[T]() {
+				g.tableIdx = i
+
+				break
+			}
+		}
+	}
+
+	if g.tableIdx < 0 {
+		return world.TableView{}, false
+	}
+
+	return view.Table(g.tableIdx), true
+}
+
 func (g *grid[T]) rebuild(view world.StateView) {
 	g.digest, g.ready = g.w.Digest(), true
 	clear(g.heads)
 	g.points = g.points[:0]
 
-	for i := range view.Tables() {
-		table := view.Table(i)
-		if table.Entry().Type != reflect.TypeFor[T]() {
+	table, ok := g.resolveTable(view)
+	if !ok {
+		return
+	}
+
+	for j := range table.Len() {
+		e, ptr := table.Row(j)
+		if !g.w.Parent(e).IsZero() {
 			continue
 		}
 
-		for _, e := range table.Entities() {
-			if !g.w.Parent(e).IsZero() {
-				continue
-			}
-
-			row, _ := world.Get[T](g.w, e)
-
-			p, key, ok := g.locate(row)
-			if !ok {
-				continue
-			}
-
-			p.entity, p.next = e, g.heads[key]
-			g.points = append(g.points, p)
-			g.heads[key] = len(g.points)
+		p, key, located := g.locate(*(*T)(ptr))
+		if !located {
+			continue
 		}
 
-		return
+		p.entity, p.next = e, g.heads[key]
+		g.points = append(g.points, p)
+		g.heads[key] = len(g.points)
 	}
 }
 
 func (g *grid[T]) Visible(viewer world.Identity) EntitySet {
 	g.visible.Clear()
 
+	view := g.w.View()
+
 	// A restore can replace a tick even while no viewers are connected.
 	// The world maintains its digest incrementally across both ticks and edits.
 	if !g.ready || g.digest != g.w.Digest() {
-		g.rebuild(g.w.View())
+		g.rebuild(view)
+	}
+
+	table, ok := g.resolveTable(view)
+	if !ok {
+		return g.visible
 	}
 
 	for root := range g.w.OwnedBy(viewer) {
@@ -128,13 +153,13 @@ func (g *grid[T]) Visible(viewer world.Identity) EntitySet {
 			continue
 		}
 
-		row, found := world.Get[T](g.w, root)
+		ptr, found := table.Lookup(root)
 		if !found {
 			continue
 		}
 
-		center, key, ok := g.locate(row)
-		if ok {
+		center, key, located := g.locate(*(*T)(ptr))
+		if located {
 			g.query(center, key)
 		}
 

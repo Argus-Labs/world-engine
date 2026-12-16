@@ -248,6 +248,12 @@ func TestMirrorRefusesMalformedFramesWhole(t *testing.T) {
 		"deletes of different lengths": {Tick: 11, Upserts: rows, Deletes: []*worldv2.TableDeletes{
 			{TypeId: typeID[Pub](w), Indexes: []uint32{1, 2}, Generations: []uint32{1}},
 		}},
+		"an event type as a table delete": {Tick: 11, Upserts: rows, Deletes: []*worldv2.TableDeletes{
+			{TypeId: typeID[Shout](w), Indexes: []uint32{1}, Generations: []uint32{1}},
+		}},
+		"a singleton as a table delete": {Tick: 11, Upserts: rows, Deletes: []*worldv2.TableDeletes{
+			{TypeId: typeID[Score](w), Indexes: []uint32{1}, Generations: []uint32{1}},
+		}},
 	}
 
 	for name, frame := range cases {

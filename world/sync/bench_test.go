@@ -145,9 +145,8 @@ func BenchmarkBaseline(b *testing.B) {
 			size := 0
 
 			b.ReportAllocs()
-			b.ResetTimer()
 
-			for range b.N {
+			for b.Loop() {
 				parts, err := l.builder.Baseline(l.ids[0])
 				if err != nil {
 					b.Fatal(err)

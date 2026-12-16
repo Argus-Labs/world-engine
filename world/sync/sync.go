@@ -44,6 +44,8 @@ const inlineMax = 64
 
 func (s *syncState) clear() {
 	clear(s.flags)
+	clear(s.size)
+	clear(s.long)
 	s.pending = s.pending[:0]
 }
 
@@ -71,6 +73,7 @@ func (s *syncState) last(idx uint32) []byte {
 // keep stores value as the last value of the row at idx.
 func (s *syncState) keep(idx uint32, value []byte) {
 	n := len(value)
+	prev := int(s.size[idx])
 	s.size[idx] = uint32(n) //nolint:gosec // G115: a row is far shorter than 4 GiB
 
 	if n > inlineMax {
@@ -81,6 +84,10 @@ func (s *syncState) keep(idx uint32, value []byte) {
 		s.long[idx] = append(s.long[idx][:0], value...)
 
 		return
+	}
+
+	if prev > inlineMax && int(idx) < len(s.long) {
+		s.long[idx] = nil
 	}
 
 	if n > s.stride {
@@ -148,7 +155,13 @@ func (s *syncState) mark(e world.Entity) bool {
 // remove forgets e's row.
 func (s *syncState) remove(e world.Entity) {
 	if s.holds(e) {
-		s.flags[e.Index()] = 0
+		idx := e.Index()
+		s.flags[idx] = 0
+		s.size[idx] = 0
+
+		if int(idx) < len(s.long) {
+			s.long[idx] = nil
+		}
 	}
 }
 

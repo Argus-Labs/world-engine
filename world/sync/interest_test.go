@@ -343,8 +343,8 @@ func TestInterestDoesNotOutliveAReset(t *testing.T) {
 	assert.Zero(t, sync.Len[Pub](x.mirror))
 }
 
-func frameBytes(t testing.TB, frames []sync.Frame, id sync.SessionID) []byte {
-	t.Helper()
+func frameBytes(tb testing.TB, frames []sync.Frame, id sync.SessionID) []byte {
+	tb.Helper()
 
 	for _, frame := range frames {
 		if frame.Session == id {
@@ -352,7 +352,7 @@ func frameBytes(t testing.TB, frames []sync.Frame, id sync.SessionID) []byte {
 		}
 	}
 
-	require.FailNow(t, "no frame for the session")
+	require.FailNow(tb, "no frame for the session")
 
 	return nil
 }

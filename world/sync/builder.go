@@ -500,14 +500,14 @@ func (b *Builder) replies(replies []world.Reply) {
 			continue
 		}
 
-		id.own = appendReply(id.own, r.Seq, uint64(replyCode(r.Code)), r.Message) //nolint:gosec // G115: an enum value
+		id.own = appendReply(id.own, r.Seq, uint64(ReplyCode(r.Code)), r.Message) //nolint:gosec // G115: an enum value
 		b.touch(id)
 	}
 }
 
-// replyCode maps the core's reply code to the frame's. A code this build does not know travels
-// as INTERNAL: a client treats it as a failure either way.
-func replyCode(code world.ReplyCode) worldv2.ReplyCode {
+// ReplyCode maps the core's reply code to the wire protocol's. A code this build does not know
+// travels as INTERNAL: a client treats it as a failure either way.
+func ReplyCode(code world.ReplyCode) worldv2.ReplyCode {
 	switch code {
 	case world.CodeOK:
 		return worldv2.ReplyCode_REPLY_CODE_OK
