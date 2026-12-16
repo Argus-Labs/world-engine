@@ -8,6 +8,7 @@ package immutable
 
 import (
 	"cmp"
+	"fmt"
 	"iter"
 	"reflect"
 	"slices"
@@ -16,7 +17,6 @@ import (
 	"unsafe"
 
 	"github.com/goccy/go-json"
-	"github.com/rotisserie/eris"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
@@ -682,7 +682,7 @@ func (s *Slice[T]) UnmarshalJSON(data []byte) error {
 // EncodeMsgpack encodes a Slice as an array, including empty and byte-valued Slices.
 func (s Slice[T]) EncodeMsgpack(enc *msgpack.Encoder) error {
 	if err := enc.EncodeArrayLen(s.n); err != nil {
-		return eris.Wrap(err, "failed to encode immutable slice length")
+		return fmt.Errorf("failed to encode immutable slice length: %w", err)
 	}
 	// Encode(item) boxes each element into an interface, an allocation per element. EncodeValue on
 	// one reused variable reaches the same encoders, so the bytes are the same, and allocates once.
@@ -697,7 +697,7 @@ func (s Slice[T]) EncodeMsgpack(enc *msgpack.Encoder) error {
 			item = c[i]
 
 			if err := enc.EncodeValue(rv); err != nil {
-				return eris.Wrap(err, "failed to encode immutable slice element")
+				return fmt.Errorf("failed to encode immutable slice element: %w", err)
 			}
 		}
 	}
@@ -710,7 +710,7 @@ func (s Slice[T]) EncodeMsgpack(enc *msgpack.Encoder) error {
 func (s *Slice[T]) DecodeMsgpack(dec *msgpack.Decoder) error {
 	n, err := dec.DecodeArrayLen()
 	if err != nil {
-		return eris.Wrap(err, "failed to decode immutable slice length")
+		return fmt.Errorf("failed to decode immutable slice length: %w", err)
 	}
 	// Each element decodes in place in the array, so decoding allocates per array growth, not per
 	// element. The length comes off the wire, so it only sizes the first allocation up to a cap; a
@@ -721,10 +721,10 @@ func (s *Slice[T]) DecodeMsgpack(dec *msgpack.Decoder) error {
 
 		items = append(items, zero)
 		// DecodeValue, not Decode: Decode handles basic types such as *float32 and *uint8 itself and
-		// skips decoders registered with msgpack.Register, such as the first Cardinal's, which accepts a 64-bit
-		// float into a float32 and rejects out-of-range integers.
+		// skips decoders registered with msgpack.Register, such as custom numeric decoders that accept
+		// a 64-bit float into a float32 and reject out-of-range integers.
 		if err := dec.DecodeValue(reflect.ValueOf(&items[len(items)-1]).Elem()); err != nil {
-			return eris.Wrap(err, "failed to decode immutable slice element")
+			return fmt.Errorf("failed to decode immutable slice element: %w", err)
 		}
 	}
 

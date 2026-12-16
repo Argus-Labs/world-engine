@@ -41,6 +41,8 @@ func TestSlice_LayoutDependsOnlyOnContents(t *testing.T) {
 }
 
 func testSliceLayout[T comparable](t *testing.T, wrap func(int) T, unwrap func(T) int) {
+	t.Helper()
+
 	r := testutil.NewRand(t)
 
 	var (
@@ -148,6 +150,8 @@ func TestSlice_BuildsAgreeOnLayout(t *testing.T) {
 }
 
 func testBuildsAgree[T comparable](t *testing.T, wrap func(int) T) {
+	t.Helper()
+
 	for _, n := range []int{1, 31, 32, 33, 63, 64, 65, 1024, 1025} {
 		items := make([]T, n)
 		for i := range items {
@@ -203,6 +207,8 @@ func TestSlice_PopKeepsLayout(t *testing.T) {
 }
 
 func testPopLayout[T any](t *testing.T, wrap func(int) T) {
+	t.Helper()
+
 	r := testutil.NewRand(t)
 
 	items := make([]T, 3*chunkSize*chunkSize+5)
@@ -237,6 +243,8 @@ func TestMap_LayoutDependsOnlyOnContents(t *testing.T) {
 // testMapLayout edits a Map at random for the given number of steps and requires the index to have
 // reached minPeak levels.
 func testMapLayout[V comparable](t *testing.T, steps, minPeak int, wrap func(int) V, unwrap func(V) int) {
+	t.Helper()
+
 	r := testutil.NewRand(t)
 
 	var m Map[int, V]

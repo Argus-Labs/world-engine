@@ -228,7 +228,11 @@ func (f Fixed) Float64() float64 {
 func (f Fixed) String() string {
 	mag := magnitude(f)
 
-	buf := make([]byte, 0, 24)
+	var (
+		raw [24]byte
+		buf = raw[:0]
+	)
+
 	if f < 0 {
 		buf = append(buf, '-')
 	}
@@ -261,7 +265,9 @@ func (f Fixed) String() string {
 			continue
 		}
 
-		text := strconv.AppendUint(nil, scaled, 10)
+		var scratch [16]byte
+
+		text := strconv.AppendUint(scratch[:0], scaled, 10)
 
 		buf = append(buf, '.')
 		for range digits - len(text) {

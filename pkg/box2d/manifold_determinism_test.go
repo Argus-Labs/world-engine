@@ -14,7 +14,6 @@ type manifoldCase struct {
 	result box2d.Manifold
 }
 
-//nolint:maintidx // straight-line table of collision configurations.
 func computeManifolds() []manifoldCase {
 	var cases []manifoldCase
 
