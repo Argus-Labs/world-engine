@@ -89,18 +89,39 @@ func TestDurableTickHasItsCommitRecord(t *testing.T) {
 	storage := journal.NewMemStorage()
 	l := newLab(t)
 
+	durableCh := make(chan struct{}, 1)
+
 	opts := l.options()
 	// No snapshot inside the run: a snapshot syncs, and so does the segment it starts.
 	opts.SnapshotEvery = 1_000
+	opts.OnDurable = func() {
+		select {
+		case durableCh <- struct{}{}:
+		default:
+		}
+	}
 
 	j, driver, _ := l.start(t, storage, opts)
 	r := rand.New(rand.NewPCG(5, 55))
 	before := j.Stats().Syncs
 
+	// Drain any durability signal from the initial start sync before driving ticks.
+	select {
+	case <-durableCh:
+	default:
+	}
+
 	var ran history
 
 	for tick := world.TickNum(1); tick <= ticks; tick++ {
 		drive(t, l, driver, r, labMix{}, 1, &ran)
+
+		// Wait for the writer to finish the batch started by this tick's Append.
+		select {
+		case <-durableCh:
+		case <-testContext(t).Done():
+			t.Fatalf("timed out waiting for writer batch at tick %d", tick)
+		}
 
 		durable := driver.Durable()
 		require.LessOrEqual(t, durable, tick)
@@ -120,9 +141,6 @@ func TestDurableTickHasItsCommitRecord(t *testing.T) {
 		for d := uint64(1); d <= uint64(durable); d++ {
 			require.True(t, committed[d], "tick %d is durable and its commit record is not synced", d)
 		}
-
-		// The loop rests, as a shard at twenty ticks a second does: the writer catches up.
-		time.Sleep(time.Millisecond)
 	}
 
 	// One sync a tick at most, not one for the record and one for the commit record, and one for

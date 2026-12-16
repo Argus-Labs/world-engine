@@ -40,6 +40,12 @@ func TestStorageContract(t *testing.T) {
 			_, err = storage.ReadSegment(ctx, 1)
 			require.ErrorIs(t, err, journal.ErrNotFound)
 
+			require.ErrorIs(t, storage.SyncSegment(ctx, 1), journal.ErrNotFound)
+
+			segments, err = storage.Segments(ctx)
+			require.NoError(t, err)
+			require.Empty(t, segments, "SyncSegment on a missing segment must not create an empty stub")
+
 			_, err = storage.ReadSnapshot(ctx, 1)
 			require.ErrorIs(t, err, journal.ErrNotFound)
 

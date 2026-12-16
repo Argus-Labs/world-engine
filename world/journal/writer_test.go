@@ -164,7 +164,7 @@ func TestTicksDoNotWaitForStorage(t *testing.T) {
 	require.Positive(t, j.Stats().PendingBytes)
 
 	// A sync that cannot finish gives up when its context does.
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 
 	require.ErrorIs(t, j.Sync(ctx), context.DeadlineExceeded)
@@ -268,11 +268,19 @@ func TestStorageFailureStopsTheJournal(t *testing.T) {
 
 			var reported errorLog
 
+			errCh := make(chan error, 1)
 			storage := newGate()
 			l := newLab(t)
 
 			opts := l.options()
-			opts.OnError = reported.add
+			opts.OnError = func(err error) {
+				reported.add(err)
+
+				select {
+				case errCh <- err:
+				default:
+				}
+			}
 
 			j, driver, _ := l.start(t, storage, opts)
 			r := rand.New(rand.NewPCG(3, 3))
@@ -285,17 +293,16 @@ func TestStorageFailureStopsTheJournal(t *testing.T) {
 
 			breakIt(storage)
 
-			// The failure happens behind the tick loop's back: some tick soon after sees it.
-			var err error
-
-			for range 10_000 {
-				inputs := labInputs(r, labMix{}, l.shard.TickNum()+1)
-
-				if _, err = driver.Tick(inputs...); err != nil {
-					break
+			// Trigger the writer on the broken storage and wait for its failure report.
+			_, err := driver.Tick(labInputs(r, labMix{}, l.shard.TickNum()+1)...)
+			if err == nil {
+				select {
+				case <-errCh:
+				case <-testContext(t).Done():
+					t.Fatal("timed out waiting for writer failure")
 				}
 
-				time.Sleep(50 * time.Microsecond)
+				_, err = driver.Tick(labInputs(r, labMix{}, l.shard.TickNum()+1)...)
 			}
 
 			require.ErrorIs(t, err, journal.ErrFailed)

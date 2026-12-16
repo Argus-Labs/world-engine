@@ -26,6 +26,11 @@ func (j *Journal) TrustLog() {
 	j.hooks.trustLog = true
 }
 
+// SetMaxFrameLen overrides the maximum encoded record frame length for testing.
+func (j *Journal) SetMaxFrameLen(n int) {
+	j.hooks.maxFrame = n
+}
+
 // UnboundedTypes returns, sorted, the wire names of the types the journal takes to be able to
 // nest without limit: the ones whose bodies its writer decodes before it writes them.
 func (j *Journal) UnboundedTypes() []string {

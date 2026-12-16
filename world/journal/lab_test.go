@@ -455,7 +455,7 @@ func (l *lab) start(
 func testContext(tb testing.TB) context.Context {
 	tb.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(tb.Context(), time.Minute)
 	tb.Cleanup(cancel)
 
 	return ctx
