@@ -3,8 +3,33 @@ package world
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"unsafe"
 )
+
+// Event declares an outbound message, sent only if the tick commits. It takes About and To.
+func Event[T any](opts ...Option) Part {
+	return eventPart[T]{opts: slices.Clone(opts)}
+}
+
+type eventPart[T any] struct {
+	opts []Option
+}
+
+func (eventPart[T]) part() {}
+
+func (p eventPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
+	entry, _, err := declare[T](b, module, KindEvent, p.opts)
+	if err != nil {
+		return err
+	}
+
+	stream := &eventStream[T]{entry: entry}
+	b.world.events = append(b.world.events, stream)
+	b.world.eventsByType[entry.Type] = stream
+
+	return nil
+}
 
 // EventBatch holds the events of one type emitted by a committed tick, in emission order.
 type EventBatch struct {
@@ -51,6 +76,36 @@ func EventsOf[T any](changes ChangeSet) []T {
 	return nil
 }
 
+// Emit publishes outbound events. They leave the world only if the tick commits.
+type Emit[T any] struct {
+	stream *eventStream[T]
+}
+
+// Send stages v to be emitted when the tick commits.
+func (e Emit[T]) Send(v T) {
+	e.stream.items = append(e.stream.items, v)
+}
+
+func (Emit[T]) bindField(b *systemBinder, field reflect.Value) error {
+	goType := reflect.TypeFor[T]()
+
+	raw, ok := b.world.eventsByType[goType]
+	if !ok {
+		return fmt.Errorf("%w: event %s", ErrUndeclaredType, goType.String())
+	}
+
+	stream, ok := raw.(*eventStream[T])
+	if !ok {
+		return fmt.Errorf("%w: event %s type mismatch", ErrInvalidType, goType.String())
+	}
+
+	b.access.addEmit(stream.entry)
+	b.addOut(stream)
+	field.Set(reflect.ValueOf(Emit[T]{stream: stream}))
+
+	return nil
+}
+
 // anyEventStream is an event stream whose type the caller does not know.
 type anyEventStream interface {
 	outBuffer
@@ -85,34 +140,4 @@ func (e *eventStream[T]) batch() (EventBatch, bool) {
 		base:  unsafe.Pointer(unsafe.SliceData(e.items)),
 		size:  unsafe.Sizeof(e.items[0]),
 	}, true
-}
-
-// Emit publishes outbound events. They leave the world only if the tick commits.
-type Emit[T any] struct {
-	stream *eventStream[T]
-}
-
-// Send stages v to be emitted when the tick commits.
-func (e Emit[T]) Send(v T) {
-	e.stream.items = append(e.stream.items, v)
-}
-
-func (Emit[T]) bindField(b *systemBinder, field reflect.Value) error {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := b.world.eventsByType[goType]
-	if !ok {
-		return fmt.Errorf("%w: event %s", ErrUndeclaredType, goType.String())
-	}
-
-	stream, ok := raw.(*eventStream[T])
-	if !ok {
-		return fmt.Errorf("%w: event %s type mismatch", ErrInvalidType, goType.String())
-	}
-
-	b.access.addEmit(stream.entry)
-	b.addOut(stream)
-	field.Set(reflect.ValueOf(Emit[T]{stream: stream}))
-
-	return nil
 }

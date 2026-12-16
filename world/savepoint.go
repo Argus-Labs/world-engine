@@ -1,5 +1,7 @@
 package world
 
+import "slices"
+
 // An undo log exists only while Cmds.Each runs a command. Everything else relies on the tick-start
 // shadows: a write outside a command records nothing here.
 //
@@ -7,8 +9,6 @@ package world
 // them in exactly the reverse order whatever mix of tables, singletons and entities a command
 // touched. Destroy reaches tables the running system has no handle for, which is why the log
 // cannot be per table.
-
-import "slices"
 
 type undoKind uint8
 
@@ -77,6 +77,13 @@ func (tx *txState) endUpdate() {
 
 func (tx *txState) logUndo(kind undoKind, owner uint16, at uint32) {
 	tx.log = append(tx.log, undoEntry{kind: kind, owner: owner, at: at})
+}
+
+// A savepoint records the length of each signal, event, queue and outbox buffer
+// so that rollback can discard everything the command appended.
+type outBuffer interface {
+	mark() int
+	truncate(n int)
 }
 
 // openSavepoint starts a command's savepoint for the system behind ctx. It takes an image of

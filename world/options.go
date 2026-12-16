@@ -2,9 +2,29 @@ package world
 
 import (
 	"fmt"
-	"reflect"
+	"log/slog"
+	"time"
 	"unsafe"
 )
+
+// Options configures a [World]. The zero value uses the default tick rate and genesis time.
+type Options struct {
+	// TickRate is fixed ticks per second, at most MaxTickRate. Zero means DefaultTickRate.
+	TickRate int
+	// Stages lists the world's stages in run order. Leave it empty for a world whose systems use
+	// no Stage: they then run in plain manifest order.
+	Stages []StageName
+	// Genesis is the simulated time of tick 0, for Tick.Time. Zero means the Unix epoch.
+	Genesis time.Time
+	// Log receives what systems write through their Log handles. Nil discards it, at no cost.
+	Log slog.Handler
+	// Observer is told when each tick, each system and each commit begins and ends, so that the
+	// host can time them. Nil means no one is told, at no cost.
+	Observer Observer
+	// Outbox bounds what the world may post to each destination: see OutboxLimits. The zero value
+	// bounds nothing.
+	Outbox OutboxLimits
+}
 
 // Option configures a manifest part. Each option applies to some kinds of part only; initialization
 // rejects unknown or repeated options and options that do not apply.
@@ -106,62 +126,6 @@ func (toOption[E]) option() {}
 // To routes an event to the one returned identity.
 func To[E any](f func(E) Identity) Option {
 	return toOption[E]{fn: f}
-}
-
-// Kind is the kind of a registered type.
-type Kind string
-
-// Kinds of registered type.
-const (
-	KindComponent Kind = "component"
-	KindSingleton Kind = "singleton"
-	KindSignal    Kind = "signal"
-	KindQueue     Kind = "queue"
-	KindCommand   Kind = "command"
-	KindEvent     Kind = "event"
-	KindOutbox    Kind = "outbox"
-)
-
-// SchemaEntry describes one registered type and the options it was declared with. Entries are
-// fixed at initialization; the pointers a ChangeSet carries stay valid for the world's life.
-type SchemaEntry struct {
-	// Name is the wire name, "<module>.<TypeName>".
-	Name   string
-	Module string
-	Kind   Kind
-	Type   reflect.Type
-
-	// Visibility applies to components and singletons.
-	Visibility Visibility
-	// SyncEvery is the replication interval in ticks for a component table; 0 or 1 means every tick.
-	SyncEvery int
-	// PerWorld is set for a singleton or a queue that survives a reset of the run, and for every
-	// outbox.
-	PerWorld bool
-	// External is set for a signal the host may inject.
-	External bool
-	// From is the sender kinds accepted for a command or an external signal.
-	From Senders
-	// About, when set, returns the entity an event at ptr is about.
-	About func(ptr unsafe.Pointer) Entity
-	// To, when set, returns the identity an event at ptr is addressed to.
-	To func(ptr unsafe.Pointer) Identity
-
-	// plan compares and hashes values of Type.
-	plan *typePlan
-}
-
-// Same reports whether the values at a and b, both of type e.Type, are the same value. It goes by
-// the rule the world uses to decide whether a row changed and what the digest covers: field by
-// field and bit for bit, except that every NaN is one value, and a List or a Map by what it holds
-// and not by how it is stored. It lets an encoder or a test compare two values of a registered
-// type without knowing the type. It allocates nothing.
-func (e *SchemaEntry) Same(a, b unsafe.Pointer) bool {
-	if e.plan == nil {
-		panic("world: SchemaEntry.Same on an entry no world registered")
-	}
-
-	return e.plan.equal(a, b)
 }
 
 // applyOptions folds opts into entry, rejecting any option that does not apply to entry.Kind.

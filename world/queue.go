@@ -9,6 +9,124 @@ import (
 	"unsafe"
 )
 
+// Queue declares a persisted first-in, first-out queue of T. Any system may hold Push[T] for it;
+// exactly one system must hold Drain[T]. What is queued is state: it is in snapshots and the
+// digest, and survives from tick to tick until the draining system takes it. It takes PerWorld;
+// by default a reset of the run empties the queue.
+func Queue[T any](opts ...Option) Part {
+	return queuePart[T]{opts: slices.Clone(opts)}
+}
+
+type queuePart[T any] struct {
+	opts []Option
+}
+
+func (queuePart[T]) part() {}
+
+func (p queuePart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
+	entry, plan, err := declare[T](b, module, KindQueue, p.opts)
+	if err != nil {
+		return err
+	}
+
+	q := newQueue[T](entry, plan)
+	b.world.queues = append(b.world.queues, q)
+	b.world.queuesByType[entry.Type] = q
+
+	return nil
+}
+
+// Push appends to a queue. A queue is the way to hand work to a later tick: unlike a signal it is
+// state, so it survives the tick, a snapshot and a restart, and what is pushed is not lost if the
+// draining system runs before the pusher.
+type Push[T any] struct {
+	q *queue[T]
+}
+
+// Push appends v at the back of the queue. The draining system sees it this tick if it is
+// scheduled after the pushing system, and next tick otherwise.
+func (p Push[T]) Push(v T) {
+	p.q.items = append(p.q.items, v)
+}
+
+func (Push[T]) bindField(b *systemBinder, field reflect.Value) error {
+	q, err := lookupQueue[T](b.world)
+	if err != nil {
+		return err
+	}
+
+	b.access.addPush(q.entry)
+	b.addOut(q)
+	field.Set(reflect.ValueOf(Push[T]{q: q}))
+
+	return nil
+}
+
+// Drain takes items off the front of a queue. Exactly one system holds Drain[T] for each queue.
+type Drain[T any] struct {
+	q *queue[T]
+}
+
+// All yields the items that were queued when the system started, front first, and takes each one
+// off the queue as it yields it. Items pushed after the system started, by it or by a system
+// scheduled later, are not shown until the next tick.
+//
+// Only what is yielded is taken. A system that returns without calling All, or leaves the loop
+// early, leaves the rest queued for a later tick, in order; that is how a system waits out a pause
+// or spreads a backlog over ticks. Calling All again continues after the last item taken. Inside
+// Cmds.Each, a command that returns an error puts back what it took.
+func (d Drain[T]) All() iter.Seq[T] {
+	return func(yield func(T) bool) {
+		q := d.q
+		for q.head+q.taken < q.limit {
+			v := q.items[q.head+q.taken]
+			q.taken++
+
+			if !yield(v) {
+				return
+			}
+		}
+	}
+}
+
+func (Drain[T]) bindField(b *systemBinder, field reflect.Value) error {
+	q, err := lookupQueue[T](b.world)
+	if err != nil {
+		return err
+	}
+
+	if b.init {
+		return fmt.Errorf("%w: an Init system cannot hold Drain[%s]", ErrInvalidSystem, q.entry.Type.String())
+	}
+
+	if q.drained {
+		return fmt.Errorf("%w: %s", ErrDuplicateQueueDrainer, q.entry.Name)
+	}
+
+	q.drained = true
+	b.access.addDrain(q.entry)
+	b.ctx.drains = append(b.ctx.drains, q)
+	field.Set(reflect.ValueOf(Drain[T]{q: q}))
+
+	return nil
+}
+
+func lookupQueue[T any](s *World) (*queue[T], error) {
+	goType := reflect.TypeFor[T]()
+
+	raw, ok := s.queuesByType[goType]
+	if !ok {
+		return nil, fmt.Errorf("%w: queue %s", ErrUndeclaredType, goType.String())
+	}
+
+	q, ok := raw.(*queue[T])
+	if !ok {
+		return nil, fmt.Errorf("%w: queue %s type mismatch", ErrInvalidType, goType.String())
+	}
+
+	return q, nil
+}
+
 // A queue's digest must follow pushes at the back and pops at the front without rehashing what
 // stays, and must depend on the queued items and their order alone. It is a polynomial in
 // queueRadix over the items' hashes, front item highest: pushing multiplies by the radix and adds,
@@ -55,32 +173,6 @@ func queuePop(hash, pow, term uint64) (uint64, uint64) {
 	pow = mulPrime(pow, queueRadixInv)
 
 	return reducePrime(hash + queuePrime - mulPrime(term, pow)), pow
-}
-
-// QueueChange is what a committed tick did to one queue. Applied to the queue as it was when the
-// tick started (drop Popped items from the front, then append the pushed ones) it gives the queue
-// as it is now. An item pushed and drained in the same tick is in neither count. Queue contents
-// are state for snapshots and the digest; they are never sent to clients.
-type QueueChange struct {
-	Name  string
-	Entry *SchemaEntry
-	// Popped is how many of the items queued when the tick started were consumed, from the front.
-	Popped int
-	// Pushed is how many items the tick added at the back that are still queued.
-	Pushed int
-
-	first unsafe.Pointer
-	size  uintptr
-}
-
-// At returns a pointer to pushed item i, whose type is Entry.Type, oldest first. It is for reading
-// only, and is valid until the next tick.
-func (c QueueChange) At(i int) unsafe.Pointer {
-	if i < 0 || i >= c.Pushed {
-		panic("world: QueueChange.At: index out of range")
-	}
-
-	return unsafe.Add(c.first, uintptr(i)*c.size)
 }
 
 // anyQueue is a queue whose item type the caller does not know.
@@ -320,121 +412,4 @@ func (q *queue[T]) window() (unsafe.Pointer, int) {
 	}
 
 	return unsafe.Pointer(&q.items[q.head]), n
-}
-
-// queueCheckpoint is a copy of one queue's items.
-type queueCheckpoint interface {
-	restore(q anyQueue)
-}
-
-type queueCopy[T any] struct {
-	items     []T
-	hash, pow uint64
-}
-
-func (q *queue[T]) checkpoint() queueCheckpoint {
-	return &queueCopy[T]{items: slices.Clone(q.items[q.head:]), hash: q.hash, pow: q.pow}
-}
-
-func (c *queueCopy[T]) restore(raw anyQueue) {
-	q, ok := raw.(*queue[T])
-	if !ok {
-		panic("world: checkpoint does not match the world's queues")
-	}
-
-	q.clearItems()
-	q.items = append(q.items, c.items...)
-	q.hash, q.pow = c.hash, c.pow
-	q.endTick()
-}
-
-// Push appends to a queue. A queue is the way to hand work to a later tick: unlike a signal it is
-// state, so it survives the tick, a snapshot and a restart, and what is pushed is not lost if the
-// draining system runs before the pusher.
-type Push[T any] struct {
-	q *queue[T]
-}
-
-// Push appends v at the back of the queue. The draining system sees it this tick if it is
-// scheduled after the pushing system, and next tick otherwise.
-func (p Push[T]) Push(v T) {
-	p.q.items = append(p.q.items, v)
-}
-
-func (Push[T]) bindField(b *systemBinder, field reflect.Value) error {
-	q, err := lookupQueue[T](b.world)
-	if err != nil {
-		return err
-	}
-
-	b.access.addPush(q.entry)
-	b.addOut(q)
-	field.Set(reflect.ValueOf(Push[T]{q: q}))
-
-	return nil
-}
-
-// Drain takes items off the front of a queue. Exactly one system holds Drain[T] for each queue.
-type Drain[T any] struct {
-	q *queue[T]
-}
-
-// All yields the items that were queued when the system started, front first, and takes each one
-// off the queue as it yields it. Items pushed after the system started, by it or by a system
-// scheduled later, are not shown until the next tick.
-//
-// Only what is yielded is taken. A system that returns without calling All, or leaves the loop
-// early, leaves the rest queued for a later tick, in order; that is how a system waits out a pause
-// or spreads a backlog over ticks. Calling All again continues after the last item taken. Inside
-// Cmds.Each, a command that returns an error puts back what it took.
-func (d Drain[T]) All() iter.Seq[T] {
-	return func(yield func(T) bool) {
-		q := d.q
-		for q.head+q.taken < q.limit {
-			v := q.items[q.head+q.taken]
-			q.taken++
-
-			if !yield(v) {
-				return
-			}
-		}
-	}
-}
-
-func (Drain[T]) bindField(b *systemBinder, field reflect.Value) error {
-	q, err := lookupQueue[T](b.world)
-	if err != nil {
-		return err
-	}
-
-	if b.init {
-		return fmt.Errorf("%w: an Init system cannot hold Drain[%s]", ErrInvalidSystem, q.entry.Type.String())
-	}
-
-	if q.drained {
-		return fmt.Errorf("%w: %s", ErrDuplicateQueueDrainer, q.entry.Name)
-	}
-
-	q.drained = true
-	b.access.addDrain(q.entry)
-	b.ctx.drains = append(b.ctx.drains, q)
-	field.Set(reflect.ValueOf(Drain[T]{q: q}))
-
-	return nil
-}
-
-func lookupQueue[T any](s *World) (*queue[T], error) {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := s.queuesByType[goType]
-	if !ok {
-		return nil, fmt.Errorf("%w: queue %s", ErrUndeclaredType, goType.String())
-	}
-
-	q, ok := raw.(*queue[T])
-	if !ok {
-		return nil, fmt.Errorf("%w: queue %s type mismatch", ErrInvalidType, goType.String())
-	}
-
-	return q, nil
 }

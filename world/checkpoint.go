@@ -204,3 +204,54 @@ func (c *singletonCopy[T]) restore(raw anySingleton) {
 	cell.hash = c.hash
 	cell.touched = false
 }
+
+// queueCheckpoint is a copy of one queue's items.
+type queueCheckpoint interface {
+	restore(q anyQueue)
+}
+
+type queueCopy[T any] struct {
+	items     []T
+	hash, pow uint64
+}
+
+func (q *queue[T]) checkpoint() queueCheckpoint {
+	return &queueCopy[T]{items: slices.Clone(q.items[q.head:]), hash: q.hash, pow: q.pow}
+}
+
+func (c *queueCopy[T]) restore(raw anyQueue) {
+	q, ok := raw.(*queue[T])
+	if !ok {
+		panic("world: checkpoint does not match the world's queues")
+	}
+
+	q.clearItems()
+	q.items = append(q.items, c.items...)
+	q.hash, q.pow = c.hash, c.pow
+	q.endTick()
+}
+
+// outboxCheckpoint is a copy of one outbox's entries.
+type outboxCheckpoint interface {
+	restore(o anyOutbox)
+}
+
+type outboxCopy[T any] struct {
+	items []outboxItem[T]
+	acc   uint64
+}
+
+func (o *outbox[T]) checkpoint() outboxCheckpoint {
+	return &outboxCopy[T]{items: slices.Clone(o.items), acc: o.acc}
+}
+
+func (c *outboxCopy[T]) restore(raw anyOutbox) {
+	o, ok := raw.(*outbox[T])
+	if !ok {
+		panic("world: checkpoint does not match the world's outboxes")
+	}
+
+	o.clearItems()
+	o.items = append(o.items, c.items...)
+	o.len0, o.count, o.acc = len(o.items), len(o.items), c.acc
+}

@@ -4,58 +4,37 @@ import (
 	"fmt"
 	"iter"
 	"reflect"
+	"slices"
 )
 
-// outBuffer is a buffer a command can append to and a rollback must cut back: a signal stream or
-// an event stream.
-type outBuffer interface {
-	mark() int
-	truncate(n int)
+// Signal declares an intra-tick stream from systems to the systems scheduled after them. Signals
+// are never persisted and do not cross ticks. It takes External and, with it, From.
+func Signal[T any](opts ...Option) Part {
+	return signalPart[T]{opts: slices.Clone(opts)}
 }
 
-// anySignal is a signal stream whose type the caller does not know.
-type anySignal interface {
-	inputTarget
-	outBuffer
-	schema() *SchemaEntry
-	// publish makes everything sent so far visible to receivers.
-	publish()
-	reset()
+type signalPart[T any] struct {
+	opts []Option
 }
 
-// signal is one intra-tick stream. Sends append to items; receivers see items[:visible]. The
-// world moves visible forward when a sending system returns, so a signal reaches only the systems
-// scheduled after its sender and a system never sees its own sends.
-type signal[T any] struct {
-	entry   *SchemaEntry
-	items   []T
-	visible int
-}
+func (signalPart[T]) part() {}
 
-func (s *signal[T]) schema() *SchemaEntry { return s.entry }
-func (s *signal[T]) senders() Senders     { return s.entry.From }
-func (s *signal[T]) mark() int            { return len(s.items) }
-func (s *signal[T]) publish()             { s.visible = len(s.items) }
-
-func (s *signal[T]) truncate(n int) {
-	clear(s.items[n:])
-	s.items = s.items[:n]
-}
-
-func (s *signal[T]) reset() {
-	s.truncate(0)
-	s.visible = 0
-}
-
-// admit takes a host-injected value. It is visible from the start of the tick.
-func (s *signal[T]) admit(_ Identity, body any, _ int) bool {
-	v, ok := inputBody[T](body)
-	if ok {
-		s.items = append(s.items, v)
-		s.visible = len(s.items)
+func (p signalPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
+	entry, _, err := declare[T](b, module, KindSignal, p.opts)
+	if err != nil {
+		return err
 	}
 
-	return ok
+	sig := &signal[T]{entry: entry}
+	b.world.signals = append(b.world.signals, sig)
+	b.world.signalsByType[entry.Type] = sig
+
+	if entry.External {
+		b.world.inputs[entry.Type] = sig
+		b.world.inputs[reflect.PointerTo(entry.Type)] = sig
+	}
+
+	return nil
 }
 
 // Send appends to a signal stream. A signal is visible to the systems scheduled after the sender,
@@ -144,4 +123,49 @@ func SignalsOf[T any](s *World) []T {
 	}
 
 	return append([]T(nil), sig.items...)
+}
+
+// anySignal is a signal stream whose type the caller does not know.
+type anySignal interface {
+	inputTarget
+	outBuffer
+	schema() *SchemaEntry
+	// publish makes everything sent so far visible to receivers.
+	publish()
+	reset()
+}
+
+// signal is one intra-tick stream. Sends append to items; receivers see items[:visible]. The
+// world moves visible forward when a sending system returns, so a signal reaches only the systems
+// scheduled after its sender and a system never sees its own sends.
+type signal[T any] struct {
+	entry   *SchemaEntry
+	items   []T
+	visible int
+}
+
+func (s *signal[T]) schema() *SchemaEntry { return s.entry }
+func (s *signal[T]) senders() Senders     { return s.entry.From }
+func (s *signal[T]) mark() int            { return len(s.items) }
+func (s *signal[T]) publish()             { s.visible = len(s.items) }
+
+func (s *signal[T]) truncate(n int) {
+	clear(s.items[n:])
+	s.items = s.items[:n]
+}
+
+func (s *signal[T]) reset() {
+	s.truncate(0)
+	s.visible = 0
+}
+
+// admit takes a host-injected value. It is visible from the start of the tick.
+func (s *signal[T]) admit(_ Identity, body any, _ int) bool {
+	v, ok := inputBody[T](body)
+	if ok {
+		s.items = append(s.items, v)
+		s.visible = len(s.items)
+	}
+
+	return ok
 }

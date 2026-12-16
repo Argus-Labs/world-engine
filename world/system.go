@@ -7,73 +7,60 @@ import (
 	"slices"
 )
 
-// StageName names a stage. Stages give a world-wide run order that cuts across modules.
-type StageName string
-
-// accessSet is what a system's handle fields say it touches.
-type accessSet struct {
-	reads  []*SchemaEntry // components and singletons it reads
-	writes []*SchemaEntry // components and singletons it writes
-	sends  []*SchemaEntry
-	recvs  []*SchemaEntry
-	cmds   []*SchemaEntry
-	emits  []*SchemaEntry
-	pushes []*SchemaEntry
-	drains []*SchemaEntry
-	posts  []*SchemaEntry
-	// resources are the names of the derived resources it holds.
-	resources []string
-	entities  bool
-	reset     bool
+// System registers a system. Its handle fields are its dependencies and its access set; any other
+// field is configuration, taken from the supplied value and never changed afterwards.
+// Systems run by stage, then module, then manifest order.
+func System[S interface{ Run(Tick) }](template S) Part {
+	return systemPart[S]{template: template}
 }
 
-func addEntry(list []*SchemaEntry, entry *SchemaEntry) []*SchemaEntry {
-	if slices.Contains(list, entry) {
-		return list
+// Init registers a system that builds the state a run starts from. Init systems run at
+// startup, where they see Tick number 0, and again at the start of the tick after a Reset, before
+// that tick's systems. An Init system may hold table, singleton, Entities, Push, Res and Log
+// handles only: what it does is the run's starting state, and no one is there to receive a signal,
+// an event or a posted message from a world that is still being built. Init systems run in the
+// same order as systems do.
+func Init[S interface{ Run(Tick) }](template S) Part {
+	return systemPart[S]{template: template, init: true}
+}
+
+type systemPart[S interface{ Run(Tick) }] struct {
+	template S
+	init     bool
+}
+
+func (systemPart[S]) part() {}
+
+func (p systemPart[S]) install(b *worldBuilder, module moduleRef, stage *StageName) error {
+	pending := pendingSystem{
+		module:   module,
+		manifest: len(b.pending),
+		init:     p.init,
+		bind: func(s *World, name string) (*registeredSystem, error) {
+			return bindSystem(s, name, p.template, p.init)
+		},
 	}
 
-	return append(list, entry)
-}
-
-func (a *accessSet) addRead(e *SchemaEntry)  { a.reads = addEntry(a.reads, e) }
-func (a *accessSet) addWrite(e *SchemaEntry) { a.writes = addEntry(a.writes, e) }
-func (a *accessSet) addSend(e *SchemaEntry)  { a.sends = addEntry(a.sends, e) }
-func (a *accessSet) addRecv(e *SchemaEntry)  { a.recvs = addEntry(a.recvs, e) }
-func (a *accessSet) addCmd(e *SchemaEntry)   { a.cmds = addEntry(a.cmds, e) }
-func (a *accessSet) addEmit(e *SchemaEntry)  { a.emits = addEntry(a.emits, e) }
-func (a *accessSet) addPush(e *SchemaEntry)  { a.pushes = addEntry(a.pushes, e) }
-func (a *accessSet) addDrain(e *SchemaEntry) { a.drains = addEntry(a.drains, e) }
-func (a *accessSet) addPost(e *SchemaEntry)  { a.posts = addEntry(a.posts, e) }
-
-func addName(list []string, name string) []string {
-	if slices.Contains(list, name) {
-		return list
+	if stage != nil {
+		pending.stage, pending.staged = *stage, true
 	}
 
-	return append(list, name)
+	b.pending = append(b.pending, pending)
+
+	return nil
 }
 
-func overlaps(a, b []*SchemaEntry) bool {
-	for _, e := range a {
-		if slices.Contains(b, e) {
-			return true
-		}
-	}
+type registeredSystem struct {
+	name   string
+	module string
+	stage  StageName
+	typ    reflect.Type
+	access accessSet
+	ctx    *systemCtx
+	run    func(Tick)
 
-	return false
-}
-
-// conflicts reports whether two systems could not run at the same time: one writes what the other
-// reads or writes, one receives a signal the other sends, both send one signal or emit one event
-// (a stream's order is schedule order), both touch one queue or one derived resource, both post
-// messages (a tick numbers its posts across every outbox), or either spawns and destroys.
-func (a *accessSet) conflicts(b *accessSet) bool {
-	return a.entities || b.entities || (len(a.posts) > 0 && len(b.posts) > 0) ||
-		overlaps(a.writes, b.writes) || overlaps(a.writes, b.reads) || overlaps(b.writes, a.reads) ||
-		overlaps(a.sends, b.recvs) || overlaps(b.sends, a.recvs) ||
-		overlaps(a.sends, b.sends) || overlaps(a.emits, b.emits) ||
-		overlaps(a.pushes, b.pushes) || overlaps(a.pushes, b.drains) || overlaps(b.pushes, a.drains) ||
-		slices.ContainsFunc(a.resources, func(name string) bool { return slices.Contains(b.resources, name) })
+	// order keys: stage, then module, then position in the manifest
+	stageIdx, moduleIdx, manifestIdx int
 }
 
 // fieldBinder is implemented by every handle type.
@@ -134,99 +121,6 @@ func (b *systemBinder) addResource(res *resource) {
 	if !slices.Contains(b.ctx.resources, res) {
 		b.ctx.resources = append(b.ctx.resources, res)
 	}
-}
-
-type registeredSystem struct {
-	name   string
-	module string
-	stage  StageName
-	typ    reflect.Type
-	access accessSet
-	ctx    *systemCtx
-	run    func(Tick)
-
-	// order keys: stage, then module, then position in the manifest
-	stageIdx, moduleIdx, manifestIdx int
-}
-
-// ScheduledSystem describes one system in a world's schedule.
-type ScheduledSystem struct {
-	// Name is "<module>.<TypeName>".
-	Name   string
-	Module string
-	Stage  StageName
-	Type   reflect.Type
-
-	// The system's access set, as wire names.
-	Reads    []string
-	Writes   []string
-	Sends    []string
-	Recvs    []string
-	Commands []string
-	Emits    []string
-	// Pushes and Drains are the queues the system pushes to and drains.
-	Pushes []string
-	Drains []string
-	// Posts are the outboxes the system posts to.
-	Posts []string
-	// Resources are the derived resources the system holds.
-	Resources []string
-	// Entities is set when the system can spawn and destroy.
-	Entities bool
-	// Reset is set when the system can request a reset of the run.
-	Reset bool
-
-	// Wave groups adjacent systems whose access sets do not conflict. The world runs systems one
-	// after another whatever the wave; this is an analysis of what could run side by side.
-	Wave int
-}
-
-func names(entries []*SchemaEntry) []string {
-	out := make([]string, len(entries))
-	for i, e := range entries {
-		out[i] = e.Name
-	}
-
-	return out
-}
-
-func describeSystems(systems []*registeredSystem) []ScheduledSystem {
-	out := make([]ScheduledSystem, len(systems))
-	wave, waveStart := 0, 0
-
-	for i, sys := range systems {
-		for _, earlier := range systems[waveStart:i] {
-			if earlier.access.conflicts(&sys.access) {
-				wave++
-				waveStart = i
-
-				break
-			}
-		}
-
-		out[i] = ScheduledSystem{
-			Name:     sys.name,
-			Module:   sys.module,
-			Stage:    sys.stage,
-			Type:     sys.typ,
-			Reads:    names(sys.access.reads),
-			Writes:   names(sys.access.writes),
-			Sends:    names(sys.access.sends),
-			Recvs:    names(sys.access.recvs),
-			Commands: names(sys.access.cmds),
-			Emits:    names(sys.access.emits),
-			Pushes:   names(sys.access.pushes),
-			Drains:   names(sys.access.drains),
-			Posts:    names(sys.access.posts),
-			// A copy, like the lists above: the caller may keep and change what it is given.
-			Resources: slices.Clone(sys.access.resources),
-			Entities:  sys.access.entities,
-			Reset:     sys.access.reset,
-			Wave:      wave,
-		}
-	}
-
-	return out
 }
 
 // bindSystem builds a registeredSystem from a system value: it copies the value, fills in every
@@ -401,35 +295,6 @@ func (s *World) runSystem(sys *registeredSystem, tick Tick) error {
 
 	if sys.ctx.hasCmds {
 		s.endSystem()
-	}
-
-	return nil
-}
-
-// checkSignals enforces the two rules that make a lost signal a startup error: a system that
-// sends a signal must have a receiver scheduled after it, and a system that receives one must
-// have a sender scheduled before it unless the host may inject the signal.
-func checkSignals(systems []*registeredSystem) error {
-	for i, sys := range systems {
-		for _, sig := range sys.access.sends {
-			if !slices.ContainsFunc(systems[i+1:], func(later *registeredSystem) bool {
-				return slices.Contains(later.access.recvs, sig)
-			}) {
-				return fmt.Errorf("%w: %s sent by %s", ErrSignalNeverRead, sig.Name, sys.name)
-			}
-		}
-
-		for _, sig := range sys.access.recvs {
-			if sig.External {
-				continue
-			}
-
-			if !slices.ContainsFunc(systems[:i], func(earlier *registeredSystem) bool {
-				return slices.Contains(earlier.access.sends, sig)
-			}) {
-				return fmt.Errorf("%w: %s received by %s", ErrSignalNeverSent, sig.Name, sys.name)
-			}
-		}
 	}
 
 	return nil
