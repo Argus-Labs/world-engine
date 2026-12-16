@@ -149,6 +149,8 @@ namespace WorldEngine.World
         private readonly WireWriter _writer = new WireWriter();
 
         private ITransport? _transport;
+        private double _connectingSince;
+        private TimeSpan _requestTimeout = TimeSpan.FromSeconds(15);
         private SimulatedLatency? _latency;
         private InboundBudget _budget = InboundBudget.Default;
         private bool _writerBusy;
@@ -293,7 +295,18 @@ namespace WorldEngine.World
         /// </summary>
         public bool MayReconnect =>
             Status == SessionStatus.Disconnected
-            && (LastStreamEnd == StreamEnd.Closed || LastStreamEnd == StreamEnd.Unavailable);
+            && LastStreamEnd is StreamEnd.Closed or StreamEnd.Unavailable or StreamEnd.TimedOut;
+
+        /// <summary>
+        /// Maximum wait for the complete baseline or a command reply on one stream.
+        /// Poll checks after applying queued messages. Idle play has no deadline.
+        /// Defaults to 15 seconds. Use TimeSpan.Zero to disable.
+        /// </summary>
+        public TimeSpan RequestTimeout
+        {
+            get => _requestTimeout;
+            set => _requestTimeout = value >= TimeSpan.Zero ? value : throw new ArgumentOutOfRangeException(nameof(value));
+        }
 
         /// <summary>How many commands are waiting for a reply.</summary>
         public int PendingCommands => _pending.Count;
@@ -444,6 +457,7 @@ namespace WorldEngine.World
 
             _latency?.Clear();
             _transport = transport;
+            _connectingSince = Clock.Now;
             _stream++;
             _helloSeen = false;
             _baselineOpen = false;
@@ -530,12 +544,31 @@ namespace WorldEngine.World
                 }
             }
 
-            if (ReferenceEquals(transport, _transport) && Open && transport.IsClosed)
+            if (ReferenceEquals(transport, _transport) && Open)
             {
-                StreamEnded(transport.End);
+                if (transport.IsClosed) StreamEnded(transport.End);
+                else if (!FellBehind && RequestExpired() && inbound.IsEmpty)
+                {
+                    // A frame already queued behind the poll budget may hold the answer.
+                    // Also preserve a terminal status racing the deadline.
+                    transport.Close();
+                    if (inbound.IsEmpty)
+                    {
+                        var end = transport.End;
+                        StreamEnded(end is StreamEnd.Superseded or StreamEnd.Failed ? end : StreamEnd.TimedOut);
+                    }
+                }
             }
 
             return applied;
+        }
+
+        private bool RequestExpired()
+        {
+            if (_requestTimeout == TimeSpan.Zero) return false;
+            if (Status != SessionStatus.Live) return Clock.Now - _connectingSince >= _requestTimeout.TotalMilliseconds;
+            if (_pending.Count == 0) return false;
+            return Clock.Now - _pending[OldestPending()].Sent >= _requestTimeout.TotalMilliseconds;
         }
 
         /// <summary>
@@ -789,14 +822,16 @@ namespace WorldEngine.World
         /// Whether the next sequence number is <see cref="Window"/> or more above that of the oldest
         /// command without a reply.
         /// </summary>
-        private bool Backlog()
+        private bool Backlog() => _nextSeq - OldestPending() >= Window;
+
+        private ulong OldestPending()
         {
             while (_oldest < _nextSeq && !_pending.ContainsKey(_oldest))
             {
                 _oldest++;
             }
 
-            return _nextSeq - _oldest >= Window;
+            return _oldest;
         }
 
         private byte[] RentBuffer(int length)

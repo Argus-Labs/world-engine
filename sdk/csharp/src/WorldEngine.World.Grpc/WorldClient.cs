@@ -41,6 +41,8 @@ namespace WorldEngine.World.Grpc
             : this(auth, _ => GrpcChannel.ForAddress(address, new GrpcChannelOptions { MaxReceiveMessageSize = null })) { }
 
         public WorldAccount? Account => _grant?.Account;
+        /// <summary>Override the baseline and reply timeout of newly created sessions. Zero disables it.</summary>
+        public TimeSpan? RequestTimeout { get; set; }
         /// <summary>Bindings currently managed by this client, including reconnecting sessions.</summary>
         public IEnumerable<IWorldShard> Shards
         {
@@ -92,6 +94,7 @@ namespace WorldEngine.World.Grpc
             }
 
             var shard = new T();
+            if (RequestTimeout.HasValue) shard.Session.RequestTimeout = RequestTimeout.Value;
             if (_auth.GameId.Length != 0 && shard.GameId.Length != 0 && _auth.GameId != shard.GameId)
                 throw new InvalidOperationException("This shard belongs to a different game.");
 
@@ -185,7 +188,11 @@ namespace WorldEngine.World.Grpc
             switch (session.Status)
             {
                 case SessionStatus.Live:
-                    c.RetryDelay = 250;
+                    // Resume on the very next poll after an isolated interruption.
+                    // Repeated short-lived streams must still back off.
+                    if (c.StableAt == 0) c.StableAt = _clock.ElapsedMilliseconds + 1000;
+                    if (!c.Ready.Task.IsCompleted || _clock.ElapsedMilliseconds >= c.StableAt)
+                        c.RetryDelay = 0;
                     // A successful Subscribe doesn't prove that the retried unary Send worked.
                     if (session.PendingCommands == 0) c.Renewed = false;
                     c.Ready.TrySetResult(true);
@@ -194,11 +201,13 @@ namespace WorldEngine.World.Grpc
                 case SessionStatus.Syncing:
                     return;
                 case SessionStatus.Disconnected:
+                    if (!c.Ready.Task.IsCompleted && session.LastStreamEnd == StreamEnd.TimedOut)
+                        throw new TimeoutException("Timed out waiting for the initial World baseline.");
                     if (session.MayReconnect)
                     {
                         c.Release();
                         c.RetryAt = _clock.ElapsedMilliseconds + c.RetryDelay;
-                        c.RetryDelay = Math.Min(c.RetryDelay * 2, 10000);
+                        c.RetryDelay = c.RetryDelay == 0 ? 250 : Math.Min(c.RetryDelay * 2, 10000);
                         return;
                     }
                     if (c.Transport.EndStatus.StatusCode == StatusCode.Unauthenticated && _auth.CanRefresh)
@@ -283,6 +292,7 @@ namespace WorldEngine.World.Grpc
             internal GrpcChannel? Channel;
             internal GrpcTransport? Transport;
             internal long RetryAt;
+            internal long StableAt;
             internal int RetryDelay = 250;
             internal bool Renewed;
             internal bool WaitingForRenewal;
@@ -300,6 +310,7 @@ namespace WorldEngine.World.Grpc
 
             internal void Release()
             {
+                StableAt = 0;
                 Transport?.Dispose();
                 Transport = null;
                 Channel?.Dispose();

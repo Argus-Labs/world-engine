@@ -188,6 +188,14 @@ two-shard starter, pass a callback that maps each shard ID to its endpoint and c
 `world.ConnectAsync<ChatShard>(ct)` on the same client. The game and chat sessions
 share the account and have independent state.
 
+Each connection has 15 seconds to deliver a complete baseline. Each command
+gets the same time to receive its result on that connection. Set
+`world.RequestTimeout` before connecting, or `shard.Session.RequestTimeout`
+on a single session. `TimeSpan.Zero` disables the deadline. Idle sessions
+need no heartbeat for this check. A first baseline timeout fails the connect
+task. After a disconnect the client tries again on the next poll and backs
+off on repeated interruptions.
+
 The development profile uses the supplied player name. The Argus profile opens the
 system browser and exchanges the completed handoff for a game token. Use an HTTPS
 Argus service root, or HTTP on loopback for a test provider. To switch environments
@@ -355,10 +363,12 @@ payloads close the session without publishing a partial frame.
   function before each subscription, reconnect and command batch. Your app
   handles sign-in, caches the token and renews it before expiry. Return a token
   for the same player every time. Close the game before switching accounts.
-- `requestTimeoutMs` defaults to 15,000. It covers the first complete baseline
-  on each connection and the receipt of each command batch, including time
-  spent waiting on the token provider. It does not limit idle play or impose
-  a deadline on the simulation's reply. Set it to `0` to disable the timer.
+- `requestTimeoutMs` defaults to 15,000. It covers the complete baseline,
+  each upload (including the token provider), and the wait for each command's
+  result on that connection. A successful upload alone cannot complete the
+  command. Idle play has no deadline. Set it to `0` to disable the timers.
+  With reconnect enabled, the first retry is immediate. Repeated failures
+  back off, including connections that reopen but never answer a retried command.
 - Use `onFrame(tick, reset)` in the connection options for frame notifications.
   Discard cached visuals for old entity IDs when `reset` is true. This includes
   the first complete baseline after the shard changes stream epoch.

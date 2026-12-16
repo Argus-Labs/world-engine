@@ -62,6 +62,27 @@ namespace WorldEngine.World.Tests.Live
         }
 
         [Test]
+        public void TheFirstInterruptionReopensOnTheNextPollAndRetainsTheBinding()
+        {
+            using var host = LiveHost.Start();
+            int opened = 0;
+            using var client = new WorldClient(WorldAuth.DevPlayer("lee"), _ =>
+            {
+                opened++;
+                return GrpcChannel.ForAddress(host.Address);
+            }) { RequestTimeout = TimeSpan.FromSeconds(5) };
+            Wait(client, client.SignInAsync());
+            var shard = Wait(client, client.ConnectAsync<CombatShard>());
+            Assert.That(shard.Session.RequestTimeout, Is.EqualTo(TimeSpan.FromSeconds(5)));
+            shard.Session.SimulateDisconnect();
+            Pump(client, () => shard.Session.Status == SessionStatus.Disconnected);
+            client.Poll();
+            Assert.That(opened, Is.EqualTo(2));
+            Pump(client, () => shard.Session.Status == SessionStatus.Live);
+            Assert.That(Wait(client, client.ConnectAsync<CombatShard>()), Is.SameAs(shard));
+        }
+
+        [Test]
         public void ReplacedSessionDoesNotFightItsReplacement()
         {
             using var host = LiveHost.Start();

@@ -284,3 +284,62 @@ test("a replaced link drops transient input while replaying ordinary actions", {
   assert.equal(game.pendingCommands, 0);
   assert.ok(game.clock.commandLatencyMs > 0);
 });
+
+test("a successful upload cannot leave a command hanging on a silent subscription", { timeout: 2000 }, async t => {
+  const shard = server(t, { epoch: 1n, token: [1] });
+  const game = await connect({ devPlayer: "lee", signal: t.signal, requestTimeoutMs: 70 });
+  t.after(game.close);
+  const lost = assert.rejects(game.send({}), /timed out/);
+  assert.deepEqual(await shard.batch(), [1n]);
+  // Unrelated replies show the link is open but can't retire or extend this command.
+  const newer = game.send({});
+  assert.deepEqual(await shard.batch(), [2n]);
+  shard.reply(2n);
+  await newer;
+  await lost;
+  assert.equal(game.pendingCommands, 0);
+  assert.match((await game.closed)?.message ?? "", /timed out/);
+});
+
+test("a missing reply reconnects, expires controls and replays the original action once", { timeout: 3000 }, async t => {
+  const hello = { epoch: 1n, token: [1] };
+  const shard = server(t, hello, hello);
+  const game = await connect({ devPlayer: "lee", signal: t.signal, requestTimeoutMs: 80, reconnect: true });
+  t.after(game.close);
+  const control = assert.rejects(game.send({}, { retryOnReconnect: false }), /expired/);
+  const action = game.send({});
+  assert.deepEqual(await shard.batch(), [1n, 2n]);
+  await control;
+  assert.deepEqual(await shard.batch(), [2n]);
+  shard.reply(2n);
+  await action;
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(game.pendingCommands, 0);
+  assert.equal(shard.requests.length, 2);
+});
+
+test("an isolated drop retries immediately, flapping streams back off and stop", { timeout: 4000 }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  const hello = { epoch: 1n, token: [1] };
+  const shard = server(t, ...Array.from({ length: 8 }, () => hello));
+  const game = await connect({ devPlayer: "lee", reconnect: true, signal: t.signal, requestTimeoutMs: 0 });
+  t.after(game.close);
+  // No time passes while the first reconnection finishes.
+  shard.interrupt();
+  await flush();
+  assert.equal(shard.requests.length, 2);
+  for (let retry = 0; retry < 5; retry++) {
+    shard.interrupt();
+    await flush();
+    t.mock.timers.tick(250 * 2 ** retry - 1);
+    await flush();
+    assert.equal(shard.requests.length, 2 + retry);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(shard.requests.length, 3 + retry);
+  }
+  shard.interrupt();
+  assert.match((await game.closed)?.message ?? "", /STOPPING/);
+  assert.equal(shard.requests.length, 7);
+});
