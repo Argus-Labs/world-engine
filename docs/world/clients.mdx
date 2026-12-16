@@ -499,11 +499,17 @@ In Unity check the result's `Ok` property. See `examples/arena/client/threejs/ma
 and `examples/arena/client/unity/Arena.cs` for complete examples.
 
 For remote movement, set `interpolate` on `bindTable` or `views.Interpolate`
-in Unity. The adapters keep up to 32 poses per entity. On a steady link the
-view follows by one update interval. Jitter can add up to three ticks of
-delay. Playback speeds up or slows down to catch up without running ahead of
-the latest pose. A stationary row can resume without waiting through the
-whole pause again. Read discrete state directly from the current row.
+in Unity. The adapters keep up to 32 poses per entity. When the game renders
+faster than a steady stream of poses, playback targets one update interval
+of delay. At 20 updates per second this adds about 50 ms of presentation
+delay at both 30 and 60 fps.
+
+Jitter can add up to three ticks of delay. After a burst, the buffer
+gradually releases the extra history as delivery stabilizes. Playback
+never runs ahead of the newest pose, so a long interruption can leave
+the avatar still until updates resume. If the server omits stationary
+poses, the first new step plays without repeating the pause. Read
+discrete state directly from the current row.
 
 For a fixed delay, choose 1–30 ticks with `delayTicks` or `views.DelayTicks`.
 At 20 Hz, four ticks add 200 ms of presentation delay. After a teleport, call
@@ -513,8 +519,10 @@ At 20 Hz, four ticks add 200 ms of presentation delay. After a teleport, call
 
 For games that send poses as events, keep a `MotionBuffer` per remote avatar.
 Use the server tick to order poses and the same local clock in seconds for
-arrival and render time. The second argument to `SampleAt` is the duration
-of **one server tick**, independent of the render frame rate.
+arrival and render time. If you poll once per frame, pass the same frame
+time to both calls. If the transport records more precise arrival times,
+pass them through. The second argument to `SampleAt` is the duration of
+**one server tick**, independent of the render frame rate.
 
 ```csharp
 var poses = new MotionBuffer<Vector3>();

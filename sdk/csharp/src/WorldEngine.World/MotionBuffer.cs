@@ -10,7 +10,7 @@ namespace WorldEngine.World
         private readonly int _delay;
         private float _progress;
         private ulong _interval, _lastGap;
-        private double _arrival, _renderedArrival, _advanced, _lag, _jitter;
+        private double _arrival, _renderedArrival, _advanced, _lag, _jitter, _burstDelay;
         private double? _renderedAt;
         private bool _resumed;
 
@@ -33,7 +33,7 @@ namespace WorldEngine.World
             _interval = _lastGap = 0;
             _renderedAt = null;
             _resumed = false;
-            _advanced = _lag = _jitter = 0;
+            _advanced = _lag = _jitter = _burstDelay = 0;
         }
 
         /// <summary>Record a snapshot. Ignore late updates. Clear on an epoch change or teleport.</summary>
@@ -94,25 +94,19 @@ namespace WorldEngine.World
             if (maxDelayTicks < 1 || maxDelayTicks > 30) throw new ArgumentOutOfRangeException(nameof(maxDelayTicks));
             if (!HasSamples) throw new InvalidOperationException("Track a motion sample first.");
             ulong tick = _points[^1].Tick;
-            double age = Math.Max(0, (now - _arrival) / stepSeconds);
-            if (_delay != 0) return Sample(tick, age);
+            if (_delay != 0) return Sample(tick, Math.Max(0, (now - _arrival) / stepSeconds));
 
             double dt = Math.Max(0, (now - (_renderedAt ?? now)) / stepSeconds);
             double cadence = Cadence;
-            if (!_renderedAt.HasValue)
-                _jitter = Math.Clamp(_advanced - cadence, 0, 3) / 1.5;
-            else if (_advanced > 0 && !_resumed && _arrival > _renderedArrival)
-            {
-                double error = Math.Abs((_arrival - _renderedArrival) / stepSeconds - _advanced);
-                _jitter += (Math.Min(8, error) - _jitter) / 8;
-            }
+            bool rebase = dt > 2;
+            ObserveTiming(now, stepSeconds, cadence, dt, rebase);
+            double age = Math.Max(0, (now - _arrival) / stepSeconds);
 
             // Follow the source rate, varying playback speed by at most 25%.
             // Rebase after a long frame instead of carrying its debt forward.
             double limit = Math.Min(maxDelayTicks, cadence + 3);
-            bool rebase = dt > 2;
             double extra = rebase ? Math.Floor(2 * _jitter) : 1.5 * _jitter;
-            double target = Math.Min(limit, cadence + extra) - age;
+            double target = Math.Min(limit, cadence + Math.Max(extra, _burstDelay)) - age;
             double predicted = _lag + _advanced - dt;
             double adjustment = Math.Clamp((target - predicted) * .25, -dt * .25, dt * .25);
             double lag = !_renderedAt.HasValue || rebase ? target : predicted + adjustment;
@@ -122,6 +116,35 @@ namespace WorldEngine.World
             _renderedAt = now;
             _renderedArrival = _arrival;
             return Read(tick, -_lag);
+        }
+
+        private void ObserveTiming(double now, double stepSeconds, double cadence, double dt, bool rebase)
+        {
+            if (!_renderedAt.HasValue)
+            {
+                _jitter = Math.Clamp(_advanced - cadence, 0, 3) / 1.5;
+                return;
+            }
+
+            // A burst can arrive exactly on schedule in aggregate, hiding a stall.
+            // Keep half the backlog (at most 1.5 ticks) and shed half a tick per second.
+            if (_resumed || rebase) _burstDelay = 0;
+            else
+            {
+                _burstDelay = Math.Max(0, _burstDelay - dt * stepSeconds * .5);
+                if (_advanced >= cadence + 2 && dt < cadence)
+                    _burstDelay = Math.Max(_burstDelay, Math.Min(1.5, (_advanced - cadence) * .5));
+            }
+
+            if (_advanced == 0 || _resumed || _arrival <= _renderedArrival) return;
+            // Frame polling rounds arrivals up to the render time. Use the expected
+            // instant only when it falls strictly between polls. Retain precise timestamps.
+            double due = _renderedArrival + _advanced * stepSeconds;
+            if (_arrival == now && _advanced == cadence && dt < cadence &&
+                due > _renderedAt.Value + stepSeconds * 1e-5 && due < now)
+                _arrival = due;
+            double error = Math.Abs((_arrival - _renderedArrival) / stepSeconds - _advanced);
+            _jitter += (Math.Min(8, error) - _jitter) / 8;
         }
 
         /// <summary>Render relative to the newest received tick, including empty frames.</summary>

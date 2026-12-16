@@ -34,6 +34,42 @@ test("a stationary gap does not cost the first resumed step an extra second", ()
   assert.equal(render(poses, 1.2), 3);
 });
 
+test("polling between source ticks does not add jitter", () => {
+  for (const fps of [30, 75]) {
+    const poses = new MotionBuffer<number>();
+    let next = 0;
+    for (let frame = 0; frame < fps * 5; frame++) {
+      const now = frame / fps;
+      while (next <= frame * 20 / fps) {
+        poses.track(BigInt(next), next, now);
+        next++;
+      }
+      const x = render(poses, now);
+      if (frame > fps * 2) assert.ok(Math.abs(now * 20 - x - 1) < .01);
+    }
+  }
+});
+
+test("a delivery stall adds temporary headroom then returns to one tick", () => {
+  const poses = new MotionBuffer<number>();
+  let next = 0;
+  let previous = 0;
+  for (let frame = 0; frame <= 300; frame++) {
+    const now = frame / 60;
+    // Rendering continues during a 200 ms stall. Five poses arrive together.
+    while ((frame < 30 || frame >= 42) && next <= frame / 3) {
+      poses.track(BigInt(next), next, now);
+      next++;
+    }
+    const x = render(poses, now);
+    assert.ok(x >= previous && x <= next - 1);
+    const delay = now * 20 - x;
+    if (frame === 102) assert.ok(delay >= 1.5 && delay <= 2.5);
+    if (frame === 300) assert.ok(Math.abs(delay - 1) < .01);
+    previous = x;
+  }
+});
+
 test("steady motion stays one source tick behind and modest jitter cannot reverse or stall playback", () => {
   for (const jitter of [0, .02]) {
     const poses = new MotionBuffer<number>();

@@ -12,6 +12,7 @@ export class MotionBuffer<T> {
   private advanced = 0;
   private resumed = false;
   private jitter = 0;
+  private burstDelay = 0;
   private lag = 0;
 
   constructor(readonly delayTicks?: number) {
@@ -61,7 +62,7 @@ export class MotionBuffer<T> {
     this.interval = this.lastGap = this.progress = 0;
     this.renderedAt = undefined;
     this.resumed = false;
-    this.advanced = this.lag = this.jitter = 0;
+    this.advanced = this.lag = this.jitter = this.burstDelay = 0;
   }
 
   /** Pair with track. Render at the measured source cadence without extrapolating past the newest row. */
@@ -72,24 +73,18 @@ export class MotionBuffer<T> {
       throw new RangeError("Choose a maximum delay of 1–30 ticks");
     const latest = this.points.at(-1);
     if (!latest) return;
-    const age = Math.max(0, (now - this.arrival) / stepSeconds);
-    if (this.delayTicks !== undefined) return this.sample(latest.tick, age);
+    if (this.delayTicks !== undefined) return this.sample(latest.tick, Math.max(0, (now - this.arrival) / stepSeconds));
     const dt = this.renderedAt === undefined ? 0 : Math.max(0, (now - this.renderedAt) / stepSeconds);
     const cadence = this.interval || 1;
-    if (this.renderedAt === undefined) {
-      // A player entering on a burst has no previous render time. Start
-      // with the available history, then adapt as fresh poses arrive.
-      this.jitter = Math.max(0, Math.min(3, this.advanced - cadence)) / 1.5;
-    } else if (this.advanced > 0 && !this.resumed && this.arrival > this.renderedArrival) {
-      const error = Math.abs((this.arrival - this.renderedArrival) / stepSeconds - this.advanced);
-      this.jitter += (Math.min(8, error) - this.jitter) / 8;
-    }
+    const rebase = dt > 2;
+    this.observeTiming(now, stepSeconds, cadence, dt, rebase);
+    const age = Math.max(0, (now - this.arrival) / stepSeconds);
+
     // Advance at the source rate. Ease toward the target by varying playback
     // speed, instead of jumping a whole tick when measured jitter changes.
     const limit = Math.min(maxDelayTicks, cadence + 3);
-    const rebase = dt > 2;
     const extra = rebase ? Math.floor(2 * this.jitter) : 1.5 * this.jitter;
-    const target = Math.min(limit, cadence + extra) - age;
+    const target = Math.min(limit, cadence + Math.max(extra, this.burstDelay)) - age;
     const predicted = this.lag + this.advanced - dt;
     const adjustment = Math.max(-dt * .25, Math.min(dt * .25, (target - predicted) * .25));
     const lag = this.renderedAt === undefined || rebase ? target : predicted + adjustment;
@@ -99,6 +94,32 @@ export class MotionBuffer<T> {
     this.renderedAt = now;
     this.renderedArrival = this.arrival;
     return this.read(latest.tick, -this.lag);
+  }
+
+  private observeTiming(now: number, stepSeconds: number, cadence: number, dt: number, rebase: boolean) {
+    if (this.renderedAt === undefined) {
+      this.jitter = Math.max(0, Math.min(3, this.advanced - cadence)) / 1.5;
+      return;
+    }
+
+    // A burst can arrive exactly on schedule in aggregate, hiding a stall.
+    // Keep half the backlog (at most 1.5 ticks) and shed half a tick per second.
+    if (this.resumed || rebase) this.burstDelay = 0;
+    else {
+      this.burstDelay = Math.max(0, this.burstDelay - dt * stepSeconds * .5);
+      if (this.advanced >= cadence + 2 && dt < cadence)
+        this.burstDelay = Math.max(this.burstDelay, Math.min(1.5, (this.advanced - cadence) * .5));
+    }
+
+    if (!this.advanced || this.resumed || this.arrival <= this.renderedArrival) return;
+    // Frame polling rounds arrivals up to the render time. Use the expected
+    // instant only when it falls strictly between polls. Retain precise timestamps.
+    const due = this.renderedArrival + this.advanced * stepSeconds;
+    if (this.arrival === now && this.advanced === cadence && dt < cadence &&
+        due > this.renderedAt + stepSeconds * 1e-5 && due < now)
+      this.arrival = due;
+    const error = Math.abs((this.arrival - this.renderedArrival) / stepSeconds - this.advanced);
+    this.jitter += (Math.min(8, error) - this.jitter) / 8;
   }
 
   sample(tick: bigint, elapsedTicks: number, jitterTicks = 0): Sample<T> | undefined {

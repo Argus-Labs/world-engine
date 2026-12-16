@@ -42,6 +42,49 @@ namespace WorldEngine.World.Tests
             Assert.That(Render(poses, 1.2), Is.EqualTo(3));
         }
 
+        [TestCase(30)]
+        [TestCase(75)]
+        public void PollingBetweenSourceTicksDoesNotAddJitter(int fps)
+        {
+            var poses = new MotionBuffer<int>();
+            int next = 0;
+            for (int frame = 0; frame < fps * 5; frame++)
+            {
+                double now = (double)frame / fps;
+                while (next <= frame * 20 / fps)
+                {
+                    poses.Track((ulong)next, next, now);
+                    next++;
+                }
+                double x = Render(poses, now);
+                if (frame > fps * 2) Assert.That(now * 20 - x, Is.EqualTo(1).Within(.01));
+            }
+        }
+
+        [Test]
+        public void ADeliveryStallAddsTemporaryHeadroomThenReturnsToOneTick()
+        {
+            var poses = new MotionBuffer<int>();
+            int next = 0;
+            double previous = 0;
+            for (int frame = 0; frame <= 300; frame++)
+            {
+                double now = frame / 60d;
+                // Rendering continues during a 200 ms stall. Five poses arrive together.
+                while ((frame < 30 || frame >= 42) && next <= frame / 3)
+                {
+                    poses.Track((ulong)next, next, now);
+                    next++;
+                }
+                double x = Render(poses, now);
+                Assert.That(x, Is.InRange(previous, next - 1d));
+                double delay = now * 20 - x;
+                if (frame == 102) Assert.That(delay, Is.InRange(1.5, 2.5));
+                if (frame == 300) Assert.That(delay, Is.EqualTo(1).Within(.01));
+                previous = x;
+            }
+        }
+
         [TestCase(0)]
         [TestCase(.02)]
         public void PlaybackStaysSmoothAtSixtyFramesPerSecond(double jitter)
