@@ -479,8 +479,48 @@ in Unity for rows sent every four ticks. The adapters keep up to 32 samples
 per entity and interpolate by source tick. Choose 1–30 ticks of delay to cover
 the expected update interval and jitter. At 20 Hz, four ticks add 200 ms of
 presentation delay. After a teleport, call `views.snap(id)` or `views.Snap(id)`.
-Omit the delay for the original one-tick blend. Read discrete state directly
-from the current row.
+Omit the delay (zero in Unity) to adapt to the last sample interval and
+measured frame jitter. A fixed delay of one always blends over one tick.
+Read discrete state directly from the current row.
+
+### Local and remote views
+
+Use an owner-only component on the same entity as the public row. Pass its
+table as `owner` to `bindTable` or call `views.TrackOwnership<Local>(callback)`
+in Unity. The ownership callback runs when the object binds and when it
+changes hands. Use `renderOwner` or `RenderOwner` to render a prediction from
+the latest confirmed row. Only the other objects use `interpolate` or
+`Interpolate`. See both [Arena clients](https://github.com/Argus-Labs/world-engine/tree/main/examples/arena/client)
+for a complete example.
+
+After reconciling a moving avatar, immediately use the corrected pose for
+physics. To ease the visible change, keep one `PositionCorrection` per view.
+Call `Preserve(oldVisualPosition, correctedPosition, maxDistance)` and assign
+`Apply(position, deltaSeconds)` to the transform each frame. The Three.js
+version from `@argus-labs/world/three` uses `preserve` and `apply`, and updates
+the vector passed to `apply` in place. Supply a fresh position each frame.
+The default half-life is 60 ms. Clear the offset on teleports.
+
+### Inspect a connection
+
+Select the GameObject with `WorldRunner` during Play mode. Its Inspector shows
+each active shard, command latency, jitter, backlog and traffic totals. Set
+upload delay, download delay and jitter in milliseconds and click Apply. Reset
+removes those delays. Disconnect closes the transport so the usual reconnect
+logic runs. This affects only the selected runner's current shards.
+
+With a custom driver call `session.SimulateLatency(180, 40, 20, seed: 7)` or
+`session.SimulateDisconnect()` while polling. The simulator preserves order,
+delays new commands and holds received messages in the real inbound queue.
+It leaves handshake sends and reconnect resends immediate. The queue's
+ordinary age and byte limits still apply. Call `SimulateLatency(0, 0)` to
+flush and disable the simulator.
+
+`session.Clock` in C# and `game.clock` in TypeScript estimate the server tick
+from the last complete frame, elapsed time and half the observed reply time.
+That time includes command processing and polling. The estimate stops 250 ms
+ahead of the last frame and starts over on each new baseline. Use it only for
+presentation. The jitter estimate accounts for gaps between source ticks.
 
 ### Continuous controls
 

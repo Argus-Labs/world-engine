@@ -41,6 +41,15 @@ namespace WorldEngine.World.Grpc
             : this(auth, _ => GrpcChannel.ForAddress(address, new GrpcChannelOptions { MaxReceiveMessageSize = null })) { }
 
         public WorldAccount? Account => _grant?.Account;
+        /// <summary>Bindings currently managed by this client, including reconnecting sessions.</summary>
+        public IEnumerable<IWorldShard> Shards
+        {
+            get
+            {
+                foreach (var connection in _connections) yield return connection.Shard;
+            }
+        }
+
         public event Action<string, SessionStatus>? StatusChanged;
         /// <summary>A terminal error after connection. Initial failures also fault ConnectAsync.</summary>
         public event Action<string, Exception>? ConnectionFailed;

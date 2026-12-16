@@ -26,6 +26,22 @@ namespace WorldEngine.World.Tests
         }
 
         [Test]
+        public void AutomaticDelayFollowsCadenceAndNeverRewindsWhileJitterIncreases()
+        {
+            var motion = new MotionBuffer<int>();
+            motion.Push(1, 1);
+            motion.Push(5, 5);
+            Assert.That(motion.Sample(5, 2), Is.EqualTo((1, 5, .5f)));
+            Assert.That(motion.Sample(5, 2, 3), Is.EqualTo((1, 5, .5f)));
+            motion.Push(9, 9);
+            Assert.That(motion.Sample(9, 0, 1), Is.EqualTo((1, 5, .75f)));
+            motion.Clear();
+            motion.Push(999, 100);
+            motion.Push(1000, 101);
+            Assert.That(motion.Sample(1000, .5), Is.EqualTo((100, 101, .5f)));
+        }
+
+        [Test]
         public void ReconcileReplaysOnlyUnacknowledgedMovement()
         {
             var first = new TaskCompletionSource<Result>();

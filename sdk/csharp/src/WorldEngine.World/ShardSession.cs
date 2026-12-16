@@ -149,6 +149,7 @@ namespace WorldEngine.World
         private readonly WireWriter _writer = new WireWriter();
 
         private ITransport? _transport;
+        private SimulatedLatency? _latency;
         private InboundBudget _budget = InboundBudget.Default;
         private bool _writerBusy;
         private bool _applying;
@@ -181,10 +182,15 @@ namespace WorldEngine.World
             public TaskCompletionSource<Result> Waiting;
             public byte[] Message;
             public int Length;
+            public double Sent;
         }
 
-        public ShardSession(Schema schema)
+        public ShardSession(Schema schema) : this(schema, null) { }
+
+        /// <summary>Supply a monotonic millisecond clock for reproducible playback.</summary>
+        public ShardSession(Schema schema, Func<double>? milliseconds)
         {
+            Clock = new NetworkClock(milliseconds);
             Schema = schema ?? throw new ArgumentNullException(nameof(schema));
             State = new StateMirror(schema);
 
@@ -204,6 +210,14 @@ namespace WorldEngine.World
         public StateMirror State { get; }
 
         public SessionStatus Status { get; private set; }
+
+        public NetworkClock Clock { get; }
+
+        /// <summary>Bytes of inbound protocol messages before decoding, excluding transport headers.</summary>
+        public long ReceivedBytes { get; private set; }
+
+        /// <summary>Encoded command bytes including retries, excluding transport headers.</summary>
+        public long CommandBytes { get; private set; }
 
         /// <summary>Why the session is <see cref="SessionStatus.Faulted"/>.</summary>
         public string FaultReason { get; private set; } = "";
@@ -427,6 +441,7 @@ namespace WorldEngine.World
                 GiveUp(_transport);
             }
 
+            _latency?.Clear();
             _transport = transport;
             _stream++;
             _helloSeen = false;
@@ -504,8 +519,10 @@ namespace WorldEngine.World
             }
             else if (!FellBehind)
             {
+                if (_latency != null && Open) FlushCommands(transport, _latency, Clock.Now);
                 int budget = _budget.MaxMessagesPerPoll;
-                while (applied < budget && ReferenceEquals(transport, _transport) && Open && inbound.TryTake(out ReadOnlyMemory<byte> message))
+                while (applied < budget && ReferenceEquals(transport, _transport) && Open
+                    && (_latency == null || _latency.Ready(inbound)) && inbound.TryTake(out ReadOnlyMemory<byte> message))
                 {
                     Receive(message.Span);
                     applied++;
@@ -588,6 +605,7 @@ namespace WorldEngine.World
                 return;
             }
 
+            ReceivedBytes += message.Length;
             _applying = true;
             _applied = _stream;
             _deferred = null;
@@ -747,8 +765,13 @@ namespace WorldEngine.World
             message.CopyTo(kept);
 
             var waiting = new TaskCompletionSource<Result>();
-            _pending.Add(seq, new Pending { Waiting = waiting, Message = kept, Length = message.Length });
-            transport.Send(message);
+            _pending.Add(seq, new Pending { Waiting = waiting, Message = kept, Length = message.Length, Sent = Clock.Now });
+            if (_latency != null) _latency.Queue(seq, Clock.Now);
+            else
+            {
+                CommandBytes += message.Length;
+                transport.Send(message);
+            }
             return waiting.Task;
         }
 
@@ -811,6 +834,9 @@ namespace WorldEngine.World
 
                 if (_pending.TryGetValue(seq, out Pending pending))
                 {
+                    pending.Sent = Clock.Now;
+                    _pending[seq] = pending;
+                    CommandBytes += pending.Length;
                     transport.Send(new ReadOnlySpan<byte>(pending.Message, 0, pending.Length));
                     CommandResent?.Invoke(seq);
                 }
@@ -828,9 +854,38 @@ namespace WorldEngine.World
         /// </remarks>
         public void AbandonPending()
         {
+            _latency?.Clear();
             List<Exception>? errors = null;
             FailPending(ResultCode.Disconnected, "the application gave the command up", ref errors);
             Rethrow(errors);
+        }
+
+        /// <summary>
+        /// For playtests, delay outgoing commands and inbound polling with seeded jitter.
+        /// Keep polling normally. All-zero delays disable simulation. Changing the profile
+        /// releases queued sends first. Handshake and reconnect resends remain immediate.
+        /// </summary>
+        public void SimulateLatency(int uploadMs, int downloadMs, int jitterMs = 0, uint seed = 1)
+        {
+            if (uploadMs < 0 || uploadMs > 60000) throw new ArgumentOutOfRangeException(nameof(uploadMs));
+            if (downloadMs < 0 || downloadMs > 60000) throw new ArgumentOutOfRangeException(nameof(downloadMs));
+            if (jitterMs < 0 || jitterMs > 60000) throw new ArgumentOutOfRangeException(nameof(jitterMs));
+            if (_latency != null && _transport != null && Open) FlushCommands(_transport, _latency, double.PositiveInfinity);
+            _latency = uploadMs == 0 && downloadMs == 0 && jitterMs == 0
+                ? null : new SimulatedLatency(uploadMs, downloadMs, jitterMs, seed);
+        }
+
+        /// <summary>End only the current transport for a playtest. Normal reconnect rules apply.</summary>
+        public void SimulateDisconnect() => _transport?.Close();
+
+        private void FlushCommands(ITransport transport, SimulatedLatency latency, double now)
+        {
+            while (latency.Due(now, out ulong sequence))
+            {
+                if (!_pending.TryGetValue(sequence, out var pending)) continue;
+                CommandBytes += pending.Length;
+                transport.Send(pending.Message.AsSpan(0, pending.Length));
+            }
         }
 
         /// <summary>Closes the stream and fails the commands still waiting. The state is kept.</summary>
@@ -865,6 +920,9 @@ namespace WorldEngine.World
                 _buffers.Clear();
                 State.Ready = false;
                 State.Tick = 0;
+                Clock.Reset(0, 0);
+                ReceivedBytes = CommandBytes = 0;
+                _latency = null;
                 State.ForgetWatches();
                 State.Clear(notify: false);
             }
@@ -1326,6 +1384,7 @@ namespace WorldEngine.World
 
             _baselineOpen = false;
             State.Ready = true;
+            Clock.Reset(tick, TickRate);
             SetStatus(SessionStatus.Live);
             if (Interrupted)
             {
@@ -1376,6 +1435,8 @@ namespace WorldEngine.World
             }
 
             State.Tick = tick;
+            if (reset) Clock.Reset(tick, TickRate);
+            else Clock.Frame(tick);
 
             // Sections apply in field-number order, whatever order they arrived in.
             for (uint section = 2; section <= 6; section++)
@@ -1684,6 +1745,8 @@ namespace WorldEngine.World
             {
                 return;
             }
+
+            Clock.Reply(pending.Sent);
 
             // An observer's error does not stop the frame: the other replies are its commands' only
             // answer. Receive throws it once the frame is whole, and the stream goes on.

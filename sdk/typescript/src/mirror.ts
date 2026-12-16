@@ -8,6 +8,7 @@ import type {
   TableUpserts,
   TickFrame,
 } from "./proto/worldengine/world/v2/frame_pb.js";
+import { SessionClock, type NetworkClock } from "./clock.js";
 import { payloadChecks, payloadDepth, type Limits } from "./payload.js";
 
 export type Sample<T> = { previous: T; current: T; alpha: number };
@@ -34,6 +35,8 @@ class Rows<T> extends Map<bigint, T> {
   get elapsedTicks() {
     return this.clock.elapsedTicks();
   }
+
+  get jitterTicks() { return this.clock.networkClock.jitterTicks; }
 
   first(): T | undefined {
     return this.values().next().value;
@@ -122,7 +125,7 @@ class Rows<T> extends Map<bigint, T> {
 }
 
 export type TableView<T> = ReadonlyMap<bigint, T> &
-  Pick<Rows<T>, "first" | "only" | "sample" | "watch" | "tick" | "elapsedTicks">;
+  Pick<Rows<T>, "first" | "only" | "sample" | "watch" | "tick" | "elapsedTicks" | "jitterTicks">;
 
 // Decode a whole message before changing the visible state. One deferred
 // write per batch keeps memory proportional to the delta, not the world.
@@ -159,6 +162,8 @@ export class Mirror {
   tick?: bigint;
 
   tickRate = 0;
+  protected readonly timing: SessionClock;
+  get networkClock(): NetworkClock { return this.timing; }
   private frameTime = 0;
   protected readonly checks: ReturnType<typeof payloadChecks>;
   constructor(
@@ -167,6 +172,7 @@ export class Mirror {
     limits?: Limits,
   ) {
     this.checks = payloadChecks(limits);
+    this.timing = new SessionClock(now);
   }
 
   private decoder<T extends Message>(schema: GenMessage<T>) {
@@ -312,6 +318,7 @@ export class Mirror {
     this.waitingForBaseline = false;
     this.frameTime = this.now();
     this.tick = part.tick;
+    this.timing.baseline(part.tick, this.tickRate);
     this.publish();
   }
 
@@ -334,6 +341,8 @@ export class Mirror {
     this.frameTime = this.now();
     for (const table of this.tables.values()) table.begin(false);
     this.tick = frame.tick;
+    if (frame.reset) this.timing.baseline(frame.tick, this.tickRate);
+    else this.timing.frame(frame.tick);
     try {
       // Event handlers see the upserts. Replies observe the deletions too.
       for (const apply of writes) apply();

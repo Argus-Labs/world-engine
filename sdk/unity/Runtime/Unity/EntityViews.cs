@@ -15,16 +15,8 @@ namespace WorldEngine.World.Unity
         private sealed class View
         {
             public readonly GameObject Object;
-            public T Previous;
-            public T Current;
-            public double ChangedAt;
-
-            public View(GameObject obj, T row)
-            {
-                Object = obj;
-                Previous = Current = row;
-                ChangedAt = double.NegativeInfinity;
-            }
+            public bool? Owned;
+            public View(GameObject obj) => Object = obj;
         }
 
         private readonly WorldRunner _owner;
@@ -39,7 +31,10 @@ namespace WorldEngine.World.Unity
         private int _delay;
         private double _frameTime;
         private bool _clear;
-        private bool _baseline;
+        private Table? _owners;
+        private Func<Entity, bool>? _isOwner;
+        private Action<GameObject, bool>? _ownership;
+        private Action<GameObject, T, T, float>? _interpolate;
         private bool _disposed;
 
         internal EntityViews(WorldRunner owner, ShardSession session, Func<Entity, GameObject> create,
@@ -69,14 +64,44 @@ namespace WorldEngine.World.Unity
         }
 
         /// <summary>Optional per-frame callback with the view, previous row, current row and blend weight.</summary>
-        public Action<GameObject, T, T, float>? Interpolate { get; set; }
+        public Action<GameObject, T, T, float>? Interpolate
+        {
+            get => _interpolate;
+            set
+            {
+                bool toggled = (_interpolate == null) != (value == null);
+                _interpolate = value;
+                if (toggled) Reseed();
+            }
+        }
+
+        /// <summary>Use a table visible only to its owner to identify local entities.
+        /// The callback runs on binding and control changes. Local views skip interpolation.</summary>
+        public void TrackOwnership<TMarker>(Action<GameObject, bool> changed) where TMarker : struct
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(EntityViews<T>));
+            if (_owners != null) throw new InvalidOperationException("Already tracking ownership.");
+            var table = _session.State.Table<TMarker>();
+            _ownership = changed ?? throw new ArgumentNullException(nameof(changed));
+            _isOwner = entity => table.TryGet(entity, out _);
+            _owners = table;
+            _owners.AnyChange += OwnerChanged;
+            foreach (Entity entity in _table.Entities) _dirty.Add(entity);
+        }
+
+        private void OwnerChanged(Table table, Entity entity, RowChange change) => _dirty.Add(entity);
+
+        public bool IsOwner(Entity entity) => _isOwner?.Invoke(entity) == true;
+
+        /// <summary>Render a local avatar each frame using its latest confirmed row.</summary>
+        public Action<GameObject, T>? RenderOwner { get; set; }
 
         public int Count => _views.Count;
 
         /// <summary>The object for a visible entity, or null if there is no view.</summary>
         public GameObject? Get(Entity entity) => _views.TryGetValue(entity, out View view) ? view.Object : null;
 
-        /// <summary>Buffer sparse motion by 1–30 server ticks. Zero restores single-tick interpolation.</summary>
+        /// <summary>Set 1–30 ticks of delay. Zero uses the source interval and measured jitter.</summary>
         public int DelayTicks
         {
             get => _delay;
@@ -99,20 +124,20 @@ namespace WorldEngine.World.Unity
         private void Reseed()
         {
             _motion.Clear();
-            if (_delay == 0 || _disposed) return;
+            if (_interpolate == null || _disposed) return;
             foreach (Entity entity in _table.Entities) Record(entity);
         }
 
         private void Record(Entity entity)
         {
-            if (_delay == 0 || _disposed) return;
+            if (_interpolate == null || _disposed) return;
             if (!_table.TryGet(entity, out T row))
             {
                 _motion.Remove(entity);
                 return;
             }
             if (!_motion.TryGetValue(entity, out var buffer))
-                _motion[entity] = buffer = new MotionBuffer<T>(_delay);
+                _motion[entity] = buffer = _delay == 0 ? new MotionBuffer<T>() : new MotionBuffer<T>(_delay);
             buffer.Push(_session.State.Tick, row);
         }
 
@@ -130,7 +155,6 @@ namespace WorldEngine.World.Unity
         private void Invalidate() => _clear = true;
         private void Baseline()
         {
-            _baseline = true;
             _frameTime = Time.unscaledTimeAsDouble;
             Reseed();
         }
@@ -144,21 +168,21 @@ namespace WorldEngine.World.Unity
             {
                 Sync();
                 var render = Interpolate;
-                if (render == null || _disposed) return;
+                if (_disposed || (render == null && RenderOwner == null)) return;
                 double now = Time.unscaledTimeAsDouble;
                 foreach (var pair in _views)
                 {
                     View view = pair.Value;
-                    if (_motion.TryGetValue(pair.Key, out var buffer))
+                    if (view.Owned == true)
                     {
-                        var point = buffer.Sample(_session.State.Tick, (now - _frameTime) * _session.TickRate);
-                        render(view.Object, point.Previous, point.Current, point.Alpha);
+                        if (_table.TryGet(pair.Key, out T row)) RenderOwner?.Invoke(view.Object, row);
                         if (_disposed) return;
                         continue;
                     }
-                    float alpha = _session.TickRate == 0 ? 1 :
-                        Mathf.Clamp01((float)((now - view.ChangedAt) * _session.TickRate));
-                    render(view.Object, view.Previous, view.Current, alpha);
+                    if (render == null || !_motion.TryGetValue(pair.Key, out var buffer)) continue;
+                    var point = buffer.Sample(_session.State.Tick, (now - _frameTime) * _session.TickRate,
+                        _session.Clock.JitterTicks);
+                    render(view.Object, point.Previous, point.Current, point.Alpha);
                     if (_disposed) return;
                 }
             }
@@ -196,22 +220,23 @@ namespace WorldEngine.World.Unity
                     {
                         GameObject obj = _create(entity);
                         if (!obj) throw new InvalidOperationException("A view factory must return a GameObject.");
-                        view = new View(obj, row);
+                        view = new View(obj);
                         if (_disposed) { Release(view); return; }
                         _views[entity] = view;
                     }
-                    else
+                    bool owned = IsOwner(entity);
+                    if (_ownership != null && owned != view.Owned)
                     {
-                        view.Previous = _baseline ? row : view.Current;
-                        view.Current = row;
-                        view.ChangedAt = _baseline ? double.NegativeInfinity : Time.unscaledTimeAsDouble;
+                        if (view.Owned.HasValue) Snap(entity);
+                        view.Owned = owned;
+                        _ownership(view.Object, owned);
+                        if (_disposed) return;
                     }
                     _update(view.Object, row);
                 }
                 if (_disposed) return;
             }
             _dirty.Clear();
-            _baseline = false;
         }
 
         private void Release(View view)
@@ -239,7 +264,11 @@ namespace WorldEngine.World.Unity
             _session.BaselineApplied -= Baseline;
             _session.FrameApplied -= Frame;
             _motion.Clear();
-            Interpolate = null;
+            if (_owners != null) _owners.AnyChange -= OwnerChanged;
+            _isOwner = null;
+            _ownership = null;
+            _interpolate = null;
+            RenderOwner = null;
             _dirty.Clear();
             Clear();
         }

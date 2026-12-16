@@ -40,8 +40,20 @@ namespace WorldEngine.World.UnitySample
                     if (view == first && previous.Current == 100 && current.Current == 40 && alpha >= 0 && alpha <= 1)
                         blended = true;
                 };
+                // All rows are locally marked in this second binding. The first still interpolates.
+                using var local = runner.Bind<Health>(shard, _ => new GameObject("Local"), (_, _) => { });
+                local.TrackOwnership<Health>((_, _) => { });
+                bool predicted = false;
+                local.RenderOwner = (_, _) => predicted = true;
+                local.Interpolate = (_, _, _, _) => throw new Exception("Interpolated a locally owned row");
                 SampleMain.Say("SAMPLE views created " + views.Count);
                 await Pause();
+
+                if (!predicted || !local.IsOwner(ids[0])) throw new Exception("No local rendering");
+                var smoothing = new PositionCorrection();
+                smoothing.Preserve(Vector3.right * 4, Vector3.zero, 2);
+                if (smoothing.Apply(Vector3.zero, .05f, .05f) != Vector3.right)
+                    throw new Exception("Invalid presentation correction");
 
                 if (!(await shard.Combat.Attack(ids[0], 60)).Ok) throw new Exception("Update rejected");
                 await Pause();

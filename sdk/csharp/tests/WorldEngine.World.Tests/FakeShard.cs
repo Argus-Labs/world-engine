@@ -19,7 +19,8 @@ namespace WorldEngine.World.Tests
         public FakeShard(Func<TimeSpan>? clock = null)
         {
             _clock = clock;
-            Client = new CombatShard();
+            Client = clock == null ? new CombatShard() :
+                new CombatShard(new ShardSession(CombatSchema.Schema, () => clock().TotalMilliseconds));
         }
 
         /// <summary>The client under test, as generated code makes it.</summary>

@@ -1,5 +1,5 @@
 import { MotionBuffer } from "./motion.js";
-import type { Object3D } from "three";
+import { Vector3, type Object3D } from "three";
 import type { Sample, TableView } from "./mirror.js";
 
 export type ViewOptions<T, V extends Object3D> = {
@@ -7,7 +7,13 @@ export type ViewOptions<T, V extends Object3D> = {
   create: (entity: bigint, row: T) => V;
   /** Applied once on creation and whenever a new row is available. */
   update?: (view: V, row: T, entity: bigint) => void;
-  /** Buffer sparse motion by this many server ticks (1–30). */
+  /** An owner-only table whose keys identify locally controlled entities. */
+  owner?: Pick<TableView<unknown>, "has" | "watch">;
+  /** Called on initial binding and control changes. Locally controlled objects skip interpolation. */
+  ownership?: (view: V, local: boolean, entity: bigint) => void;
+  /** Render a predicted owner using its newest confirmed row instead of an interpolated pose. */
+  renderOwner?: (view: V, row: T, entity: bigint) => void;
+  /** Fixed delay in ticks (1–30). By default, follow the source interval and measured jitter. */
   delayTicks?: number;
   /** Called every render, after updates. */
   interpolate?: (view: V, sample: Sample<T>, entity: bigint) => void;
@@ -26,10 +32,11 @@ export function bindTable<T, V extends Object3D>(
 ) {
   const views = new Map<bigint, V>();
   const dirty = new Set<bigint>(table.keys());
+  const local = new Set<bigint>();
   const delay = options.delayTicks;
   const motion = new Map<bigint, MotionBuffer<T>>();
   function record(id: bigint) {
-    if (delay === undefined) return;
+    if (!options.interpolate) return;
     const row = table.get(id);
     if (row === undefined) {
       motion.delete(id);
@@ -45,8 +52,8 @@ export function bindTable<T, V extends Object3D>(
   if (delay !== undefined) {
     if (!Number.isInteger(delay) || delay < 1 || delay > 30)
       throw new RangeError("Choose a render delay of 1–30 ticks");
-    for (const id of dirty) record(id);
   }
+  for (const id of dirty) record(id);
   let reset = false;
   let disposed = false;
   const unsubscribe = table.watch((keys, invalidated) => {
@@ -62,7 +69,12 @@ export function bindTable<T, V extends Object3D>(
     }
   });
 
+  const unwatchOwner = options.owner?.watch((keys) => {
+    for (const id of keys ?? table.keys()) dirty.add(id);
+  });
+
   function remove(id: bigint, view: V) {
+    local.delete(id);
     views.delete(id);
     view.removeFromParent();
     options.release?.(view, id);
@@ -84,6 +96,7 @@ export function bindTable<T, V extends Object3D>(
     if (disposed) return;
     disposed = true;
     unsubscribe();
+    unwatchOwner?.();
     motion.clear();
     dirty.clear();
     clear();
@@ -104,6 +117,7 @@ export function bindTable<T, V extends Object3D>(
           if (view) remove(id, view);
           continue;
         }
+        const created = !view;
         if (!view) {
           view = options.create(id, row);
           if (disposed) {
@@ -113,14 +127,29 @@ export function bindTable<T, V extends Object3D>(
           views.set(id, view);
           parent.add(view);
         }
+        const owned = options.owner?.has(id) ?? false;
+        if (created || owned !== local.has(id)) {
+          if (owned) local.add(id);
+          else local.delete(id);
+          if (!created) {
+            motion.delete(id);
+            record(id);
+          }
+          options.ownership?.(view, owned, id);
+          if (disposed) return;
+        }
         options.update?.(view, row, id);
       }
       dirty.clear();
-      if (options.interpolate) {
+      if (options.interpolate || options.renderOwner) {
         for (const [id, view] of views) {
-          const sample =
-            delay === undefined ? table.sample(id) : motion.get(id)?.sample(table.tick, table.elapsedTicks);
-          if (sample) options.interpolate(view, sample, id);
+          if (local.has(id)) {
+            const row = table.get(id);
+            if (row !== undefined) options.renderOwner?.(view, row, id);
+            continue;
+          }
+          const sample = motion.get(id)?.sample(table.tick, table.elapsedTicks, table.jitterTicks);
+          if (sample) options.interpolate?.(view, sample, id);
         }
       }
     } catch (error) {
@@ -140,8 +169,26 @@ export function bindTable<T, V extends Object3D>(
       record(entity);
     },
     get: (entity: bigint) => views.get(entity),
+    isOwner: (entity: bigint) => local.has(entity),
     get size() {
       return views.size;
     },
   };
+}
+
+/** Position error belongs to the renderer. The simulation uses its reconciled pose immediately. */
+export class PositionCorrection {
+  private readonly offset = new Vector3();
+
+  preserve(before: Vector3, corrected: Vector3, maxDistance = Infinity) {
+    this.offset.subVectors(before, corrected).clampLength(0, Math.max(0, maxDistance));
+  }
+
+  /** Set position from the simulation before calling this once per render. */
+  apply(position: Vector3, deltaSeconds: number, halfLife = 0.06) {
+    this.offset.multiplyScalar(halfLife > 0 ? 0.5 ** (Math.max(0, deltaSeconds) / halfLife) : 0);
+    return position.add(this.offset);
+  }
+
+  clear() { this.offset.setScalar(0); }
 }

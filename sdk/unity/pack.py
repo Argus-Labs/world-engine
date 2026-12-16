@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory() as directory:
     # The Unity adapter depends only on the runtime and the transport.
     # The test project installs this archive just like an external game.
     shutil.copytree(root / "Runtime", runtime, ignore=shutil.ignore_patterns("*.meta"))
+    shutil.copytree(root / "Editor", package / "Editor", ignore=shutil.ignore_patterns("*.meta"))
     shutil.copy(root / "package.json", package)
     for folder, project in (("Core", "WorldEngine.World"), ("Grpc", "WorldEngine.World.Grpc")):
         for source in (root.parent / "csharp/src" / project).glob("*.cs"):

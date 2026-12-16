@@ -9,6 +9,7 @@ import { Mirror } from "./mirror.js";
 import type { Limits } from "./payload.js";
 
 export type { Message };
+export type { NetworkClock } from "./clock.js";
 export type { Sample, TableView } from "./mirror.js";
 export { ReplyCode };
 
@@ -33,7 +34,7 @@ export type ConnectOptions = {
 
 type Schema = { protocolEpoch: number; schemaHash: string; descriptor: string; limits?: Limits };
 type Command = { typeId: number; payload: Uint8Array; seq: bigint };
-type Pending = { command: Command; resolve: () => void; reject: (error: Error) => void };
+type Pending = { sent: number; command: Command; resolve: () => void; reject: (error: Error) => void };
 
 export class CommandError extends Error {
   constructor(
@@ -55,7 +56,10 @@ class Session extends Mirror {
 
   attach(send: (commands: Command[]) => Promise<void>) {
     this.transport = send;
-    this.queued = Array.from(this.pending.values(), (p) => p.command);
+    this.queued = Array.from(this.pending.values(), (p) => {
+      p.sent = this.timing.now();
+      return p.command;
+    });
     this.schedule();
   }
 
@@ -85,7 +89,7 @@ class Session extends Mirror {
       const seq = this.sequence++;
       return new Promise<void>((resolve, reject) => {
         const command = { seq, typeId, payload };
-        this.pending.set(seq, { command, resolve, reject });
+        this.pending.set(seq, { sent: this.timing.now(), command, resolve, reject });
         this.queued.push(command);
         this.schedule();
       });
@@ -102,8 +106,11 @@ class Session extends Mirror {
     });
   }
 
+  get pendingCommands() { return this.pending.size; }
+
   reply(result: Reply) {
     const pending = this.pending.get(result.seq);
+    if (pending) this.timing.reply(pending.sent);
     this.pending.delete(result.seq);
     if (result.code === ReplyCode.OK) pending?.resolve();
     else pending?.reject(new CommandError(result.code, result.message));
@@ -340,6 +347,8 @@ export async function openShard<T extends object>(
   return {
     ...game,
     ordered: session.ordered.bind(session),
+    clock: session.networkClock,
+    get pendingCommands() { return session.pendingCommands; },
     get tick() {
       return session.tick ?? 0n;
     },

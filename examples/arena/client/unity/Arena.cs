@@ -27,26 +27,18 @@ public sealed class Arena : MonoBehaviour
             var client = runner.Create(GameShard.Project, _ => Address, Player);
             await client.SignInAsync(destroyCancellationToken);
             var game = await client.ConnectAsync<GameShard>(destroyCancellationToken);
-            var seats = game.State.Table<Local>();
-            bool IsMine(Racer row) => seats.Count != 0 && seats.Rows[0].Side == row.Side;
             var movement = new Prediction<int, int>(game.Game.Move, (x, step, _) => x + step);
             game.Session.BaselineApplied += movement.Reset;
             game.Session.RunReset += movement.Reset;
             BuildTrack();
-            int confirmedX = 0;
             var views = runner.Bind<Racer>(game, _ => Shape(PrimitiveType.Sphere, Color.white),
-                (obj, row) =>
-                {
-                    bool mine = IsMine(row);
-                    if (mine) confirmedX = row.X;
-                    Paint(obj, mine ? new Color(.25f, .95f, .8f) : new Color(1, .42f, .28f));
-                });
-            views.DelayTicks = 4;
+                (obj, row) => obj.transform.position = new Vector3(row.X, .55f, 0));
+            views.TrackOwnership<Local>((obj, mine) =>
+                Paint(obj, mine ? new Color(.25f, .95f, .8f) : new Color(1, .42f, .28f)));
+            views.RenderOwner = (obj, row) =>
+                obj.transform.position = new Vector3(movement.Sample(row.X), .55f, 0);
             views.Interpolate = (obj, a, b, alpha) =>
-            {
-                float x = IsMine(b) ? movement.Sample(confirmedX) : Mathf.Lerp(a.X, b.X, alpha);
-                obj.transform.position = new Vector3(x, .55f, 0);
-            };
+                obj.transform.position = new Vector3(Mathf.Lerp(a.X, b.X, alpha), .55f, 0);
             _movement = movement;
             _game = game;
         }
