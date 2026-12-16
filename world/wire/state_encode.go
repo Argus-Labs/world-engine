@@ -57,8 +57,6 @@ const (
 	slotFree    = 1
 	slotAlive   = 2
 	slotRetired = 3
-
-	entityIndexShift = 32
 )
 
 var (

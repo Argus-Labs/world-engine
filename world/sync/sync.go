@@ -211,7 +211,7 @@ func (b *Builder) stageSync(t *table, ch *world.TableChange, tick world.TickNum)
 
 	for _, idx := range st.pending {
 		if st.flags[idx]&rowPending != 0 {
-			b.stageLatest(t, entityOf(idx, st.gens[idx]))
+			b.stageLatest(t, world.EntityFromSlot(idx, st.gens[idx]))
 		}
 	}
 
@@ -247,8 +247,4 @@ func (b *Builder) stageIfChanged(t *table, row world.Row) {
 		dst.drop(start)
 		st.settle(row.Entity)
 	}
-}
-
-func entityOf(index, generation uint32) world.Entity {
-	return world.Entity(uint64(index)<<32 | uint64(generation))
 }

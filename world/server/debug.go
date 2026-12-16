@@ -384,7 +384,7 @@ func (r *stateRenderer) entities(view world.StateView, resp *worldv2.GetStateRes
 		}
 
 		resp.Entities = append(resp.Entities, &worldv2.DebugEntity{
-			Id:     uint64(i)<<32 | uint64(slot.Generation),
+			Id:     uint64(world.EntityFromSlot(uint32(i), slot.Generation)),
 			Owner:  string(slot.Owner),
 			Parent: uint64(slot.Parent),
 		})

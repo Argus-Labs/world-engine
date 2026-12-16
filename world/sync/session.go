@@ -210,7 +210,7 @@ func (b *Builder) resync() {
 
 	for i := range b.view.EntitySlots() {
 		if slot := b.view.EntitySlot(i); slot.Alive {
-			b.track(entityOf(uint32(i), slot.Generation))
+			b.track(world.EntityFromSlot(uint32(i), slot.Generation))
 		}
 	}
 

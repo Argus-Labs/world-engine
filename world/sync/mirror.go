@@ -480,7 +480,7 @@ func (m *Mirror) applyFrame(frame *worldv2.TickFrame) error {
 	for _, del := range frame.GetDeletes() {
 		if t := m.tables[del.GetTypeId()]; t != nil {
 			for i, idx := range del.GetIndexes() {
-				t.remove(entityOf(idx, del.GetGenerations()[i]))
+				t.remove(world.EntityFromSlot(idx, del.GetGenerations()[i]))
 			}
 		}
 	}
@@ -567,7 +567,7 @@ func (m *Mirror) decodeUpserts(staged []stagedRow, upserts []*worldv2.TableUpser
 				return nil, fmt.Errorf("%w: table %s: %w", ErrMalformed, t.entry.Name, err)
 			}
 
-			staged = append(staged, stagedRow{table: t, entity: entityOf(idx[i], gen[i]), value: value})
+			staged = append(staged, stagedRow{table: t, entity: world.EntityFromSlot(idx[i], gen[i]), value: value})
 		}
 	}
 

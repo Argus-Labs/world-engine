@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/argus-labs/world-engine/world"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -11,8 +12,8 @@ import (
 func TestSyncStateReleasesLongBuffersOnDeleteShrinkAndClear(t *testing.T) {
 	t.Parallel()
 
-	e1 := entityOf(0, 1)
-	e2 := entityOf(1, 1)
+	e1 := world.EntityFromSlot(0, 1)
+	e2 := world.EntityFromSlot(1, 1)
 
 	big := bytes.Repeat([]byte("a"), inlineMax+128)
 	big2 := bytes.Repeat([]byte("b"), inlineMax+64)

@@ -386,7 +386,7 @@ func (c *storeColumns) slot(i int) world.EntitySlot {
 	}
 
 	if len(c.parentIndex) > 0 {
-		slot.Parent = entityOf(c.parentIndex[i], c.parentGens[i])
+		slot.Parent = world.EntityFromSlot(c.parentIndex[i], c.parentGens[i])
 	}
 
 	if len(c.seqs) > 0 {
@@ -510,11 +510,6 @@ func (s *Snapshot) readQueue(parent *Reader) {
 	s.queues[id] = &queue
 }
 
-// entityOf returns the entity with the given slot index and generation.
-func entityOf(index, generation uint32) world.Entity {
-	return world.Entity(uint64(index)<<entityIndexShift | uint64(generation))
-}
-
 // Tick returns the number of the last tick the state includes.
 func (s *Snapshot) Tick() world.TickNum {
 	return s.tick
@@ -575,7 +570,7 @@ func (s *Snapshot) LoadTable(entry *world.SchemaEntry, into *world.TableLoader) 
 	}
 
 	for i, row := range table.rows {
-		e := entityOf(table.indexes[i], table.generations[i])
+		e := world.EntityFromSlot(table.indexes[i], table.generations[i])
 
 		if err := bound.Codec.DecodeStored(row, into.Append(e)); err != nil {
 			return fmt.Errorf("%w: table %s, row %d (%s): %w", ErrSnapshot, entry.Name, i, e, err)
