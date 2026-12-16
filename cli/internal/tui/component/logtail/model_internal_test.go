@@ -2,13 +2,13 @@ package logtail
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/rotisserie/eris"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -190,7 +190,7 @@ func TestTailModel_DebugResult_PrintsError(t *testing.T) {
 
 	m := newModel(context.Background(), true, stubExtras())
 
-	next, cmd := m.Update(actionResultMsg{err: eris.New("world is not paused")})
+	next, cmd := m.Update(actionResultMsg{err: errors.New("world is not paused")})
 	assert.NotNil(t, cmd)
 
 	out, ok := next.(*model)

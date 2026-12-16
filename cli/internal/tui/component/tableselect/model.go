@@ -48,12 +48,9 @@ const (
 
 // InitialModel creates a new Model with the given columns, rows and default cursor.
 func InitialModel(prompt string, columns []string, rows [][]string, defaultIndex int) *Model {
-	if defaultIndex < 0 {
-		defaultIndex = 0
-	}
-
-	if defaultIndex >= len(rows) && len(rows) > 0 {
-		defaultIndex = len(rows) - 1
+	defaultIndex = max(defaultIndex, 0)
+	if len(rows) > 0 {
+		defaultIndex = min(defaultIndex, len(rows)-1)
 	}
 
 	// Compute column widths from content with sane caps (based on all rows).
@@ -106,68 +103,79 @@ func InitialModel(prompt string, columns []string, rows [][]string, defaultIndex
 
 func (m *Model) Init() tea.Cmd { return nil }
 
-// Update handles user input and updates the model state accordingly.
-//
-//nolint:nestif // Common complexity in bubbletea update.
+// Update handles user input and terminal resize messages.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if keyMsg, ok := msg.(tea.KeyMsg); ok {
-		switch keyMsg.String() {
-		case "up", "k":
-			if m.Cursor > 0 {
-				m.Cursor--
-				m.refreshTableRows()
-			}
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.legend.SetWidth(msg.Width)
+		return m, nil
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+	default:
+		return m, nil
+	}
+}
 
-			m.NumericBuf = ""
-		case "down", "j":
-			if m.Cursor < len(m.Rows)-1 {
-				m.Cursor++
-				m.refreshTableRows()
-			}
-
-			m.NumericBuf = ""
-		case "left", "h":
-			m.pageLeft()
-			m.NumericBuf = ""
-		case "right", "l":
-			m.pageRight()
-			m.NumericBuf = ""
-		case "enter":
-			m.finalized = true
-			return m, tea.Quit
-		case "esc":
-			m.Aborted = true
-			return m, tea.Quit
-		case "ctrl+c":
-			m.Canceled = true
-			return m, tea.Quit
-		case "backspace":
-			if len(m.NumericBuf) > 0 {
-				m.NumericBuf = m.NumericBuf[:len(m.NumericBuf)-1]
-				m.applyNumericBuf()
-			}
-		default:
-			// Extra hotkey lookup (e.g. "r" → "reload"). Wins before the
-			// digit-handling branch so single-letter hotkeys aren't swallowed.
-			if m.legend.HandleToggle(keyMsg, len(m.ExtraKeys) > 0) {
-				return m, nil
-			}
-
-			if action, ok := m.matchExtraKey(keyMsg); ok {
-				m.HotkeyAction = action
-				m.finalized = true
-
-				return m, tea.Quit
-			}
-			// digits handling.
-			if keyMsg.Type == tea.KeyRunes && len(keyMsg.Runes) > 0 {
-				r := keyMsg.Runes[0]
-				if unicode.IsDigit(r) {
-					m.NumericBuf += string(r)
-					m.applyNumericBuf()
-				}
-			}
+func (m *Model) handleKey(keyMsg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch keyMsg.String() {
+	case "up", "k":
+		if m.Cursor > 0 {
+			m.Cursor--
+			m.refreshTableRows()
 		}
+
+		m.NumericBuf = ""
+	case "down", "j":
+		if m.Cursor < len(m.Rows)-1 {
+			m.Cursor++
+			m.refreshTableRows()
+		}
+
+		m.NumericBuf = ""
+	case "left", "h":
+		m.pageLeft()
+		m.NumericBuf = ""
+	case "right", "l":
+		m.pageRight()
+		m.NumericBuf = ""
+	case "enter":
+		m.finalized = true
+		return m, tea.Quit
+	case "esc":
+		m.Aborted = true
+		return m, tea.Quit
+	case "ctrl+c":
+		m.Canceled = true
+		return m, tea.Quit
+	case "backspace":
+		if len(m.NumericBuf) > 0 {
+			m.NumericBuf = m.NumericBuf[:len(m.NumericBuf)-1]
+			m.applyNumericBuf()
+		}
+	default:
+		return m.handleDefaultKey(keyMsg)
+	}
+
+	return m, nil
+}
+
+func (m *Model) handleDefaultKey(keyMsg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Extra hotkey lookup (e.g. "r" → "reload"). Wins before the
+	// digit-handling branch so single-letter hotkeys aren't swallowed.
+	if m.legend.HandleToggle(keyMsg, len(m.ExtraKeys) > 0) {
+		return m, nil
+	}
+
+	if action, ok := m.matchExtraKey(keyMsg); ok {
+		m.HotkeyAction = action
+		m.finalized = true
+
+		return m, tea.Quit
+	}
+
+	if keyMsg.Type == tea.KeyRunes && len(keyMsg.Runes) > 0 && unicode.IsDigit(keyMsg.Runes[0]) {
+		m.NumericBuf += string(keyMsg.Runes[0])
+		m.applyNumericBuf()
 	}
 
 	return m, nil
@@ -255,17 +263,18 @@ func (m *Model) applyNumericBuf() {
 	}
 
 	if n, err := strconv.Atoi(m.NumericBuf); err == nil {
-		if n < 1 {
-			n = 1
-		}
-
-		if n > len(m.Rows) {
-			n = len(m.Rows)
-		}
-
+		n = min(max(n, 1), len(m.Rows))
 		m.Cursor = n - 1
 		m.refreshTableRows()
 	}
+}
+
+func (m *Model) pageSize() int {
+	if m.PageSize <= 0 {
+		return DefaultPageSize
+	}
+
+	return m.PageSize
 }
 
 // pageLeft moves the selection one full page to the left (previous page), preserving row offset.
@@ -274,7 +283,8 @@ func (m *Model) pageLeft() {
 		return
 	}
 
-	within := m.Cursor % m.PageSize
+	pageSize := m.pageSize()
+	within := m.Cursor % pageSize
 
 	start := m.currentPageStart()
 	if start == 0 {
@@ -283,12 +293,9 @@ func (m *Model) pageLeft() {
 		return
 	}
 
-	newStart := max(start-m.PageSize, 0)
-
-	pageLen := min(m.PageSize, len(m.Rows)-newStart)
-	if within >= pageLen {
-		within = pageLen - 1
-	}
+	newStart := max(start-pageSize, 0)
+	pageLen := min(pageSize, len(m.Rows)-newStart)
+	within = min(within, pageLen-1)
 
 	m.Cursor = newStart + within
 	m.refreshTableRows()
@@ -300,20 +307,19 @@ func (m *Model) pageRight() {
 		return
 	}
 
-	within := m.Cursor % m.PageSize
+	pageSize := m.pageSize()
+	within := m.Cursor % pageSize
 	start := m.currentPageStart()
 
-	newStart := start + m.PageSize
+	newStart := start + pageSize
 	if newStart >= len(m.Rows) {
 		// Already at last page.
 		m.refreshTableRows()
 		return
 	}
 
-	pageLen := min(m.PageSize, len(m.Rows)-newStart)
-	if within >= pageLen {
-		within = pageLen - 1
-	}
+	pageLen := min(pageSize, len(m.Rows)-newStart)
+	within = min(within, pageLen-1)
 
 	m.Cursor = newStart + within
 	m.refreshTableRows()
@@ -321,20 +327,13 @@ func (m *Model) pageRight() {
 
 // currentPageStart returns the starting index of the current page.
 func (m *Model) currentPageStart() int {
-	if m.PageSize <= 0 {
-		return 0
-	}
-
-	return (m.Cursor / m.PageSize) * m.PageSize
+	pageSize := m.pageSize()
+	return (m.Cursor / pageSize) * pageSize
 }
 
 // currentPageIndex returns the current page index (0-based).
 func (m *Model) currentPageIndex() int {
-	if m.PageSize <= 0 {
-		return 0
-	}
-
-	return m.Cursor / m.PageSize
+	return m.Cursor / m.pageSize()
 }
 
 // totalPages returns the total number of pages (>= 1 when rows exist, else 1).
@@ -343,7 +342,7 @@ func (m *Model) totalPages() int {
 		return 1
 	}
 
-	return ((len(m.Rows) - 1) / m.PageSize) + 1
+	return ((len(m.Rows) - 1) / m.pageSize()) + 1
 }
 
 // refreshTableRows updates the visible rows for the current page and syncs the table cursor.
@@ -352,17 +351,11 @@ func (m *Model) refreshTableRows() {
 		m.tbl.SetRows(nil)
 		return
 	}
-	// Clamp cursor within bounds.
-	if m.Cursor < 0 {
-		m.Cursor = 0
-	}
 
-	if m.Cursor >= len(m.Rows) {
-		m.Cursor = len(m.Rows) - 1
-	}
+	m.Cursor = min(max(m.Cursor, 0), len(m.Rows)-1)
 
 	start := m.currentPageStart()
-	end := min(start+m.PageSize, len(m.Rows))
+	end := min(start+m.pageSize(), len(m.Rows))
 
 	visible := make([]table.Row, 0, end-start)
 	for i := start; i < end; i++ {
@@ -391,18 +384,11 @@ func computeColumnWidths(columns []string, rows [][]string, maxColWidth int) []i
 
 		for _, r := range rows {
 			if ci < len(r) {
-				w := lipgloss.Width(r[ci])
-				if w > maxw {
-					maxw = w
-				}
+				maxw = max(maxw, lipgloss.Width(r[ci]))
 			}
 		}
 
-		if maxw > maxColWidth {
-			maxw = maxColWidth
-		}
-
-		widths[ci+1] = maxw
+		widths[ci+1] = min(maxw, maxColWidth)
 	}
 
 	return widths

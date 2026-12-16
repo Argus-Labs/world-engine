@@ -2,13 +2,14 @@
 package logtail
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/status"
 	tuikeys "github.com/argus-labs/world-engine/cli/internal/tui/kit/keys"
@@ -87,15 +88,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case logLineMsg:
 		line := status.LogLine(msg)
-
-		label := line.InstanceName
-		if label == "" {
-			label = line.ShardID
-		}
-
-		if label == "" {
-			label = line.Source
-		}
+		label := cmp.Or(line.InstanceName, line.ShardID, line.Source)
 
 		return m, tea.Println(m.fit(formatShardLine(label, m.labelColor(label), line.Line)))
 
@@ -109,7 +102,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case streamEndedMsg:
 		var cmds []tea.Cmd
-		if msg.Err != nil && !eris.Is(msg.Err, context.Canceled) {
+		if msg.Err != nil && !errors.Is(msg.Err, context.Canceled) {
 			cmds = append(cmds, tea.Println(fmt.Sprintf("Error tailing shard logs: %v", msg.Err)))
 		}
 

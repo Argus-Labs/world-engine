@@ -150,7 +150,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.flushToFit()
 		}
 	case collapseMsg:
-		return m.finish(msg.section, msg.summary, msg.failed).flushToFit()
+		m.finish(msg.section, msg.summary, msg.failed)
+		return m.flushToFit()
 	}
 
 	return m, nil
@@ -159,18 +160,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // finish marks a section done and appends its summary line below its rows,
 // which stay visible. Unknown sections — already finished and committed to
 // scrollback — are ignored.
-func (m Model) finish(sectionID, summary string, failed bool) Model {
+func (m Model) finish(sectionID, summary string, failed bool) {
 	i, ok := m.sectionByID[sectionID]
 	if !ok {
-		return m
+		return
 	}
 
 	sec := &m.sections[i]
 	sec.finished = true
 	sec.summary = summary
 	sec.failed = failed
-
-	return m
 }
 
 // upsert appends row under id in section, or updates it in place if that id

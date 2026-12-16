@@ -36,12 +36,14 @@ const (
 // gap where one box's border could visually merge with the next. With Plain
 // progress there's no program; each section prints one summary line.
 type Dashboard struct {
-	p      *tea.Program // nil with Plain progress
-	plain  io.Writer    // Plain progress's output; nil for the live box
-	done   chan struct{}
-	ctx    context.Context //nolint:containedctx // shared across every Run call in this dashboard's lifetime so Ctrl+C cancels active and subsequent sections
-	nextID atomic.Int64
-	once   sync.Once
+	p       *tea.Program // nil with Plain progress
+	plain   io.Writer    // Plain progress's output; nil for the live box
+	plainMu sync.Mutex   // serializes concurrent Box.Run writes in Plain mode
+	done    chan struct{}
+	ctx     context.Context //nolint:containedctx // shared across every Run call in this dashboard's lifetime so Ctrl+C cancels active and subsequent sections
+	cancel  context.CancelFunc
+	nextID  atomic.Int64
+	once    sync.Once
 }
 
 // Box is an opened section; opening it before Run fixes its place in the order.
@@ -74,7 +76,7 @@ func Start(ctx context.Context, progress Progress) *Dashboard {
 		close(done)
 	}()
 
-	return &Dashboard{p: p, done: done, ctx: dctx}
+	return &Dashboard{p: p, done: done, ctx: dctx, cancel: cancel}
 }
 
 // send passes msg to the live box; Plain progress has none.
@@ -93,6 +95,10 @@ func (d *Dashboard) Complete() {
 	d.once.Do(func() {
 		d.send(tea.Quit())
 		<-d.done
+
+		if d.cancel != nil {
+			d.cancel()
+		}
 	})
 }
 
@@ -147,7 +153,9 @@ func (b *Box) Run(
 			icon = style.CrossIcon.Render()
 		}
 
+		b.d.plainMu.Lock()
 		fmt.Fprintf(b.d.plain, "%s: %s%s\n", b.title, icon, summary)
+		b.d.plainMu.Unlock()
 	}
 
 	if isCanceled(opErr) {

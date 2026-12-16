@@ -2,9 +2,10 @@ package logtail
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
@@ -33,56 +34,21 @@ func Run(
 	extras []ExtraAction,
 ) error {
 	if openStream == nil {
-		return eris.New("openStream cannot be nil")
+		return errors.New("openStream cannot be nil")
 	}
 
 	for {
-		tailCtx, cancel := context.WithCancel(ctx)
-
-		linesCh := make(chan status.LogLine, 256)
-
-		streamErrCh := make(chan error, 1)
-		go func() {
-			streamErrCh <- openStream(tailCtx, linesCh)
-		}()
-
-		m := newModel(ctx, onReload != nil, extras)
-
-		prog := program.NewTeaProgram(m, tea.WithContext(ctx))
-		go pumpLogLines(prog, linesCh, streamErrCh)
-
-		final, runErr := prog.Run()
-
-		cancel() // stop this attempt's stream regardless of why we're here
-
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		if runErr != nil {
-			return eris.Wrap(runErr, "run log tail view")
-		}
-
-		out, ok := final.(*model)
-		if !ok {
-			return eris.New("failed to cast tail model")
+		out, err := runOnce(ctx, openStream, onReload != nil, extras)
+		if err != nil {
+			return err
 		}
 
 		switch {
 		case out.canceled:
 			return context.Canceled
 		case out.reload:
-			rerr := onReload(ctx, out.purge)
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-
-			if rerr != nil {
-				if clierr.ShouldPrint(rerr) {
-					printer.Errorf("Reload failed: %v\n", rerr)
-				}
-			} else {
-				printer.Infoln("✓ Reload complete — resuming tail")
+			if err := handleReload(ctx, onReload, out.purge); err != nil {
+				return err
 			}
 			// loop reopens the log stream against any new container
 		default:
@@ -91,10 +57,76 @@ func Run(
 	}
 }
 
+func runOnce(
+	ctx context.Context,
+	openStream StreamFn,
+	canReload bool,
+	extras []ExtraAction,
+) (*model, error) {
+	tailCtx, cancel := context.WithCancel(ctx)
+	linesCh := make(chan status.LogLine, 256)
+	streamErrCh := make(chan error, 1)
+
+	go func() {
+		streamErrCh <- openStream(tailCtx, linesCh)
+	}()
+
+	m := newModel(tailCtx, canReload, extras)
+	prog := program.NewTeaProgram(m, tea.WithContext(ctx))
+	pumpDone := make(chan struct{})
+
+	go func() {
+		defer close(pumpDone)
+
+		pumpLogLines(prog, linesCh, streamErrCh)
+	}()
+
+	final, runErr := prog.Run()
+
+	// Cancel the stream and wait for the pump goroutine to exit before returning
+	// (and before any reload opens a new stream).
+	cancel()
+	<-pumpDone
+
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	if runErr != nil {
+		return nil, fmt.Errorf("run log tail view: %w", runErr)
+	}
+
+	out, ok := final.(*model)
+	if !ok {
+		return nil, errors.New("failed to cast tail model")
+	}
+
+	return out, nil
+}
+
+func handleReload(ctx context.Context, onReload func(ctx context.Context, purge bool) error, purge bool) error {
+	rerr := onReload(ctx, purge)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if rerr != nil {
+		if clierr.ShouldPrint(rerr) {
+			printer.Errorf("Reload failed: %v\n", rerr)
+		}
+
+		return nil
+	}
+
+	printer.Infoln("✓ Reload complete — resuming tail")
+
+	return nil
+}
+
 // pumpLogLines forwards lines from a StreamFn's output channel into prog
 // until the stream closes it, then delivers the stream's terminal error.
-// Safe to keep running past prog.Run() returning: Program.Send becomes a
-// no-op once the Program has exited.
+// Program.Send becomes a no-op once the Program has exited, so pumpLogLines
+// drains promptly once tailCtx is canceled and openStream closes linesCh.
 func pumpLogLines(prog *tea.Program, linesCh <-chan status.LogLine, streamErrCh <-chan error) {
 	for line := range linesCh {
 		prog.Send(logLineMsg(line))

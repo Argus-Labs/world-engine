@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,4 +108,36 @@ func TestPlainPrintsSummaries(t *testing.T) {
 
 	// The failure summary carries the measured time, so it isn't pinned.
 	require.Regexp(t, `^Build: ✗ failed \(\d+s\) — see error below\nShards: ✓ reloaded\n$`, out.String())
+}
+
+// Concurrent Box.Run calls in Plain mode must not race on the shared [io.Writer].
+func TestPlainConcurrentRunsAreRaceFree(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	d := Start(t.Context(), Plain)
+	defer d.Complete()
+
+	d.plain = &out
+
+	var wg sync.WaitGroup
+
+	const n = 8
+
+	for i := range n {
+		box := d.Open(fmt.Sprintf("Step-%d", i))
+
+		wg.Go(func() {
+			_ = box.Run(
+				func(context.Context, Session) error { return nil },
+				func(time.Duration) string { return "ok" },
+			)
+		})
+	}
+
+	wg.Wait()
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Len(t, lines, n)
 }
