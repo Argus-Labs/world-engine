@@ -673,16 +673,26 @@ type mutableJWKSServer struct {
 	down    atomic.Bool
 	delay   atomic.Int64 // nanoseconds
 
-	mu   sync.Mutex
-	keys []map[string]string
+	mu      sync.Mutex
+	keys    []map[string]string
+	onFetch func(req *http.Request)
 }
 
 func newMutableJWKSServer(t *testing.T, keys ...map[string]string) *mutableJWKSServer {
 	t.Helper()
 
 	server := &mutableJWKSServer{keys: keys}
-	server.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		server.fetches.Add(1)
+
+		server.mu.Lock()
+		hook := server.onFetch
+		snapshot := append([]map[string]string(nil), server.keys...)
+		server.mu.Unlock()
+
+		if hook != nil {
+			hook(req)
+		}
 
 		if d := time.Duration(server.delay.Load()); d > 0 {
 			time.Sleep(d)
@@ -693,15 +703,17 @@ func newMutableJWKSServer(t *testing.T, keys ...map[string]string) *mutableJWKSS
 			return
 		}
 
-		server.mu.Lock()
-		snapshot := append([]map[string]string(nil), server.keys...)
-		server.mu.Unlock()
-
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": snapshot})
 	}))
 	t.Cleanup(server.Close)
 
 	return server
+}
+
+func (s *mutableJWKSServer) setOnFetch(fn func(req *http.Request)) {
+	s.mu.Lock()
+	s.onFetch = fn
+	s.mu.Unlock()
 }
 
 func (s *mutableJWKSServer) setKeys(keys ...map[string]string) {
@@ -824,4 +836,131 @@ func TestArgusAuthenticatorCoalescesConcurrentRotationRefreshes(t *testing.T) {
 
 	require.Equal(t, int64(1), server.fetches.Load()-before, "concurrent callers must share one JWKS fetch")
 	require.Less(t, elapsed, unknownKIDRefreshEvery/2, "coalesced rotation must not wait out cooldown")
+}
+
+// TestArgusAuthenticatorStaleInFlightFetchNeverRefusesRotatedKey: if an unknown-KID fetch already
+// snapshot the pre-rotation JWKS before Argus Auth rotated keys, a valid rotated-key caller that
+// joined that in-flight fetch must never be refused as CodeUnauthenticated; it waits for a fresh
+// post-arrival fetch (or gets CodeUnavailable if its own deadline expires first).
+func TestArgusAuthenticatorStaleInFlightFetchNeverRefusesRotatedKey(t *testing.T) {
+	t.Parallel()
+
+	pubA, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	pubB, privB, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	_, junk, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+
+	keyA, keyB := ed25519JWK("key-a", pubA), ed25519JWK("key-b", pubB)
+	server := newMutableJWKSServer(t, keyA)
+	authenticator, err := newArgusAuthenticator(server.URL, "argus/example", zerolog.Nop(), refreshOptions{
+		refreshUnknownKIDEvery: 80 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	t.Cleanup(authenticator.Close)
+
+	// Hold the first on-demand fetch after it snapshots pre-rotation keys [keyA], rotate to
+	// [keyA, keyB], then let a rotated key-b caller join that stale in-flight fetch.
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+
+	var firstFetch atomic.Bool
+
+	server.setOnFetch(func(_ *http.Request) {
+		if firstFetch.CompareAndSwap(false, true) {
+			close(inFlight)
+			<-release
+		}
+	})
+
+	junkReq := requestWithBearer(t, signGameTokenWithKID(t, junk, "junk-kid", gameClaims("mallory")))
+	junkErr := make(chan error, 1)
+
+	go func() {
+		_, authErr := authenticator.Authenticate(t.Context(), junkReq)
+		junkErr <- authErr
+	}()
+
+	<-inFlight
+
+	// Argus Auth rotates keys while the leader's fetch already captured the pre-rotation JWKS.
+	server.setKeys(keyA, keyB)
+
+	type rotatedResult struct {
+		id  world.Identity
+		err error
+	}
+
+	rotatedReq := requestWithBearer(t, signGameTokenWithKID(t, privB, "key-b", gameClaims("player-b")))
+	rotatedDone := make(chan rotatedResult, 1)
+
+	go func() {
+		id, authErr := authenticator.Authenticate(t.Context(), rotatedReq)
+		rotatedDone <- rotatedResult{id: id, err: authErr}
+	}()
+
+	// Let player-b join the stale in-flight call, then release the stale pre-rotation response.
+	time.Sleep(25 * time.Millisecond)
+	close(release)
+
+	requireUnauthenticated(t, <-junkErr)
+
+	got := <-rotatedDone
+	require.NoError(t, got.err, "follower on a stale pre-rotation fetch must retry, never return Unauthenticated")
+	require.Equal(t, world.PlayerIdentity("player-b"), got.id)
+}
+
+// TestArgusAuthenticatorLeaderRespectsContextCancel: cancelling the leader's request context
+// during a slow JWKS fetch returns promptly instead of blocking until jwksTimeout.
+func TestArgusAuthenticatorLeaderRespectsContextCancel(t *testing.T) {
+	t.Parallel()
+
+	pubA, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	_, junk, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+
+	server := newMutableJWKSServer(t, ed25519JWK("key-a", pubA))
+	authenticator := startArgus(t, server.URL)
+
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+
+	t.Cleanup(func() { close(release) })
+
+	server.setOnFetch(func(req *http.Request) {
+		select {
+		case <-inFlight:
+		default:
+			close(inFlight)
+		}
+
+		select {
+		case <-release:
+		case <-req.Context().Done():
+		}
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	slowReq := requestWithBearer(t, signGameTokenWithKID(t, junk, "slow-kid", gameClaims("player-x")))
+	done := make(chan error, 1)
+	start := time.Now()
+
+	go func() {
+		_, authErr := authenticator.Authenticate(ctx, slowReq)
+		done <- authErr
+	}()
+
+	<-inFlight
+	cancel()
+
+	authErr := <-done
+	elapsed := time.Since(start)
+
+	require.Error(t, authErr)
+	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(authErr), "error: %v", authErr)
+	require.Less(t, elapsed, jwksTimeout/2, "canceled leader must return promptly instead of waiting out jwksTimeout")
 }

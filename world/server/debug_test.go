@@ -489,7 +489,10 @@ func TestStepCancelsPromptlyOnShutdownAndRPCCancel(t *testing.T) {
 	t.Run("rpc cancel", func(t *testing.T) {
 		t.Parallel()
 
-		mods := game(1)
+		var ran atomic.Int32
+
+		slowTick := world.Module("slow", world.System(slowStepSystem{ran: &ran}))
+		mods := game(1, slowTick)
 		opts := options(t, t.TempDir(), mods)
 		opts.Debug = true
 
@@ -501,10 +504,28 @@ func TestStepCancelsPromptlyOnShutdownAndRPCCancel(t *testing.T) {
 		defer closeDebug()
 
 		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		stepErr := make(chan error, 1)
+
+		go func() {
+			_, err := debug.Step(ctx, request(&worldv2.StepRequest{Ticks: 10_000}))
+			stepErr <- err
+		}()
+
+		require.Eventually(t, func() bool { return ran.Load() >= 3 }, 5*time.Second, time.Millisecond)
+
+		start := time.Now()
+
 		cancel()
 
-		_, err := debug.Step(ctx, request(&worldv2.StepRequest{Ticks: 10_000}))
-		requireCode(t, connect.CodeCanceled, err)
+		requireCode(t, connect.CodeCanceled, <-stepErr)
+
+		// Follow-up Pause through d.between proves the server-side Step loop itself aborted.
+		_, err := debug.Pause(t.Context(), request(&worldv2.PauseRequest{}))
+		require.NoError(t, err)
+		assert.Less(t, time.Since(start), 5*time.Second)
+		assert.Less(t, ran.Load(), int32(10_000))
 	})
 
 	t.Run("server shutdown", func(t *testing.T) {
