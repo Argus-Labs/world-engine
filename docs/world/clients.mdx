@@ -640,3 +640,41 @@ of nil for priority. The value is a head start in ticks. Older updates catch
 up even when higher-priority objects move continuously. Only the latest
 value of a waiting row travels. Changes of visibility, removal and new
 baselines invalidate obsolete work.
+
+### Apply a batch on the server
+
+Store a `session.InputCursor` on the player in an owner-only component.
+Send the sequence of the first input and a `world.List` of consecutive
+steps. In the command's `session.PlayerCmds.Each` handler, apply the batch
+with the current tick, the cursor, the catch-up window and the game's step:
+
+```go
+return session.ApplyInputs(t, cursor, 10, cmd.First, cmd.Steps, func(input Steering) {
+    move(player, input)
+})
+```
+
+Advance the client from the confirmed pose and `cursor.Through` in the same
+frame. Duplicate prefixes are free. The server refills the window by one
+step per tick. It leaves excess steps pending for the next batch. If the
+game decides a valid step has no effect, return normally from the callback
+to acknowledge it.
+
+### Check an interaction at the displayed tick
+
+For a moving trigger, register `world.Component[physics.CircleHistory]()` as
+private and record its center and radius every tick. Each instance remembers
+32 ticks and follows the entity through a snapshot restore. Clear it when a
+teleport invalidates the earlier locations.
+
+```go
+pose, ok := history.At(t, cmd.Viewed, 250*time.Millisecond)
+if ok && pose.Overlaps(playerPosition, playerRadius) {
+    collect()
+}
+```
+
+`Viewed` is the source tick the player saw. The server supplies both the
+time limit and the player's position. The query rejects future, missing and
+expired samples. Use `IntersectsSweep(start, end, radius)` to test a swept
+circle. Both tests leave current physics untouched.
