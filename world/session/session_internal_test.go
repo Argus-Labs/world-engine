@@ -588,3 +588,158 @@ func TestClientSessionConcurrentSendGoodbyeAndClose(t *testing.T) {
 	require.NoError(t, cs2.Close())
 	require.NoError(t, srv.Shutdown(t.Context()))
 }
+
+// TestRegisterCancelsSupersededSessionBeforePublishingOpen: register must cancel the replaced
+// session under s.mu before inserting the replacement into s.sessions or s.inbox so the tick loop
+// cannot Poll and attach the replacement while the superseded session's context is still live.
+func TestRegisterCancelsSupersededSessionBeforePublishingOpen(t *testing.T) {
+	t.Parallel()
+
+	shard, err := world.New(world.Module("supersede-register"))
+	require.NoError(t, err)
+
+	schema, err := wire.Reflect(shard.Schema())
+	require.NoError(t, err)
+
+	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
+	require.NoError(t, err)
+
+	builder, err := worldsync.NewBuilder(shard, catalog)
+	require.NoError(t, err)
+
+	srv, err := New(Options{
+		Catalog:       catalog,
+		Builder:       builder,
+		Authenticator: DevAuthenticator{},
+		TickRate:      20,
+	})
+	require.NoError(t, err)
+
+	id := world.PlayerIdentity("alice")
+	hash := catalog.SchemaHash()
+	hello := &worldv2.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
+
+	s1 := srv.newSession(t.Context(), id)
+	defer s1.close()
+
+	require.NoError(t, srv.register(s1, hello))
+	srv.Poll()
+
+	s2 := srv.newSession(t.Context(), id)
+	defer s2.close()
+
+	// Wrap s1.cancel to observe srv.sessions and srv.inbox at the exact moment register cancels s1.
+	// Both must still reflect s1 (and not yet contain s2's arrivalOpen) when s1 is cancelled.
+	var (
+		cancelCalled    bool
+		sessionAtCancel *session
+		s2InInbox       bool
+	)
+
+	origCancel := s1.cancel
+	s1.cancel = func(cause error) {
+		cancelCalled = true
+		sessionAtCancel = srv.sessions[id]
+
+		for _, a := range srv.inbox {
+			if a.kind == arrivalOpen && a.sess == s2 {
+				s2InInbox = true
+			}
+		}
+
+		origCancel(cause)
+	}
+
+	require.NoError(t, srv.register(s2, hello))
+
+	assert.True(t, cancelCalled, "register must cancel the superseded session")
+	assert.Same(t, s1, sessionAtCancel, "s1 must be cancelled before s.sessions[id] switches to s2")
+	assert.False(t, s2InInbox, "s1 must be cancelled before arrivalOpen(s2) is appended to s.inbox")
+	require.Error(t, s1.ctx.Err())
+	require.ErrorIs(t, context.Cause(s1.ctx), errSuperseded)
+
+	srv.mu.Lock()
+	gotSession := srv.sessions[id]
+	foundOpen := false
+
+	for _, a := range srv.inbox {
+		if a.kind == arrivalOpen && a.sess == s2 {
+			foundOpen = true
+		}
+	}
+
+	srv.mu.Unlock()
+
+	assert.Same(t, s2, gotSession)
+	assert.True(t, foundOpen)
+}
+
+// TestPublishSkipsSupersededSessionBeforeDetach: defense-in-depth — even if a superseded session
+// has not yet been detached from the builder and its context is still uncancelled, Publish must
+// deliver frames only to the identity's live session (t.live[id]).
+func TestPublishSkipsSupersededSessionBeforeDetach(t *testing.T) {
+	t.Parallel()
+
+	shard, err := world.New(world.Module("supersede-publish"))
+	require.NoError(t, err)
+
+	schema, err := wire.Reflect(shard.Schema())
+	require.NoError(t, err)
+
+	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
+	require.NoError(t, err)
+
+	builder, err := worldsync.NewBuilder(shard, catalog)
+	require.NoError(t, err)
+
+	srv, err := New(Options{
+		Catalog:       catalog,
+		Builder:       builder,
+		Authenticator: DevAuthenticator{},
+		TickRate:      20,
+	})
+	require.NoError(t, err)
+
+	id := world.PlayerIdentity("alice")
+
+	s1 := srv.newSession(t.Context(), id)
+	defer s1.close()
+
+	s2 := srv.newSession(t.Context(), id)
+	defer s2.close()
+
+	now := time.Now()
+	srv.tick.attach(s1, now)
+	srv.tick.attach(s2, now)
+
+	require.True(t, s1.attached)
+	require.True(t, s2.attached)
+	require.Same(t, s1, srv.tick.bySyncID[s1.syncID])
+	require.Same(t, s2, srv.tick.bySyncID[s2.syncID])
+	require.Same(t, s2, srv.tick.live[id])
+	require.NoError(t, s1.ctx.Err())
+
+	s1Before := len(s1.queue)
+	s2Before := len(s2.queue)
+
+	res, err := shard.Tick()
+	require.NoError(t, err)
+
+	res.Replies = []world.Reply{{Sender: id, Seq: 1, Code: world.CodeOK}}
+
+	srv.Committed(res.Tick, nil)
+
+	frames, err := builder.Build(res)
+	require.NoError(t, err)
+	require.Len(t, frames, 2, "builder must emit a frame for both attached sessions of the identity")
+
+	srv.Publish(res.Tick, frames)
+
+	assert.Len(t, s1.queue, s1Before, "superseded session must not receive published frames")
+	assert.Len(t, s2.queue, s2Before+1, "live session must receive the published frame")
+
+	srv.tick.detach(s1)
+	assert.Same(t, s2, srv.tick.live[id])
+	srv.tick.detach(s2)
+	assert.Nil(t, srv.tick.live[id])
+}

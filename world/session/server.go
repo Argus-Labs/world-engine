@@ -546,15 +546,19 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 	sess.queue = append(sess.queue, outbound{msg: Message{Data: data}, at: time.Now()})
 	sess.ready <- struct{}{}
 
+	// Cancel the superseded session under s.mu before publishing sess into s.sessions and s.inbox.
+	// That establishes a happens-before edge between previous.ctx cancellation and the tick loop's
+	// Poll/attach of sess, so the old session cannot publish frames alongside its replacement.
+	// session.end acquires neither s.mu nor sess.mu.
+	if previous != nil {
+		previous.end(errSuperseded)
+	}
+
 	s.sessions[sess.identity] = sess
 	s.inbox = append(s.inbox, arrival{kind: arrivalOpen, sess: sess})
 	s.handlers.Add(1)
 	s.stats.opened.Add(1)
 	s.mu.Unlock()
-
-	if previous != nil {
-		previous.end(errSuperseded)
-	}
 
 	return nil
 }

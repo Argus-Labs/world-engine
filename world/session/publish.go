@@ -34,7 +34,7 @@ func (s *Server) Publish(tick world.TickNum, frames []sync.Frame) {
 
 	for i := range frames {
 		sess := t.bySyncID[frames[i].Session]
-		if sess == nil || sess.ctx.Err() != nil {
+		if sess == nil || t.live[sess.identity] != sess || sess.ctx.Err() != nil {
 			continue
 		}
 

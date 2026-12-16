@@ -43,6 +43,7 @@ func publishGrid(tb testing.TB, players int) (*Server, *world.World, []*session)
 		tb.Cleanup(client.close)
 		client.syncID = key
 		srv.tick.bySyncID[key] = client
+		srv.tick.live[id] = client
 		clients[i] = client
 	}
 
