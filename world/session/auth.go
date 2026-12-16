@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog"
-	"golang.org/x/time/rate"
 
 	"github.com/argus-labs/world-engine/internal/playerauth"
 	"github.com/argus-labs/world-engine/world"
@@ -114,19 +114,28 @@ const (
 	jwksTimeout = 3 * time.Second
 )
 
+type refreshCall struct {
+	done chan struct{}
+	err  error
+}
+
 // ArgusAuthenticator authenticates game tokens issued by Argus Auth for one game. It re-fetches
 // Argus Auth's JWKS in the background so keys added or rotated after startup are trusted, and
 // keys retired from the JWKS stop being trusted. Close stops the background refresh goroutine.
 type ArgusAuthenticator struct {
 	parser     *jwt.Parser
 	keyfunc    keyfunc.Keyfunc
-	refresh    func(context.Context) error
+	refresh    func() error
 	signatures *signatureCache
-	// refreshes paces the fetches set off by tokens with unknown key IDs: see
-	// unknownKIDRefreshEvery.
-	refreshes *rate.Limiter
-	log       zerolog.Logger
-	cancel    context.CancelFunc
+	// refreshMu coalesces and paces on-demand JWKS fetches set off by tokens with unknown key IDs:
+	// concurrent callers share one in-flight fetch, and consecutive fetches are at least
+	// refreshEvery apart.
+	refreshMu    sync.Mutex
+	refreshEvery time.Duration
+	lastFetch    time.Time
+	inFlight     *refreshCall
+	log          zerolog.Logger
+	cancel       context.CancelFunc
 }
 
 var _ Authenticator = (*ArgusAuthenticator)(nil)
@@ -199,29 +208,122 @@ func (a *ArgusAuthenticator) key(ctx context.Context) jwt.Keyfunc {
 			return key, err
 		}
 
-		if err := a.awaitFetch(ctx); err != nil {
-			return nil, fmt.Errorf("%w: waiting for a refresh: %w", errKeysUnavailable, err)
-		}
-
-		if key, err = local(token); !errors.Is(err, jwkset.ErrKeyNotFound) {
-			return key, err
-		}
-
-		if err := a.refresh(ctx); err != nil {
-			return nil, fmt.Errorf("%w: %w", errKeysUnavailable, err)
-		}
-
-		return local(token)
+		return a.refreshKey(ctx, local, token)
 	}
 }
 
-// awaitFetch waits up to keyWait for a token's turn to set off a JWKS fetch. A turn further off
-// is refused at once.
-func (a *ArgusAuthenticator) awaitFetch(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, keyWait)
+// refreshKey coalesces concurrent unknown-KID lookups onto a single in-flight JWKS fetch and
+// paces consecutive fetches by refreshEvery, bounded by keyWait.
+func (a *ArgusAuthenticator) refreshKey(
+	ctx context.Context, local jwt.Keyfunc, token *jwt.Token,
+) (any, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, keyWait)
 	defer cancel()
 
-	return a.refreshes.Wait(ctx)
+	for {
+		call, wait, key, err := a.tryStartRefresh(waitCtx, local, token)
+		if call != nil {
+			return a.awaitInFlight(waitCtx, call, local, token)
+		}
+
+		if wait == 0 {
+			return key, err
+		}
+
+		if err := waitCooldown(waitCtx, wait); err != nil {
+			return nil, fmt.Errorf("%w: waiting for a refresh: %w", errKeysUnavailable, err)
+		}
+	}
+}
+
+// tryStartRefresh joins an in-flight refresh, returns a cooldown wait, or executes a fresh fetch.
+func (a *ArgusAuthenticator) tryStartRefresh(
+	waitCtx context.Context, local jwt.Keyfunc, token *jwt.Token,
+) (*refreshCall, time.Duration, any, error) {
+	a.refreshMu.Lock()
+
+	if call := a.inFlight; call != nil {
+		a.refreshMu.Unlock()
+
+		return call, 0, nil, nil
+	}
+
+	if key, err := local(token); !errors.Is(err, jwkset.ErrKeyNotFound) {
+		a.refreshMu.Unlock()
+
+		return nil, 0, key, err
+	}
+
+	if err := waitCtx.Err(); err != nil {
+		a.refreshMu.Unlock()
+
+		return nil, 0, nil, fmt.Errorf("%w: waiting for a refresh: %w", errKeysUnavailable, err)
+	}
+
+	if !a.lastFetch.IsZero() {
+		if wait := a.refreshEvery - time.Since(a.lastFetch); wait > 0 {
+			a.refreshMu.Unlock()
+
+			return nil, wait, nil, nil
+		}
+	}
+
+	call := &refreshCall{done: make(chan struct{})}
+	a.inFlight = call
+	a.lastFetch = time.Now()
+	a.refreshMu.Unlock()
+
+	call.err = a.refresh()
+
+	a.refreshMu.Lock()
+	a.inFlight = nil
+	a.refreshMu.Unlock()
+	close(call.done)
+
+	if call.err != nil {
+		return nil, 0, nil, fmt.Errorf("%w: %w", errKeysUnavailable, call.err)
+	}
+
+	key, err := local(token)
+
+	return nil, 0, key, err
+}
+
+func (a *ArgusAuthenticator) awaitInFlight(
+	waitCtx context.Context, call *refreshCall, local jwt.Keyfunc, token *jwt.Token,
+) (any, error) {
+	select {
+	case <-call.done:
+	case <-waitCtx.Done():
+		return nil, fmt.Errorf("%w: waiting for a refresh: %w", errKeysUnavailable, waitCtx.Err())
+	}
+
+	if key, err := local(token); !errors.Is(err, jwkset.ErrKeyNotFound) {
+		return key, err
+	}
+
+	if call.err != nil {
+		return nil, fmt.Errorf("%w: %w", errKeysUnavailable, call.err)
+	}
+
+	return nil, jwkset.ErrKeyNotFound
+}
+
+func waitCooldown(waitCtx context.Context, wait time.Duration) error {
+	if deadline, ok := waitCtx.Deadline(); ok && wait > time.Until(deadline) {
+		return context.DeadlineExceeded
+	}
+
+	timer := time.NewTimer(wait)
+
+	select {
+	case <-timer.C:
+		return nil
+	case <-waitCtx.Done():
+		timer.Stop()
+
+		return waitCtx.Err()
+	}
 }
 
 // refreshOptions tunes the JWKS refresh behavior of an ArgusAuthenticator. The zero value is the
@@ -276,20 +378,21 @@ func newArgusAuthenticator(
 			jwt.WithAudience(gameID),
 			jwt.WithExpirationRequired(),
 		),
-		keyfunc:    keyfn,
-		signatures: new(signatureCache),
-		refresh:    refresh,
-		refreshes:  rate.NewLimiter(rate.Every(every), 1),
-		log:        log,
-		cancel:     cancel,
+		keyfunc:      keyfn,
+		signatures:   new(signatureCache),
+		refresh:      refresh,
+		refreshEvery: every,
+		log:          log,
+		cancel:       cancel,
 	}, nil
 }
 
 // Startup, periodic refresh and on-demand refresh replace the same in-memory
-// set. A one-off fetch uses the request context and starts no background work.
+// set. A one-off fetch uses the authenticator's context bounded by jwksTimeout
+// and starts no background work.
 func argusKeys(
 	ctx context.Context, url string, log zerolog.Logger, interval time.Duration,
-) (keyfunc.Keyfunc, func(context.Context) error, error) {
+) (keyfunc.Keyfunc, func() error, error) {
 	if interval <= 0 {
 		interval = time.Hour
 	}
@@ -321,10 +424,13 @@ func argusKeys(
 		return nil, nil, err
 	}
 
-	refresh := func(ctx context.Context) error {
-		err := fetch(ctx, 0)
+	refresh := func() error {
+		fetchCtx, cancel := context.WithTimeout(ctx, jwksTimeout)
+		defer cancel()
+
+		err := fetch(fetchCtx, 0)
 		if err != nil {
-			opts.RefreshErrorHandler(ctx, err)
+			opts.RefreshErrorHandler(fetchCtx, err)
 		}
 
 		return err

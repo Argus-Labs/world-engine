@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -121,11 +122,22 @@ type ClientSession struct {
 	// sending is held while a message is written, and while the session's half of the stream is
 	// closed after a goodbye: the half is closed between two messages, never inside one.
 	sending sync.Mutex
+	// closeReqOnce ensures CloseRequest runs at most once across answer, end and Close.
+	closeReqOnce sync.Once
+	closeReqErr  error
+}
+
+func (s *ClientSession) closeRequest() error {
+	s.closeReqOnce.Do(func() {
+		s.closeReqErr = s.stream.CloseRequest()
+	})
+
+	return s.closeReqErr
 }
 
 // end closes both halves of the stream. Connect allows it beside a Send or a Receive.
 func (s *ClientSession) end() {
-	_ = s.stream.CloseRequest()
+	_ = s.closeRequest()
 	_ = s.stream.CloseResponse()
 }
 
@@ -184,7 +196,7 @@ func (s *ClientSession) Receive() ([]byte, error) {
 			return nil, &GoodbyeError{Reason: goodbye.GetReason(), Message: goodbye.GetMessage(), Err: err}
 		}
 
-		return nil, err //nolint:wrapcheck // the caller reads the Connect code and io.EOF off it
+		return nil, err
 	}
 
 	if s.goodbye.Load() == nil {
@@ -203,11 +215,19 @@ func (s *ClientSession) Receive() ([]byte, error) {
 func (s *ClientSession) answer(goodbye *worldv2.Goodbye) {
 	s.goodbye.Store(goodbye)
 
+	if s.sending.TryLock() {
+		defer s.sending.Unlock()
+
+		_ = s.closeRequest()
+
+		return
+	}
+
 	go func() {
 		s.sending.Lock()
 		defer s.sending.Unlock()
 
-		_ = s.stream.CloseRequest()
+		_ = s.closeRequest()
 	}()
 }
 
@@ -215,11 +235,10 @@ func (s *ClientSession) answer(goodbye *worldv2.Goodbye) {
 func (s *ClientSession) Close() error {
 	s.stop()
 
-	if err := s.stream.CloseRequest(); err != nil {
-		return fmt.Errorf("transport: close a session stream: %w", err)
-	}
+	reqErr := s.closeRequest()
+	respErr := s.stream.CloseResponse()
 
-	if err := s.stream.CloseResponse(); err != nil {
+	if err := errors.Join(reqErr, respErr); err != nil {
 		return fmt.Errorf("transport: close a session stream: %w", err)
 	}
 

@@ -104,6 +104,13 @@ func (s trackPlayers) Run(t world.Tick) {
 		return
 	}
 
+	closed := s.applyDisconnected(&players, t)
+	s.applyConnected(&players, closed, t)
+
+	s.Roster.Set(players)
+}
+
+func (s trackPlayers) applyDisconnected(players *Roster, t world.Tick) map[world.Identity]int {
 	// Per identity the host alternates open and close. The two signals have
 	// separate streams. A close without a prior root consumes an open from
 	// this same tick. Only the last still-open connection needs an entity.
@@ -129,10 +136,22 @@ func (s trackPlayers) Run(t world.Tick) {
 		closed[id]++
 	}
 
+	return closed
+}
+
+func (s trackPlayers) applyConnected(players *Roster, closed map[world.Identity]int, t world.Tick) {
 	for joined := range s.Joined.All() {
 		id := joined.Identity
 		if closed[id] > 0 {
 			closed[id]--
+
+			// Reconnecting and disconnecting within one tick during grace refreshes the deadline.
+			if s.Grace > 0 {
+				if _, away := players.AwayUntil.Get(id); away {
+					players.AwayUntil.Set(id, t.Plus(s.Grace))
+				}
+			}
+
 			continue
 		}
 
@@ -142,8 +161,6 @@ func (s trackPlayers) Run(t world.Tick) {
 			players.Members.Set(id, s.World.Spawn(id))
 		}
 	}
-
-	s.Roster.Set(players)
 }
 
 // Iterate a snapshot so expiry can remove entries in deterministic order.

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -41,37 +42,45 @@ func (w *deadlineWriter) forced() []time.Time {
 func TestTeardownForcesOnlyAWriteThatIsStuck(t *testing.T) {
 	t.Parallel()
 
-	const grace = 40 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		const grace = 40 * time.Millisecond
 
-	var began atomic.Int64
+		var began atomic.Int64
 
-	blockedSince := func() time.Time {
-		if at := began.Load(); at != 0 {
-			return time.Unix(0, at)
+		blockedSince := func() time.Time {
+			if at := began.Load(); at != 0 {
+				return time.Unix(0, at)
+			}
+
+			return time.Time{}
 		}
 
-		return time.Time{}
-	}
+		w := &deadlineWriter{}
 
-	w := &deadlineWriter{}
-	d := &streamWriteDeadline{controller: http.NewResponseController(w)}
+		d := &streamWriteDeadline{controller: http.NewResponseController(w)}
+		defer d.handlerDone()
 
-	// The session is cancelled, and is in no write: grace after grace, nothing is forced.
-	d.expireWrites(grace, blockedSince)
-	time.Sleep(5 * grace) // An absence: there is nothing to wait for.
-	require.Empty(t, w.forced(), "a session that was in no write was reset")
+		// The session is cancelled, and is in no write: grace after grace, nothing is forced.
+		d.expireWrites(grace, blockedSince)
+		time.Sleep(5 * grace)
+		synctest.Wait()
+		require.Empty(t, w.forced(), "a session that was in no write was reset")
 
-	// A write begins and does not end. It is forced once it has lasted the grace, not before.
-	start := time.Now()
-	began.Store(start.UnixNano())
+		// A write begins and does not end. It is forced once it has lasted the grace, not before.
+		start := time.Now()
+		began.Store(start.UnixNano())
 
-	require.Eventually(t, func() bool { return len(w.forced()) == 1 }, 30*time.Second, time.Millisecond)
-	assert.GreaterOrEqual(t, w.forced()[0].Sub(start), grace)
+		time.Sleep(2 * grace)
+		synctest.Wait()
+		require.Len(t, w.forced(), 1)
+		assert.GreaterOrEqual(t, w.forced()[0].Sub(start), grace)
 
-	// Once the handler has returned, its response is not touched again.
-	d.handlerDone()
-	time.Sleep(3 * grace) // An absence again.
-	assert.Len(t, w.forced(), 1)
+		// Once the handler has returned, its response is not touched again.
+		d.handlerDone()
+		time.Sleep(3 * grace)
+		synctest.Wait()
+		assert.Len(t, w.forced(), 1)
+	})
 }
 
 // TestTeardownForcesAHandlerThatDoesNotFinish: once a handler has said it is leaving, what is left
@@ -81,40 +90,54 @@ func TestTeardownForcesOnlyAWriteThatIsStuck(t *testing.T) {
 func TestTeardownForcesAHandlerThatDoesNotFinish(t *testing.T) {
 	t.Parallel()
 
-	const grace = 40 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		const grace = 40 * time.Millisecond
 
-	w := &deadlineWriter{}
-	d := &streamWriteDeadline{controller: http.NewResponseController(w)}
+		w := &deadlineWriter{}
 
-	// The session was cancelled a while ago and is in no write.
-	d.expireWrites(grace, func() time.Time { return time.Time{} })
-	time.Sleep(2 * grace) // An absence: there is nothing to wait for.
-	require.Empty(t, w.forced())
+		d := &streamWriteDeadline{controller: http.NewResponseController(w)}
+		defer d.handlerDone()
 
-	left := time.Now()
+		// The session was cancelled a while ago and is in no write.
+		d.expireWrites(grace, func() time.Time { return time.Time{} })
+		time.Sleep(2 * grace)
+		synctest.Wait()
+		require.Empty(t, w.forced())
 
-	d.leave(grace)
+		left := time.Now()
 
-	require.Eventually(t, func() bool { return len(w.forced()) == 1 }, 30*time.Second, time.Millisecond)
-	assert.GreaterOrEqual(t, w.forced()[0].Sub(left), grace)
+		d.leave(grace)
 
-	// A handler that was never cancelled is watched from its return all the same.
-	w = &deadlineWriter{}
-	d = &streamWriteDeadline{controller: http.NewResponseController(w)}
+		time.Sleep(grace)
+		synctest.Wait()
+		require.Len(t, w.forced(), 1)
+		assert.GreaterOrEqual(t, w.forced()[0].Sub(left), grace)
 
-	d.leave(grace)
+		// A handler that was never cancelled is watched from its return all the same.
+		w2 := &deadlineWriter{}
 
-	require.Eventually(t, func() bool { return len(w.forced()) == 1 }, 30*time.Second, time.Millisecond)
+		d2 := &streamWriteDeadline{controller: http.NewResponseController(w2)}
+		defer d2.handlerDone()
 
-	// And one that finishes in time is not touched.
-	w = &deadlineWriter{}
-	d = &streamWriteDeadline{controller: http.NewResponseController(w)}
+		d2.leave(grace)
 
-	d.leave(grace)
-	d.handlerDone()
+		time.Sleep(grace)
+		synctest.Wait()
+		require.Len(t, w2.forced(), 1)
 
-	time.Sleep(3 * grace) // An absence again.
-	assert.Empty(t, w.forced())
+		// And one that finishes in time is not touched.
+		w3 := &deadlineWriter{}
+
+		d3 := &streamWriteDeadline{controller: http.NewResponseController(w3)}
+		defer d3.handlerDone()
+
+		d3.leave(grace)
+		d3.handlerDone()
+
+		time.Sleep(3 * grace)
+		synctest.Wait()
+		assert.Empty(t, w3.forced())
+	})
 }
 
 // TestTeardownLeavesAHandlerThatReturned: a handler that returns before the grace is over is never
@@ -122,17 +145,70 @@ func TestTeardownForcesAHandlerThatDoesNotFinish(t *testing.T) {
 func TestTeardownLeavesAHandlerThatReturned(t *testing.T) {
 	t.Parallel()
 
-	const grace = 20 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		const grace = 20 * time.Millisecond
 
-	w := &deadlineWriter{}
-	d := &streamWriteDeadline{controller: http.NewResponseController(w)}
+		w := &deadlineWriter{}
 
-	// The session is in a write when it is cancelled, and the write ends within the grace.
-	began := time.Now()
+		d := &streamWriteDeadline{controller: http.NewResponseController(w)}
+		defer d.handlerDone()
 
-	d.expireWrites(grace, func() time.Time { return began })
-	d.handlerDone()
+		// The session is in a write when it is cancelled, and the write ends within the grace.
+		began := time.Now()
 
-	time.Sleep(5 * grace) // An absence: there is nothing to wait for.
-	assert.Empty(t, w.forced())
+		d.expireWrites(grace, func() time.Time { return began })
+		d.handlerDone()
+
+		time.Sleep(5 * grace)
+		synctest.Wait()
+		assert.Empty(t, w.forced())
+	})
+}
+
+// TestTeardownPauseStopsPollingDuringGoodbyeWait: pausing stops timer polling while waiting for
+// the client's half-close, blocks a late expireWrites, and still lets leave arm the teardown timer.
+func TestTeardownPauseStopsPollingDuringGoodbyeWait(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const grace = 40 * time.Millisecond
+
+		var polls atomic.Int32
+
+		w := &deadlineWriter{}
+
+		d := &streamWriteDeadline{controller: http.NewResponseController(w)}
+		defer d.handlerDone()
+
+		d.expireWrites(grace, func() time.Time {
+			polls.Add(1)
+
+			return time.Time{}
+		})
+
+		d.pause()
+
+		time.Sleep(5 * grace)
+		synctest.Wait()
+		assert.Zero(t, polls.Load(), "paused deadline must not poll blockedSince")
+		assert.Empty(t, w.forced())
+
+		// A late expireWrites arriving after pause must stay paused.
+		d.expireWrites(grace, func() time.Time {
+			polls.Add(1)
+
+			return time.Time{}
+		})
+
+		time.Sleep(3 * grace)
+		synctest.Wait()
+		assert.Zero(t, polls.Load())
+		assert.Empty(t, w.forced())
+
+		// leave resumes teardown enforcement for the final stream close.
+		d.leave(grace)
+		time.Sleep(grace)
+		synctest.Wait()
+		require.Len(t, w.forced(), 1)
+	})
 }

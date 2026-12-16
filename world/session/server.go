@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -171,7 +172,7 @@ type Options struct {
 	Log zerolog.Logger
 }
 
-func (o *Options) normalize() error {
+func (o *Options) validate() error {
 	switch {
 	case o.MaxSessions < 0:
 		return errors.New("transport: MaxSessions cannot be negative")
@@ -183,6 +184,36 @@ func (o *Options) normalize() error {
 		return errors.New("transport: no authenticator")
 	case o.TickRate <= 0:
 		return errors.New("transport: no tick rate")
+	case o.QueueBytes < 0:
+		return errors.New("transport: QueueBytes cannot be negative")
+	case o.LagLimit < 0:
+		return errors.New("transport: LagLimit cannot be negative")
+	case o.TeardownGrace < 0:
+		return errors.New("transport: TeardownGrace cannot be negative")
+	case o.RefusalWait < 0:
+		return errors.New("transport: RefusalWait cannot be negative")
+	case o.GoodbyeWaiters < 0:
+		return errors.New("transport: GoodbyeWaiters cannot be negative")
+	case math.IsNaN(o.CommandRate) || math.IsInf(o.CommandRate, 0):
+		return errors.New("transport: CommandRate must be finite")
+	case o.CommandBurst < 0:
+		return errors.New("transport: CommandBurst cannot be negative")
+	case o.MaxPending < 0 || o.MaxPending >= math.MaxInt32:
+		return errors.New("transport: MaxPending must be between 0 and 2147483646")
+	case o.DedupeWindow < 0:
+		return errors.New("transport: DedupeWindow cannot be negative")
+	case o.Retention < 0:
+		return errors.New("transport: Retention cannot be negative")
+	case o.MaxMessageBytes < 0 || o.MaxMessageBytes > math.MaxInt32:
+		return errors.New("transport: MaxMessageBytes must be between 0 and 2147483647")
+	}
+
+	return nil
+}
+
+func (o *Options) normalize() error {
+	if err := o.validate(); err != nil {
+		return err
 	}
 
 	o.QueueBytes = orDefault(o.QueueBytes, DefaultQueueBytes)
@@ -240,7 +271,7 @@ func (o *Options) normalize() error {
 }
 
 func orDefault[T int | time.Duration](v, def T) T {
-	if v <= 0 {
+	if v == 0 {
 		return def
 	}
 
@@ -498,7 +529,10 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.Cl
 	}
 
 	// The stream's commands are read beside its writer.
-	var reading chan struct{}
+	var (
+		reading  chan struct{}
+		stopDrop func() bool
+	)
 
 	body := receivedFromContext(ctx)
 
@@ -506,7 +540,9 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.Cl
 		reading = make(chan struct{})
 
 		// From the session's end on, what the client sends is read and dropped, up to a bound.
-		context.AfterFunc(sess.ctx, func() { body.stopAfter(s.dropBytes()) })
+		if body != nil {
+			stopDrop = context.AfterFunc(sess.ctx, func() { body.stopAfter(s.dropBytes()) })
+		}
 
 		s.handlers.Go(func() {
 			defer close(reading)
@@ -517,12 +553,24 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.Cl
 		return reading
 	})
 
+	if stopDrop != nil {
+		stopDrop()
+	}
+
 	// The reader must be gone before the handler returns: Connect allows no Receive beside the end
-	// of a stream. Unless the client has closed its half of the stream, it is waiting for the
-	// client's next message, which the request's read deadline releases it from.
+	// of a stream. Unless the client has already closed its half of the stream, it is waiting for
+	// the client's next message, which the request's read deadline releases it from.
 	if reading != nil {
-		if deadline := streamWriteDeadlineFromContext(ctx); deadline != nil && deadline.expireRead() {
-			<-reading
+		select {
+		case <-reading:
+		default:
+			if deadline := streamWriteDeadlineFromContext(ctx); deadline != nil && deadline.expireRead() {
+				<-reading
+			} else if body != nil {
+				_ = body.Close()
+
+				<-reading
+			}
 		}
 	}
 
@@ -684,7 +732,7 @@ func (s *Server) serve(
 	// loop now, and not when the handler returns, which may be a while. A client that answers a
 	// goodbye is told why first, and its half of the stream is waited for.
 	s.retire(sess)
-	s.farewell(sess, send, clientDone)
+	s.farewell(ctx, sess, send, clientDone)
 
 	return err
 }
@@ -759,6 +807,12 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 
 	s.mu.Lock()
 
+	var (
+		previous *session
+		space    uint32
+		isNew    bool
+	)
+
 	for {
 		if s.closing {
 			s.mu.Unlock()
@@ -774,7 +828,7 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 			return connect.NewError(connect.CodeCanceled, err)
 		}
 
-		previous := s.sessions[sess.identity]
+		previous = s.sessions[sess.identity]
 		if previous != nil && sess.attempt != 0 && sess.attempt <= previous.attempt &&
 			sess.retryToken == previous.retryToken {
 			s.mu.Unlock()
@@ -789,9 +843,8 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 			return connect.NewError(connect.CodeResourceExhausted, errors.New("shard is at player capacity"))
 		}
 
-		if space, ok := s.spaceFor(sess.identity, hello); ok {
-			sess.space = space
-
+		var ok bool
+		if space, isNew, ok = s.peekSpace(sess.identity, hello); ok {
 			break
 		}
 
@@ -806,30 +859,42 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 		s.mu.Lock()
 	}
 
-	defer s.mu.Unlock()
-
-	data, err := s.hello(sess.space)
+	data, err := s.hello(space)
 	if err != nil {
+		s.mu.Unlock()
+
 		return connect.NewError(connect.CodeInternal, err)
 	}
 
-	sess.enqueue(Message{Data: data}, time.Now(), queueOpening)
+	sess.space = space
 
-	if previous, ok := s.sessions[sess.identity]; ok {
-		previous.end(errSuperseded)
+	if isNew {
+		s.nextSpace++
+		s.spaces[sess.identity] = space
 	}
+
+	// sess is not visible to any other goroutine until inserted into s.sessions and s.inbox below,
+	// so seeding its hello directly avoids nesting sess.mu inside s.mu.
+	sess.queue = append(sess.queue, outbound{msg: Message{Data: data}, at: time.Now()})
+	sess.ready <- struct{}{}
 
 	s.sessions[sess.identity] = sess
 	s.inbox = append(s.inbox, arrival{kind: arrivalOpen, sess: sess})
 	s.handlers.Add(1)
 	s.stats.opened.Add(1)
+	s.mu.Unlock()
+
+	if previous != nil {
+		previous.end(errSuperseded)
+	}
 
 	return nil
 }
 
-// spaceFor returns the sequence space a session of id that opened with hello counts its commands
-// in. It reports false when the session needs a new space and there is no number left to give it:
-// the caller reserves more and asks again. The caller holds s.mu.
+// peekSpace returns the sequence space a session of id that opened with hello counts its commands
+// in, and whether it allocates a new number from the reserved block. It reports ok == false when
+// the session needs a new space and there is no number left to give it: the caller reserves more
+// and asks again. The caller holds s.mu.
 //
 //   - A client that names the space its identity has goes on in it, whichever stream epoch it
 //     names: the shard still remembers its recent numbers, in this process or, brought back by the
@@ -842,20 +907,16 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 // No two client instances of an identity ever count in one space. A number is handed out once,
 // under this lock here and by ReserveSpaces across restarts, and it is told to the session it was
 // handed out for and from then on only to a client that names it: the instance that was told it.
-func (s *Server) spaceFor(id world.Identity, hello *worldv2.ClientHello) (uint32, bool) {
+func (s *Server) peekSpace(id world.Identity, hello *worldv2.ClientHello) (uint32, bool, bool) {
 	if current, known := s.spaces[id]; known && s.tokenIs(hello.GetReconnectToken(), current) {
-		return current, true
+		return current, false, true
 	}
 
 	if s.nextSpace >= s.endSpace {
-		return 0, false
+		return 0, false, false
 	}
 
-	made := uint32(s.nextSpace) //nolint:gosec // below endSpace, which is at most MaxSpace+1
-	s.nextSpace++
-	s.spaces[id] = made
-
-	return made, true
+	return uint32(s.nextSpace), true, true //nolint:gosec // below endSpace, which is at most MaxSpace+1
 }
 
 // retire ends sess, removes it from the registry unless a newer session has already replaced it,
@@ -965,10 +1026,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	s.byes.cutOff()
 
+	timer := time.NewTimer(s.opts.TeardownGrace + time.Second)
+	defer timer.Stop()
+
 	select {
 	case <-done:
 		return nil
-	case <-time.After(s.opts.TeardownGrace + time.Second):
+	case <-timer.C:
 		return fmt.Errorf("transport: sessions are still open after the shutdown deadline: %w", ctx.Err())
 	}
 }

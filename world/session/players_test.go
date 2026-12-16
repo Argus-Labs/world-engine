@@ -124,6 +124,59 @@ func TestPlayersReconnectGrace(t *testing.T) {
 	assert.Empty(t, w.OwnedBy(id))
 }
 
+func TestPlayersSameTickReconnectAndDisconnectRefreshesGrace(t *testing.T) {
+	t.Parallel()
+	w := worldtest.NewWithOptions(
+		t,
+		world.Options{TickRate: 20},
+		session.Module(),
+		session.Players(150*time.Millisecond), // 3 ticks
+	)
+	id := w.Player("lee")
+
+	worldtest.SendSignal(w, session.Connected{Identity: id})
+	w.Tick() // tick 1
+	root := w.OwnedBy(id)[0]
+
+	worldtest.SendSignal(w, session.Disconnected{Identity: id})
+	w.Tick() // tick 2: AwayUntil = 5
+	assert.True(t, w.Alive(root))
+
+	w.TickN(2) // ticks 3, 4: still within grace
+	assert.True(t, w.Alive(root))
+
+	// Tick 5 would have expired at 5 unless refreshed, so test on tick 4 instead:
+	// let's check a fresh player with exact tick tracking.
+	id2 := w.Player("kim")
+	worldtest.SendSignal(w, session.Connected{Identity: id2})
+	w.Tick() // tick 5 (lee expires at 5)
+	assert.False(t, w.Alive(root))
+
+	root2 := w.OwnedBy(id2)[0]
+	worldtest.SendSignal(w, session.Disconnected{Identity: id2})
+	w.Tick() // tick 6: AwayUntil = 9
+
+	w.Tick() // tick 7: still within grace
+
+	// Tick 8: kim reconnects and disconnects in the same tick; grace must refresh to 8 + 3 = 11.
+	worldtest.SendSignal(w, session.Connected{Identity: id2})
+	worldtest.SendSignal(w, session.Disconnected{Identity: id2})
+	w.Tick() // tick 8
+
+	// Tick 9 (old deadline) and tick 10: root2 must still be alive.
+	w.Tick() // tick 9
+	assert.True(t, w.Alive(root2))
+	assert.True(t, worldtest.GetSingleton[session.Roster](w).Entity(id2).IsZero())
+
+	w.Tick() // tick 10
+	assert.True(t, w.Alive(root2))
+
+	// Tick 11 (refreshed deadline): root2 expires now.
+	w.Tick() // tick 11
+	assert.False(t, w.Alive(root2))
+	assert.Empty(t, w.OwnedBy(id2))
+}
+
 type Add struct{ Amount int }
 type Score struct{ Points int }
 

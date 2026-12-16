@@ -4,6 +4,9 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
+	"hash"
+	"io"
+	"sync"
 	"sync/atomic"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -15,6 +18,8 @@ import (
 // Each authenticator holds at most 4096 digests, with no tokens or claims.
 type signatureCache struct {
 	jwt.SigningMethodEd25519
+
+	hashers sync.Pool
 
 	buckets [1024]struct {
 		// Keep a few entries together so two active players with the same
@@ -32,14 +37,21 @@ func (c *signatureCache) Verify(text string, signature []byte, key any) error {
 
 	// Fixed-width key and signature followed by the complete signing input.
 	// The short index only selects a bucket. Compare all 256 bits on a hit.
-	h := sha256.New()
+	h, _ := c.hashers.Get().(hash.Hash)
+	if h == nil {
+		h = sha256.New()
+	} else {
+		h.Reset()
+	}
+
 	h.Write(public)
 	h.Write(signature)
-	h.Write([]byte(text))
+	_, _ = io.WriteString(h, text)
 
 	var buf [sha256.Size]byte
 
 	digest := [sha256.Size]byte(h.Sum(buf[:0]))
+	c.hashers.Put(h)
 
 	bucket := &c.buckets[int(binary.LittleEndian.Uint16(digest[:]))%len(c.buckets)]
 	for i := range bucket.slots {

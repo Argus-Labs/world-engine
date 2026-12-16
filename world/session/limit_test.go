@@ -115,6 +115,8 @@ func TestOversizedMessagesAreRefused(t *testing.T) {
 	}
 
 	refused := func(t *testing.T, a attempt) {
+		t.Helper()
+
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 

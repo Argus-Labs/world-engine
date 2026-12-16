@@ -143,7 +143,7 @@ func (c caller) subscribe(hello *worldv2.ClientHello) error {
 
 	stream, err := c.client.Subscribe(c.t.Context(), req)
 	if err != nil {
-		return err //nolint:wrapcheck // the test reads the Connect code off it
+		return err
 	}
 
 	defer func() { _ = stream.Close() }()
@@ -154,7 +154,7 @@ func (c caller) subscribe(hello *worldv2.ClientHello) error {
 		}
 	}
 
-	return stream.Err() //nolint:wrapcheck // the test reads the Connect code off it
+	return stream.Err()
 }
 
 // send sends the commands and returns what the call ended with.
@@ -164,7 +164,7 @@ func (c caller) send(commands ...*worldv2.Command) error {
 
 	_, err := c.client.Send(c.t.Context(), req)
 
-	return err //nolint:wrapcheck // the test reads the Connect code off it
+	return err
 }
 
 // open opens a session whose first message is first, and returns what its stream ended with.
@@ -178,12 +178,12 @@ func (c caller) open(first *worldv2.ClientMessage) error {
 	}()
 
 	if err := stream.Send(first); err != nil {
-		return err //nolint:wrapcheck // the test reads the Connect code off it
+		return err
 	}
 
 	_, err := stream.Receive()
 
-	return err //nolint:wrapcheck // the test reads the Connect code off it
+	return err
 }
 
 // TestHowAStreamBegins: every way a caller is turned away at the start of a stream, or with its

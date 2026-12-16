@@ -94,7 +94,7 @@ type session struct {
 func (s *Server) newSession(ctx context.Context, id world.Identity) *session {
 	ctx, cancel := context.WithCancelCause(ctx)
 
-	sess := &session{
+	return &session{
 		serial:   s.serial.Add(1),
 		identity: id,
 		srv:      s,
@@ -102,16 +102,14 @@ func (s *Server) newSession(ctx context.Context, id world.Identity) *session {
 		cancel:   cancel,
 		ready:    make(chan struct{}, 1),
 	}
-
-	sess.lagged = time.AfterFunc(s.opts.LagLimit, func() { sess.end(errLagged) })
-	sess.lagged.Stop()
-
-	return sess
 }
 
 // close releases what the session holds once its handler is done.
 func (s *session) close() {
-	s.lagged.Stop()
+	if s.lagged != nil {
+		s.lagged.Stop()
+	}
+
 	s.cancel(nil)
 }
 
@@ -285,8 +283,22 @@ func (s *session) writeQueued(send func(*Message) error) error {
 func (s *session) write(send func(*Message) error, out *outbound) error {
 	now := time.Now()
 
-	s.lagged.Reset(s.srv.opts.LagLimit - now.Sub(out.at))
-	defer s.lagged.Stop()
+	if s.ctx.Err() == nil {
+		remaining := s.srv.opts.LagLimit - now.Sub(out.at)
+		if remaining <= 0 {
+			s.end(errLagged)
+
+			return endError(s.ctx)
+		}
+
+		if s.lagged == nil {
+			s.lagged = time.AfterFunc(remaining, func() { s.end(errLagged) })
+		} else {
+			s.lagged.Reset(remaining)
+		}
+
+		defer s.lagged.Stop()
+	}
 
 	s.writing.Store(now.UnixNano())
 	defer s.writing.Store(0)

@@ -134,7 +134,9 @@ type tickSide struct {
 	types    map[uint32]*commandType
 	// shared indexes public bodies by their last byte during Publish.
 	shared map[*byte][]byte
-	polls  uint64
+	// expired is reused by sweep to pre-filter idle identities before locking srv.mu.
+	expired []world.Identity
+	polls   uint64
 	// refill is how many commands an identity's budget regains per poll, or zero for no limit.
 	refill float64
 
@@ -650,16 +652,24 @@ func (t *tickSide) repeat(st *sender, slot *answer, a *arrival) {
 func (t *tickSide) sweep() {
 	keep := uint64(t.srv.opts.Retention.Seconds() * float64(t.srv.opts.TickRate))
 
+	t.expired = t.expired[:0]
+
+	for id, st := range t.mem.senders {
+		if st.idle != 0 && t.polls-st.idle > keep {
+			t.expired = append(t.expired, id)
+		}
+	}
+
+	if len(t.expired) == 0 {
+		return
+	}
+
 	t.srv.mu.Lock()
 	defer t.srv.mu.Unlock()
 
 	var opening map[world.Identity]struct{}
 
-	for id, st := range t.mem.senders {
-		if st.idle == 0 || t.polls-st.idle <= keep {
-			continue
-		}
-
+	for _, id := range t.expired {
 		if _, registered := t.srv.sessions[id]; registered {
 			continue
 		}
@@ -681,6 +691,9 @@ func (t *tickSide) sweep() {
 		delete(t.mem.senders, id)
 		delete(t.srv.spaces, id)
 	}
+
+	clear(t.expired)
+	t.expired = t.expired[:0]
 }
 
 // Inputs appends the inputs staged for the next tick to dst, in arrival order, and returns it:
@@ -740,7 +753,7 @@ func (s *Server) Committed(tick world.TickNum, replies []world.Reply) []world.Re
 				if slot.seq == seq {
 					*slot = answer{
 						seq: seq, state: answerShard, tick: tick,
-						code: replyCode(replies[i].Code), message: replies[i].Message,
+						code: sync.ReplyCode(replies[i].Code), message: replies[i].Message,
 					}
 				}
 			}
@@ -754,26 +767,6 @@ func (s *Server) Committed(tick world.TickNum, replies []world.Reply) []world.Re
 	t.settled, t.hasSettled = tick, true
 
 	return replies
-}
-
-// replyCode maps a core reply code to the wire's.
-func replyCode(code world.ReplyCode) worldv2.ReplyCode {
-	switch code {
-	case world.CodeOK:
-		return worldv2.ReplyCode_REPLY_CODE_OK
-	case world.CodeRejected:
-		return worldv2.ReplyCode_REPLY_CODE_REJECTED
-	case world.CodeInternal:
-		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
-	case world.CodeUnhandled:
-		return worldv2.ReplyCode_REPLY_CODE_UNHANDLED
-	case world.CodeForbidden:
-		return worldv2.ReplyCode_REPLY_CODE_FORBIDDEN
-	case world.CodeUnknown:
-		return worldv2.ReplyCode_REPLY_CODE_UNKNOWN
-	default:
-		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
-	}
 }
 
 // Publish queues the frames of a tick for their sessions. It never blocks, and it does not wait

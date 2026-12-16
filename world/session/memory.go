@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
 )
 
 // MaxSeq is the highest sequence number a command may have. A command is handed to the shard, and
@@ -196,7 +198,7 @@ func (m *Memory) record(tick world.TickNum, replies []world.Reply) {
 			continue
 		}
 
-		*slot = answer{seq: seq, state: answerShard, tick: tick, code: replyCode(r.Code), message: r.Message}
+		*slot = answer{seq: seq, state: answerShard, tick: tick, code: worldsync.ReplyCode(r.Code), message: r.Message}
 		st.high = max(st.high, seq)
 	}
 }
@@ -225,14 +227,7 @@ func (m *Memory) AppendSnapshot(dst []byte, res *world.TickResult) []byte {
 	}
 
 	slices.SortFunc(m.sorted, func(a, b *sender) int {
-		switch {
-		case a.identity < b.identity:
-			return -1
-		case a.identity > b.identity:
-			return 1
-		default:
-			return 0
-		}
+		return cmp.Compare(a.identity, b.identity)
 	})
 
 	dst = append(dst, memoryVersion)
