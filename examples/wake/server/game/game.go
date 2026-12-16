@@ -178,11 +178,11 @@ func point(x, z int32) physics.Vec2 {
 
 func (s Relay) collect(t world.Tick, e world.Entity, cmd Collect) error {
 	c := s.Route.Get()
-	if !s.Boats.Has(e) || c.Round != cmd.Round || c.Reached != cmd.Gate || c.Finished != 0 || t.Number >= c.Deadline {
+
+	boat, ok := s.Boats.Get(e)
+	if !ok || c.Round != cmd.Round || c.Reached != cmd.Gate || c.Finished != 0 || t.Number >= c.Deadline {
 		return world.Reject("gate closed")
 	}
-
-	boat := s.Boats.Mut(e)
 
 	past, ok := s.History.Mut().At(t, cmd.Viewed, 400*time.Millisecond)
 	if !ok || !past.Overlaps(point(boat.X, boat.Z), .45) {
@@ -191,6 +191,8 @@ func (s Relay) collect(t world.Tick, e world.Entity, cmd Collect) error {
 
 	boat.Score++
 	boat.Charge = 100
+	s.Boats.Set(e, boat)
+
 	c.Reached++
 	s.Pickups.Send(Pickup{Order: 1, Seat: boat.Seat, Gate: c.Reached, X: c.X, Z: c.Z})
 	s.History.Set(physics.CircleHistory{})
