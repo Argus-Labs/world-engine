@@ -25,17 +25,19 @@ const (
 
 // suppressibleRules are the rules a //world:allow comment may name. RuleAssembly is not one of
 // them: nothing here can vouch for what an assembly file computes.
-func suppressibleRules() []string {
-	return []string{RuleMapRange, RuleNondet, RuleSysState}
-}
+//
+//nolint:gochecknoglobals // read-only table of suppressible rule names
+var suppressibleRules = []string{RuleMapRange, RuleNondet, RuleSysState}
 
 // Analyzers returns the source analyzers, one per rule, plus the one that checks the
 // //world:allow comments themselves. Each call returns new values.
 func Analyzers() []*analysis.Analyzer {
+	allow := newAllowancesAnalyzer()
+
 	return []*analysis.Analyzer{
-		newMapRangeAnalyzer(),
-		newNondetAnalyzer(),
-		newSysStateAnalyzer(),
+		newMapRangeAnalyzer(allow),
+		newNondetAnalyzer(allow),
+		newSysStateAnalyzer(allow),
 		newDirectiveAnalyzer(),
 	}
 }
@@ -61,14 +63,16 @@ type reporter struct {
 	rule  string
 }
 
-func newReporter(pass *analysis.Pass, rule string) *reporter {
-	return &reporter{pass: pass, allow: newAllowances(pass), rule: rule}
+func newReporter(pass *analysis.Pass, allowAnalyzer *analysis.Analyzer, rule string) *reporter {
+	allow, _ := pass.ResultOf[allowAnalyzer].(*allowances)
+
+	return &reporter{pass: pass, allow: allow, rule: rule}
 }
 
 // report files a finding at at. The suggestion travels as a fix without edits: it says what to
 // write instead, and leaves the writing to the author.
 func (r *reporter) report(at analysis.Range, message, suggestion string) {
-	if r.allow.allowed(r.rule, at.Pos()) {
+	if r.allow != nil && r.allow.allowed(r.rule, at.Pos()) {
 		return
 	}
 
@@ -119,17 +123,21 @@ func methodReceiver(obj types.Object) (string, string) {
 
 // calledFunc returns the package-level function a call invokes, as path and name.
 func calledFunc(info *types.Info, call *ast.CallExpr) (string, string, bool) {
+	fun := ast.Unparen(call.Fun)
+	switch idx := fun.(type) {
+	case *ast.IndexExpr: // single type-arg instantiation: slices.Sorted[K](...)
+		fun = ast.Unparen(idx.X)
+	case *ast.IndexListExpr: // multi type-arg instantiation: maps.Keys[map[K]V, K](...)
+		fun = ast.Unparen(idx.X)
+	}
+
 	var id *ast.Ident
 
-	switch fun := ast.Unparen(call.Fun).(type) {
+	switch expr := fun.(type) {
 	case *ast.Ident:
-		id = fun
+		id = expr
 	case *ast.SelectorExpr:
-		id = fun.Sel
-	case *ast.IndexExpr: // explicit instantiation: slices.Sorted[K](...)
-		if sel, ok := fun.X.(*ast.SelectorExpr); ok {
-			id = sel.Sel
-		}
+		id = expr.Sel
 	}
 
 	if id == nil {

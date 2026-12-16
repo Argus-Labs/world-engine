@@ -2,7 +2,6 @@ package vet_test
 
 import (
 	"bytes"
-	"context"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -46,7 +45,7 @@ const (
 func TestRunReportsEveryRule(t *testing.T) {
 	t.Parallel()
 
-	res, err := vet.Run(context.Background(), vet.Options{}, gamePackage)
+	res, err := vet.Run(t.Context(), vet.Options{}, gamePackage)
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{
@@ -77,7 +76,7 @@ func TestRunReportsEveryRule(t *testing.T) {
 func TestRunEnforce(t *testing.T) {
 	t.Parallel()
 
-	res, err := vet.Run(context.Background(), vet.Options{Enforce: true}, gamePackage)
+	res, err := vet.Run(t.Context(), vet.Options{Enforce: true}, gamePackage)
 	require.NoError(t, err, "findings are not an error of Run")
 
 	assert.Len(t, res.Checks, 5)
@@ -87,7 +86,7 @@ func TestRunEnforce(t *testing.T) {
 	assert.Equal(t, 1, res.ExitCode())
 
 	// A clean package passes in enforce mode.
-	clean, err := vet.Run(context.Background(), vet.Options{Enforce: true}, "../fixed")
+	clean, err := vet.Run(t.Context(), vet.Options{Enforce: true}, "../fixed")
 	require.NoError(t, err)
 	assert.Empty(t, clean.Findings)
 	require.NoError(t, clean.Err())
@@ -97,7 +96,7 @@ func TestRunEnforce(t *testing.T) {
 func TestRunRejectsBadInput(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := vet.Run(ctx, vet.Options{})
 	require.ErrorContains(t, err, "no package patterns")
@@ -113,7 +112,7 @@ func TestRunRejectsBadInput(t *testing.T) {
 func TestWriteReport(t *testing.T) {
 	t.Parallel()
 
-	res, err := vet.Run(context.Background(), vet.Options{}, gamePackage)
+	res, err := vet.Run(t.Context(), vet.Options{}, gamePackage)
 	require.NoError(t, err)
 
 	var out bytes.Buffer
@@ -150,7 +149,7 @@ func TestWriteReport(t *testing.T) {
 func TestMainExitStatus(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	run := func(args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
@@ -205,7 +204,7 @@ func TestMainExitStatus(t *testing.T) {
 func TestRunChecksEveryBuild(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	res, err := vet.Run(ctx, vet.Options{Enforce: true}, "./testdata/driver/platform")
 	require.NoError(t, err)

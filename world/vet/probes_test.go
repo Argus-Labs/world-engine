@@ -1,7 +1,6 @@
 package vet_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -65,7 +64,7 @@ func TestChecksCatchTheReviewProbes(t *testing.T) {
 			first, second := firstDigests(t, tc.module())
 			assert.Equal(t, tc.replays, first == second, "digests %x and %x", first, second)
 
-			res, err := vet.Run(context.Background(), vet.Options{Enforce: true}, tc.dir)
+			res, err := vet.Run(t.Context(), vet.Options{Enforce: true}, tc.dir)
 			require.NoError(t, err)
 
 			if tc.want == nil {

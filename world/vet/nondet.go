@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -42,7 +43,12 @@ type nondetSource struct {
 	funcsOnly bool
 }
 
-func nondetSources() map[string]nondetSource {
+// nondetSources is the read-only lookup table of nondeterministic stdlib packages and symbols.
+//
+//nolint:gochecknoglobals // read-only analyzer lookup table
+var nondetSources = buildNondetSources()
+
+func buildNondetSources() map[string]nondetSource {
 	clock := []string{"Now", "Since", "Until", "After", "AfterFunc", "Tick", "NewTimer", "NewTicker", "Sleep"}
 	seeded := []string{"New", "NewSource", "NewPCG", "NewChaCha8", "NewZipf"}
 	scheduler := []string{
@@ -112,18 +118,21 @@ func nondetSources() map[string]nondetSource {
 // Every reference counts, not only calls: a function value is called later, out of sight. Types
 // and constants of the listed packages are not reported, so a [time.Duration] or an [os.FileMode] is
 // fine.
-func newNondetAnalyzer() *analysis.Analyzer {
+func newNondetAnalyzer(allow *analysis.Analyzer) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: RuleNondet,
 		Doc: "report nondeterminism sources: wall clock, global or crypto randomness, random hash seeds, " +
 			"goroutines, channels and select, I/O and environment reads, scheduler state, addresses, cgo",
-		Run: runNondet,
+		Requires: []*analysis.Analyzer{allow},
+		Run: func(pass *analysis.Pass) (any, error) {
+			return runNondet(pass, allow)
+		},
 	}
 }
 
-func runNondet(pass *analysis.Pass) (any, error) {
-	rep := newReporter(pass, RuleNondet)
-	sources := nondetSources()
+func runNondet(pass *analysis.Pass, allow *analysis.Analyzer) (any, error) {
+	rep := newReporter(pass, allow, RuleNondet)
+	sources := nondetSources
 
 	for _, file := range sourceFiles(pass) {
 		reportCgo(rep, file)
@@ -165,10 +174,10 @@ func runNondet(pass *analysis.Pass) (any, error) {
 	return nil, nil //nolint:nilnil // an analyzer without a result returns (nil, nil) by contract
 }
 
-// reportCgo reports an import of "C".
+// reportCgo reports an import of "C", including raw-string imports such as `C`.
 func reportCgo(rep *reporter, file *ast.File) {
 	for _, imp := range file.Imports {
-		if imp.Path.Value == `"C"` {
+		if path, err := strconv.Unquote(imp.Path.Value); err == nil && path == "C" {
 			rep.report(imp, "cgo runs C code the determinism checks cannot see", fixCgo)
 		}
 	}

@@ -1,8 +1,10 @@
 package vet
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,9 +49,9 @@ func parseDirective(c *ast.Comment) (directive, bool) {
 	d.reason = strings.TrimSpace(strings.TrimPrefix(strings.Join(fields[1:], " "), "//"))
 
 	for _, rule := range d.rules {
-		if !slices.Contains(suppressibleRules(), rule) {
+		if !slices.Contains(suppressibleRules, rule) {
 			d.problem = "names unknown rule " + strconv.Quote(rule) + ": the rules are " +
-				strings.Join(suppressibleRules(), ", ")
+				strings.Join(suppressibleRules, ", ")
 
 			return d, true
 		}
@@ -65,7 +67,7 @@ func parseDirective(c *ast.Comment) (directive, bool) {
 // allowances answers whether a finding is covered by a directive.
 type allowances struct {
 	fset *token.FileSet
-	// lines maps a file and line to the rules allowed on that line.
+	// lines maps a file and physical line number to the rules allowed on that line.
 	lines map[lineKey][]string
 	// spans are whole functions and whole files.
 	spans []allowedSpan
@@ -81,18 +83,37 @@ type allowedSpan struct {
 	rules    []string
 }
 
+// newAllowancesAnalyzer collects //world:allow directives once per package so the rule analyzers
+// can share them via [analysis.Analyzer.Requires] without re-reading source files.
+func newAllowancesAnalyzer() *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name:       "allowances",
+		Doc:        "collect //world:allow directives for determinism analyzers",
+		Run:        runAllowances,
+		ResultType: reflect.TypeFor[*allowances](),
+	}
+}
+
+func runAllowances(pass *analysis.Pass) (any, error) {
+	return newAllowances(pass)
+}
+
 // newAllowances collects the well-formed directives of the files under analysis.
-func newAllowances(pass *analysis.Pass) *allowances {
+func newAllowances(pass *analysis.Pass) (*allowances, error) {
 	a := &allowances{fset: pass.Fset, lines: map[lineKey][]string{}}
 
 	for _, file := range sourceFiles(pass) {
 		tokFile := pass.Fset.File(file.Pos())
-		src, _ := pass.ReadFile(tokFile.Name())
+
+		src, err := pass.ReadFile(tokFile.Name())
+		if err != nil {
+			return nil, fmt.Errorf("vet: reading %s: %w", tokFile.Name(), err)
+		}
 
 		a.collect(file, tokFile, src)
 	}
 
-	return a
+	return a, nil
 }
 
 // collect records the well-formed directives of one file: a whole function for one in its doc
@@ -126,20 +147,30 @@ func (a *allowances) collect(file *ast.File, tokFile *token.File, src []byte) {
 	}
 }
 
-// coveredLine returns the line a directive comment covers: its own when it trails code, and the
-// one after its comment group when it stands on a line of its own.
+// coveredLine returns the physical line a directive comment covers: its own when it trails code,
+// and the one after its comment group when it stands on a line of its own.
 func coveredLine(file *token.File, src []byte, group *ast.CommentGroup, c *ast.Comment) int {
 	if standsAlone(file, src, c.Pos()) {
-		return file.Line(group.End()) + 1
+		return physicalLine(file, group.End()) + 1
 	}
 
-	return file.Line(c.Pos())
+	return physicalLine(file, c.Pos())
 }
 
-// standsAlone reports whether only white space precedes pos on its line.
+// physicalLine returns the 1-based physical line of pos, ignoring //line directives.
+func physicalLine(file *token.File, pos token.Pos) int {
+	return file.PositionFor(pos, false).Line
+}
+
+// standsAlone reports whether only white space precedes pos on its physical line.
 func standsAlone(file *token.File, src []byte, pos token.Pos) bool {
-	start, end := file.Offset(file.LineStart(file.Line(pos))), file.Offset(pos)
-	if end > len(src) {
+	line := physicalLine(file, pos)
+	if line < 1 || line > file.LineCount() {
+		return false
+	}
+
+	start, end := file.Offset(file.LineStart(line)), file.Offset(pos)
+	if start < 0 || end < start || end > len(src) {
 		return false
 	}
 
@@ -153,7 +184,7 @@ func (a *allowances) allowed(rule string, pos token.Pos) bool {
 		return false
 	}
 
-	if slices.Contains(a.lines[lineKey{file: file, line: file.Line(pos)}], rule) {
+	if slices.Contains(a.lines[lineKey{file: file, line: physicalLine(file, pos)}], rule) {
 		return true
 	}
 

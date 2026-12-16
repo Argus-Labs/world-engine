@@ -2,7 +2,6 @@ package vet_test
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"slices"
 	"testing"
@@ -107,7 +106,7 @@ func TestFrameworkSourceRules(t *testing.T) {
 	t.Parallel()
 
 	for _, pkg := range frameworkScope() {
-		res, err := vet.Run(context.Background(), vet.Options{Enforce: true}, pkg.dir)
+		res, err := vet.Run(t.Context(), vet.Options{Enforce: true}, pkg.dir)
 		require.NoError(t, err)
 		require.Len(t, res.Packages, 1)
 

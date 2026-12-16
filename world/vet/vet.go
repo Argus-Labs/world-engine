@@ -24,9 +24,20 @@ var ErrFindings = errors.New("vet: determinism findings")
 // it, so no analyzer can vouch for what it computes.
 const RuleAssembly = "assembly"
 
-// reportOrder is the order rules appear in a report.
-func reportOrder() []string {
-	return []string{RuleAssembly, RuleMapRange, RuleNondet, RuleSysState, RuleDirective}
+// ruleReportOrder is the order rules appear in a report.
+//
+//nolint:gochecknoglobals // read-only report rule ordering
+var ruleReportOrder = []string{RuleAssembly, RuleMapRange, RuleNondet, RuleSysState, RuleDirective}
+
+// ruleReportRank maps each rule name to its position in ruleReportOrder.
+//
+//nolint:gochecknoglobals // read-only report rule rank table
+var ruleReportRank = map[string]int{
+	RuleAssembly:  0,
+	RuleMapRange:  1,
+	RuleNondet:    2,
+	RuleSysState:  3,
+	RuleDirective: 4,
 }
 
 // Options configures [Run].
@@ -89,7 +100,7 @@ func Run(ctx context.Context, opts Options, patterns ...string) (*Result, error)
 		return nil, fmt.Errorf("vet: resolving the directory: %w", err)
 	}
 
-	res := &Result{Enforce: opts.Enforce, Dir: dir, Checks: reportOrder()}
+	res := &Result{Enforce: opts.Enforce, Dir: dir, Checks: slices.Clone(ruleReportOrder)}
 
 	targets := opts.Targets
 	if len(targets) == 0 {
@@ -250,7 +261,9 @@ func loadPackages(ctx context.Context, dir string, build Target, patterns []stri
 	[]*packages.Package, []string, error,
 ) {
 	cfg := &packages.Config{
-		Mode:    packages.LoadSyntax | packages.NeedModule,
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
+			packages.NeedImports | packages.NeedTypes | packages.NeedTypesSizes |
+			packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
 		Context: ctx,
 		Dir:     dir,
 		Env:     append(os.Environ(), build.env()...),
@@ -319,17 +332,23 @@ func assemblyFindings(pkg *packages.Package) []Finding {
 }
 
 func sortFindings(findings []Finding) {
-	order := reportOrder()
-
 	slices.SortStableFunc(findings, func(a, b Finding) int {
 		return cmp.Or(
-			cmp.Compare(slices.Index(order, a.Rule), slices.Index(order, b.Rule)),
+			cmp.Compare(ruleRank(a.Rule), ruleRank(b.Rule)),
 			cmp.Compare(a.Pos.Filename, b.Pos.Filename),
 			cmp.Compare(a.Pos.Line, b.Pos.Line),
 			cmp.Compare(a.Pos.Column, b.Pos.Column),
 			cmp.Compare(a.Message, b.Message),
 		)
 	})
+}
+
+func ruleRank(rule string) int {
+	if rank, ok := ruleReportRank[rule]; ok {
+		return rank
+	}
+
+	return -1
 }
 
 // Count returns the number of findings of one rule.

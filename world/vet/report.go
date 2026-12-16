@@ -71,7 +71,7 @@ func (r *Result) WriteReport(w io.Writer) error {
 
 	sources := map[string][]string{}
 
-	for _, rule := range reportOrder() {
+	for _, rule := range ruleReportOrder {
 		group := r.findingsOf(rule)
 		if len(group) == 0 {
 			continue
@@ -141,7 +141,7 @@ func (r *Result) writeHeader(b *strings.Builder) {
 func (r *Result) writeSummary(b *strings.Builder) {
 	b.WriteString("\nsummary\n")
 
-	for _, rule := range reportOrder() {
+	for _, rule := range ruleReportOrder {
 		fmt.Fprintf(b, "  %-10s %4d\n", rule, r.Count(rule))
 	}
 
@@ -174,7 +174,7 @@ func (r *Result) findingsOf(rule string) []Finding {
 // position renders a position relative to the run directory when the file is under it.
 func (r *Result) position(pos token.Position) string {
 	name := pos.Filename
-	if rel, err := filepath.Rel(r.Dir, name); err == nil && !strings.HasPrefix(rel, "..") {
+	if rel, err := filepath.Rel(r.Dir, name); err == nil && filepath.IsLocal(rel) {
 		name = rel
 	}
 
