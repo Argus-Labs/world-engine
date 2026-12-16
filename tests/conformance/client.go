@@ -2,7 +2,6 @@ package conformance
 
 import (
 	"bytes"
-	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -215,12 +214,7 @@ func (c *Client) zero(entry wire.Entry) string {
 }
 
 func (c *Client) json(entry wire.Entry, v reflect.Value) string {
-	t, _ := c.lock.Type(entry.Name)
-	w := &jsonWriter{lock: c.lock}
-
-	w.message(t, v)
-
-	return w.String()
+	return valueJSON(c.lock, entry, v)
 }
 
 // decode returns the canonical JSON of a payload of a type.
@@ -747,47 +741,7 @@ func (c *Client) Want() string {
 // state writes the tables that have rows, in type-ID order with rows in ascending entity order,
 // and every singleton.
 func (c *Client) state(b *strings.Builder) {
-	fmt.Fprintf(b, `{"ready":%t,"tick":"%d","tables":{`, c.ready, c.tick)
-
-	first := true
-
-	for _, id := range slices.Sorted(maps.Keys(c.tables)) {
-		rows := c.tables[id]
-		if len(rows) == 0 {
-			continue
-		}
-
-		if !first {
-			b.WriteByte(',')
-		}
-
-		first = false
-		entry, _ := c.cat.ByID(id)
-		b.WriteString(quoted(entry.Name) + ":{")
-
-		for i, e := range slices.SortedFunc(maps.Keys(rows), cmp.Compare[world.Entity]) {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-
-			fmt.Fprintf(b, `"%d":%s`, uint64(e), rows[e])
-		}
-
-		b.WriteByte('}')
-	}
-
-	b.WriteString(`},"singletons":{`)
-
-	for i, id := range slices.Sorted(maps.Keys(c.singletons)) {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-
-		entry, _ := c.cat.ByID(id)
-		b.WriteString(quoted(entry.Name) + ":" + c.singletons[id])
-	}
-
-	b.WriteString("}}")
+	writeStateJSON(b, c.ready, c.tick, c.cat, c.tables, c.singletons)
 }
 
 // Encode returns the type ID of a registered value and its payload: the bytes a frame or a
