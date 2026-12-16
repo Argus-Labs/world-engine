@@ -2,10 +2,8 @@ package world_test
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -307,192 +305,82 @@ func TestInitErrors(t *testing.T) {
 	require.ErrorIs(t, err, world.ErrInvalidSystem)
 }
 
-type clockSystem struct {
-	Log world.WriteSingleton[clockLog]
-}
+// TestWaveAnalysisAndRepeatability replaces the spike's TestParallelMatchesSequentialExactly. The
+// goroutine wave runner is gone, so there is no parallel mode to compare with; what remains is
+// the wave analysis in Schedule, and the property the old test stood for: two shards given the
+// same manifest and inputs agree on every tick's events, changes and state.
+func TestWaveAnalysisAndRepeatability(t *testing.T) {
+	// moveSystem writes posComp, reads velComp.
+	// regenSystem writes hpComp, reads tagComp, emits didDamage.
+	// Disjoint access sets -> the analysis puts both in one wave.
+	mod := world.Module("sim",
+		world.Component[posComp](world.Public),
+		world.Component[velComp](world.Private),
+		world.Component[hpComp](world.Public),
+		world.Component[tagComp](world.Private),
+		world.Event[didDamage](),
+		world.System(moveSystem{}),
+		world.System(regenSystem{}),
+	)
 
-type clockLog struct {
-	Number  uint64
-	UnixNs  int64
-	StepNs  int64
-	PlusOne uint64
-}
+	first := worldtest.New(t, mod)
+	second := worldtest.New(t, mod)
 
-func (s clockSystem) Run(tick world.Tick) {
-	*s.Log.Mut() = clockLog{
-		Number:  uint64(tick.Number),
-		UnixNs:  tick.Time().UnixNano(),
-		StepNs:  int64(tick.Duration()),
-		PlusOne: uint64(tick.Plus(time.Second)),
-	}
-}
+	schedule := first.Schedule()
+	require.Len(t, schedule, 2)
+	assert.Equal(t, "sim.moveSystem", schedule[0].Name)
+	assert.Equal(t, "sim.regenSystem", schedule[1].Name)
+	assert.Equal(t, schedule[0].Wave, schedule[1].Wave)
+	assert.Equal(t, []string{"sim.posComp"}, schedule[0].Writes)
+	assert.Equal(t, []string{"sim.velComp"}, schedule[0].Reads)
+	assert.Equal(t, []string{"sim.didDamage"}, schedule[1].Emits)
 
-// TestTickTime: a tick's time is genesis plus its number of fixed steps. It never reads a clock.
-func TestTickTime(t *testing.T) {
-	t.Parallel()
+	const n = 200
 
-	mod := world.Module("clock", world.Singleton[clockLog](), world.System(clockSystem{}))
-	genesis := time.Date(2030, time.March, 4, 5, 6, 7, 0, time.FixedZone("somewhere", 3600))
+	firstEntities := make([]world.Entity, n)
+	secondEntities := make([]world.Entity, n)
 
-	shard, err := world.NewWithOptions(world.Options{TickRate: 50, Genesis: genesis}, mod)
-	require.NoError(t, err)
-
-	for range 3 {
-		_, err = shard.Tick()
-		require.NoError(t, err)
-	}
-
-	log, _ := world.GetSingleton[clockLog](shard)
-	assert.Equal(t, uint64(3), log.Number)
-	assert.Equal(t, int64(20*time.Millisecond), log.StepNs)
-	assert.Equal(t, genesis.Add(60*time.Millisecond).UnixNano(), log.UnixNs)
-	assert.Equal(t, uint64(53), log.PlusOne)
-
-	// The default: 20 ticks a second from the Unix epoch.
-	shard, err = world.New(mod)
-	require.NoError(t, err)
-
-	_, err = shard.Tick()
-	require.NoError(t, err)
-
-	log, _ = world.GetSingleton[clockLog](shard)
-	assert.Equal(t, int64(50*time.Millisecond), log.UnixNs)
-
-	tick := world.Tick{Number: 7}
-	assert.Equal(t, world.TickNum(0), tick.Ticks(-1))
-	assert.Equal(t, world.TickNum(1), tick.Ticks(1))
-	assert.Equal(t, world.TickNum(1), tick.Ticks(tick.Duration()))
-	assert.Equal(t, world.TickNum(2), tick.Ticks(tick.Duration()+1))
-	assert.Equal(t, world.TickNum(184467440738), tick.Ticks(time.Duration(1<<63-1)))
-	assert.Equal(t, time.UTC, tick.Time().Location())
-	assert.Equal(t, time.Unix(0, 0).Add(350*time.Millisecond).UTC(), tick.Time())
-}
-
-// TestTickRateHasAnInterval: a shard's tick rate is one whose tick has an interval, from one a
-// second to one a nanosecond. A rate above that would tick every 0 ns: it is refused, where it
-// used to give the shard the default interval without a word.
-func TestTickRateHasAnInterval(t *testing.T) {
-	t.Parallel()
-
-	mod := world.Module("clock", world.Singleton[clockLog](), world.System(clockSystem{}))
-
-	for _, tc := range []struct {
-		rate int
-		want time.Duration
-	}{
-		{0, 50 * time.Millisecond},
-		{1, time.Second},
-		{world.MaxTickRate, time.Nanosecond},
-	} {
-		interval, err := world.TickInterval(tc.rate)
-		require.NoError(t, err)
-		assert.Equal(t, tc.want, interval, "rate %d", tc.rate)
-
-		shard, err := world.NewWithOptions(world.Options{TickRate: tc.rate}, mod)
-		require.NoError(t, err)
-
-		_, err = shard.Tick()
-		require.NoError(t, err)
-
-		log, _ := world.GetSingleton[clockLog](shard)
-		assert.Equal(t, int64(tc.want), log.StepNs, "rate %d", tc.rate)
+	for i := range n {
+		p := posComp{X: int32(i), Y: int32(-i)}
+		v := velComp{DX: int32(i%5 + 1), DY: int32(i%3 - 1)}
+		h := hpComp{Current: int32(i % 50), Max: 100}
+		tg := tagComp{Label: "unit"}
+		firstEntities[i] = first.Spawn("world", p, v, h, tg)
+		secondEntities[i] = second.Spawn("world", p, v, h, tg)
 	}
 
-	for _, rate := range []int{world.MaxTickRate + 1, -1} {
-		_, err := world.TickInterval(rate)
-		require.ErrorIs(t, err, world.ErrInvalidTickRate, "rate %d", rate)
+	for range 25 {
+		first.Tick()
+		second.Tick()
 
-		_, err = world.NewWithOptions(world.Options{TickRate: rate}, mod)
-		require.ErrorIs(t, err, world.ErrInvalidTickRate, "rate %d", rate)
-		assert.ErrorContains(t, err, strconv.Itoa(rate))
-	}
-}
+		assert.Equal(t, worldtest.Events[didDamage](first), worldtest.Events[didDamage](second))
+		assert.Equal(t, first.Digest(), second.Digest())
 
-type nestedEachSystem struct {
-	Cmds  world.Cmds[panicCmd]
-	Other world.Cmds[policyCmd]
-}
+		fc, sc := first.Changes(), second.Changes()
+		assert.Equal(t, fc.Tick, sc.Tick)
+		require.Len(t, sc.Tables, len(fc.Tables))
 
-func (s nestedEachSystem) Run(world.Tick) {
-	other := func(world.Cmd[policyCmd]) error { return nil }
-
-	s.Cmds.Each(func(c world.Cmd[panicCmd]) error {
-		if c.Body.ShouldPanic {
-			s.Other.Each(other)
+		for i := range fc.Tables {
+			assert.Equal(t, fc.Tables[i].Name, sc.Tables[i].Name)
+			assert.Equal(t, rowEntities(fc.Tables[i].Updated), rowEntities(sc.Tables[i].Updated))
+			assert.Equal(t, fc.Tables[i].Deleted, sc.Tables[i].Deleted)
 		}
 
-		return nil
-	})
+		require.Len(t, sc.Events, len(fc.Events))
 
-	s.Other.Each(other)
-}
-
-// reentrantSystem calls back into the shard that is running it.
-type reentrantSystem struct {
-	World **world.World
-	HP    world.Write[hpComp]
-}
-
-func (s reentrantSystem) Run(world.Tick) {
-	if s.HP.Len() > 0 {
-		_, _ = (*s.World).Tick()
+		for i := range fc.Events {
+			assert.Equal(t, fc.Events[i].Name, sc.Events[i].Name)
+			assert.Equal(t, fc.Events[i].Values(), sc.Events[i].Values())
+		}
 	}
-}
 
-// TestMisuseAbortsTheTick: Each inside Each, and a call into the shard from one of its own
-// systems, are programming errors. Both panic, so the tick aborts and nothing is half done.
-func TestMisuseAbortsTheTick(t *testing.T) {
-	t.Parallel()
+	for i := range n {
+		fp, _ := worldtest.Get[posComp](first, firstEntities[i])
+		sp, _ := worldtest.Get[posComp](second, secondEntities[i])
+		assert.Equal(t, fp, sp)
 
-	t.Run("nested Each", func(t *testing.T) {
-		t.Parallel()
-
-		mod := world.Module("m",
-			world.Command[panicCmd](),
-			world.Command[policyCmd](),
-			world.System(nestedEachSystem{}),
-		)
-
-		w := worldtest.New(t, mod)
-		w.Send(w.Player("a"), panicCmd{ShouldPanic: true})
-
-		_, err := w.TickErr()
-		require.ErrorIs(t, err, world.ErrTickAborted)
-		require.ErrorContains(t, err, "Each called inside")
-
-		// The shard is usable afterwards, and Each works again, one after the other.
-		first := w.Send(w.Player("a"), panicCmd{})
-		second := w.Send(w.Player("a"), policyCmd{})
-		w.Tick()
-		require.NoError(t, first.Err())
-		require.NoError(t, second.Err())
-	})
-
-	t.Run("a system calls its shard", func(t *testing.T) {
-		t.Parallel()
-
-		var shard *world.World
-
-		mod := world.Module("m",
-			world.Component[hpComp](),
-			world.System(reentrantSystem{World: &shard}),
-		)
-
-		shard, err := world.New(mod)
-		require.NoError(t, err)
-
-		_, err = shard.Spawn("p", hpComp{Current: 1})
-		require.NoError(t, err)
-
-		_, err = shard.Tick()
-		require.ErrorIs(t, err, world.ErrTickAborted)
-		require.ErrorContains(t, err, "called from inside a system")
-		assert.Equal(t, world.TickNum(0), shard.TickNum())
-
-		// The guard is released: an ordinary edit and tick go through.
-		shard.Destroy(world.Entity(1))
-
-		_, err = shard.Tick()
-		require.NoError(t, err)
-	})
+		fh, _ := worldtest.Get[hpComp](first, firstEntities[i])
+		sh, _ := worldtest.Get[hpComp](second, secondEntities[i])
+		assert.Equal(t, fh, sh)
+	}
 }

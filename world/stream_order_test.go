@@ -118,11 +118,8 @@ type rvSecondEmitter struct {
 
 func (s rvSecondEmitter) Run(world.Tick) { s.Out.Send(rvSeen{N: 2}) }
 
-// TestWaveAnalysisIgnoresStreamOrder: ScheduledSystem.Wave is "an analysis of what
-// could run side by side". Stream order is "schedule order, then send order", and events leave in
-// emission order, so two systems that send one signal, or emit one event, cannot run side by side:
-// the order of the stream would depend on who ran first. accessSet.conflicts (system.go) compares
-// sends with recvs only and ignores emits, so it puts both pairs in one wave.
+// Two systems that write to the same signal or event stream belong in separate
+// waves because running them together would make the stream order unpredictable.
 func TestWaveAnalysisIgnoresStreamOrder(t *testing.T) {
 	t.Parallel()
 

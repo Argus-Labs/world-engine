@@ -144,3 +144,7 @@ func (r *rvSource) LoadTable(entry *world.SchemaEntry, into *world.TableLoader) 
 func (*rvSource) LoadSingleton(*world.SchemaEntry, *world.SingletonLoader) error { return nil }
 
 func (*rvSource) LoadQueue(*world.SchemaEntry, *world.QueueLoader) error { return nil }
+
+func rvPlainModule() world.ModuleDef {
+	return world.Module("rv", world.Component[rvHP]())
+}

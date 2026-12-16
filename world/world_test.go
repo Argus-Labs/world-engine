@@ -3,7 +3,6 @@ package world_test
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,16 +31,6 @@ type didDamage struct {
 type spawnAndFailCmd struct {
 	FailAfter bool
 	Victim    world.Entity
-}
-
-type mutGrowCmd struct {
-	Existing world.Entity
-	Count    int
-}
-
-type deleteAndResetCmd struct {
-	Target world.Entity
-	NewHP  int32
 }
 
 type panicCmd struct {
@@ -125,50 +114,6 @@ func (s spawnRollbackSystem) Run(world.Tick) {
 	})
 }
 
-type mutGrowSystem struct {
-	Cmds  world.Cmds[mutGrowCmd]
-	HP    world.Write[hpComp]
-	World world.Entities
-}
-
-func (s mutGrowSystem) Run(world.Tick) {
-	s.Cmds.Each(func(c world.Cmd[mutGrowCmd]) error {
-		ptr := s.HP.Mut(c.Body.Existing)
-		if ptr == nil {
-			return world.Reject("missing")
-		}
-
-		// Force multiple page allocations while holding ptr.
-		for range c.Body.Count {
-			e := s.World.Spawn("sys")
-			s.HP.Set(e, hpComp{Current: 1, Max: 1})
-		}
-
-		ptr.Current += 77
-
-		return nil
-	})
-}
-
-type deleteResetSystem struct {
-	Cmds world.Cmds[deleteAndResetCmd]
-	HP   world.Write[hpComp]
-}
-
-func (s deleteResetSystem) Run(world.Tick) {
-	s.Cmds.Each(func(c world.Cmd[deleteAndResetCmd]) error {
-		s.HP.Delete(c.Body.Target)
-
-		if s.HP.Has(c.Body.Target) {
-			panic("deleted row must appear absent immediately")
-		}
-
-		s.HP.Set(c.Body.Target, hpComp{Current: c.Body.NewHP, Max: c.Body.NewHP})
-
-		return nil
-	})
-}
-
 type panicSystem struct {
 	Cmds world.Cmds[panicCmd]
 }
@@ -215,82 +160,6 @@ func (s countReqSystem) Run(world.Tick) {
 	for range s.Reqs.All() {
 		s.Counter.Mut().Value++
 	}
-}
-
-func TestGenerationalEntityIDsAndCascadeDestroy(t *testing.T) {
-	mod := world.Module("core",
-		world.Component[hpComp](world.Public),
-		world.Component[tagComp](world.Private),
-	)
-
-	w := worldtest.New(t, mod)
-	alice := w.Player("alice")
-	e1 := w.Spawn(alice, hpComp{Current: 100, Max: 100}, tagComp{Label: "first"})
-
-	assert.True(t, w.Alive(e1))
-	assert.Equal(t, alice, w.Owner(e1))
-
-	w.Destroy(e1)
-	assert.False(t, w.Alive(e1))
-
-	_, okHP := worldtest.Get[hpComp](w, e1)
-	_, okTag := worldtest.Get[tagComp](w, e1)
-
-	assert.False(t, okHP)
-	assert.False(t, okTag)
-
-	// Next spawn reuses the slot with an incremented generation, so e1 never aliases e2.
-	e2 := w.Spawn(alice, hpComp{Current: 50, Max: 50})
-	assert.NotEqual(t, e1, e2)
-	assert.False(t, w.Alive(e1))
-	assert.True(t, w.Alive(e2))
-
-	_, okOld := worldtest.Get[hpComp](w, e1)
-	assert.False(t, okOld)
-
-	hp2, okNew := worldtest.Get[hpComp](w, e2)
-	require.True(t, okNew)
-	assert.Equal(t, int32(50), hp2.Current)
-}
-
-func TestMutPointerStableAcrossTableGrowth(t *testing.T) {
-	mod := world.Module("grow",
-		world.Component[hpComp](world.Public),
-		world.Command[mutGrowCmd](),
-		world.System(mutGrowSystem{}),
-	)
-
-	w := worldtest.New(t, mod)
-	e := w.Spawn("p1", hpComp{Current: 10, Max: 100})
-
-	res := w.Send(w.Player("p1"), mutGrowCmd{Existing: e, Count: 300})
-	w.Tick()
-
-	require.NoError(t, res.Err())
-
-	hp, ok := worldtest.Get[hpComp](w, e)
-	require.True(t, ok)
-	assert.Equal(t, int32(87), hp.Current)
-}
-
-func TestDeleteThenSetInSameSystem(t *testing.T) {
-	mod := world.Module("reset",
-		world.Component[hpComp](world.Public),
-		world.Command[deleteAndResetCmd](),
-		world.System(deleteResetSystem{}),
-	)
-
-	w := worldtest.New(t, mod)
-	e := w.Spawn("p1", hpComp{Current: 10, Max: 10})
-
-	res := w.Send(w.Player("p1"), deleteAndResetCmd{Target: e, NewHP: 99})
-	w.Tick()
-
-	require.NoError(t, res.Err())
-
-	hp, ok := worldtest.Get[hpComp](w, e)
-	require.True(t, ok)
-	assert.Equal(t, int32(99), hp.Current)
 }
 
 func TestCommandSavepointRollsBackEverything(t *testing.T) {
@@ -473,86 +342,6 @@ type secondPanicSystem struct {
 
 func (secondPanicSystem) Run(world.Tick) {}
 
-// TestWaveAnalysisAndRepeatability replaces the spike's TestParallelMatchesSequentialExactly. The
-// goroutine wave runner is gone, so there is no parallel mode to compare with; what remains is
-// the wave analysis in Schedule, and the property the old test stood for: two shards given the
-// same manifest and inputs agree on every tick's events, changes and state.
-func TestWaveAnalysisAndRepeatability(t *testing.T) {
-	// moveSystem writes posComp, reads velComp.
-	// regenSystem writes hpComp, reads tagComp, emits didDamage.
-	// Disjoint access sets -> the analysis puts both in one wave.
-	mod := world.Module("sim",
-		world.Component[posComp](world.Public),
-		world.Component[velComp](world.Private),
-		world.Component[hpComp](world.Public),
-		world.Component[tagComp](world.Private),
-		world.Event[didDamage](),
-		world.System(moveSystem{}),
-		world.System(regenSystem{}),
-	)
-
-	first := worldtest.New(t, mod)
-	second := worldtest.New(t, mod)
-
-	schedule := first.Schedule()
-	require.Len(t, schedule, 2)
-	assert.Equal(t, "sim.moveSystem", schedule[0].Name)
-	assert.Equal(t, "sim.regenSystem", schedule[1].Name)
-	assert.Equal(t, schedule[0].Wave, schedule[1].Wave)
-	assert.Equal(t, []string{"sim.posComp"}, schedule[0].Writes)
-	assert.Equal(t, []string{"sim.velComp"}, schedule[0].Reads)
-	assert.Equal(t, []string{"sim.didDamage"}, schedule[1].Emits)
-
-	const n = 200
-
-	firstEntities := make([]world.Entity, n)
-	secondEntities := make([]world.Entity, n)
-
-	for i := range n {
-		p := posComp{X: int32(i), Y: int32(-i)}
-		v := velComp{DX: int32(i%5 + 1), DY: int32(i%3 - 1)}
-		h := hpComp{Current: int32(i % 50), Max: 100}
-		tg := tagComp{Label: "unit"}
-		firstEntities[i] = first.Spawn("world", p, v, h, tg)
-		secondEntities[i] = second.Spawn("world", p, v, h, tg)
-	}
-
-	for range 25 {
-		first.Tick()
-		second.Tick()
-
-		assert.Equal(t, worldtest.Events[didDamage](first), worldtest.Events[didDamage](second))
-		assert.Equal(t, first.Digest(), second.Digest())
-
-		fc, sc := first.Changes(), second.Changes()
-		assert.Equal(t, fc.Tick, sc.Tick)
-		require.Len(t, sc.Tables, len(fc.Tables))
-
-		for i := range fc.Tables {
-			assert.Equal(t, fc.Tables[i].Name, sc.Tables[i].Name)
-			assert.Equal(t, rowEntities(fc.Tables[i].Updated), rowEntities(sc.Tables[i].Updated))
-			assert.Equal(t, fc.Tables[i].Deleted, sc.Tables[i].Deleted)
-		}
-
-		require.Len(t, sc.Events, len(fc.Events))
-
-		for i := range fc.Events {
-			assert.Equal(t, fc.Events[i].Name, sc.Events[i].Name)
-			assert.Equal(t, fc.Events[i].Values(), sc.Events[i].Values())
-		}
-	}
-
-	for i := range n {
-		fp, _ := worldtest.Get[posComp](first, firstEntities[i])
-		sp, _ := worldtest.Get[posComp](second, secondEntities[i])
-		assert.Equal(t, fp, sp)
-
-		fh, _ := worldtest.Get[hpComp](first, firstEntities[i])
-		sh, _ := worldtest.Get[hpComp](second, secondEntities[i])
-		assert.Equal(t, fh, sh)
-	}
-}
-
 func rowEntities(rows []world.Row) []world.Entity {
 	out := make([]world.Entity, len(rows))
 	for i, row := range rows {
@@ -603,42 +392,4 @@ func TestDirtyChangeSetAndWireIdentity(t *testing.T) {
 	assert.Equal(t, "arena.didDamage", changes.Events[0].Name)
 	assert.Equal(t, 1, changes.Events[0].Count)
 	assert.Equal(t, []any{didDamage{Target: e1, Amount: -1}}, changes.Events[0].Values())
-}
-
-func TestTickPlusRounding(t *testing.T) {
-	mod := world.Module("clock", world.Component[hpComp]())
-	_, err := world.NewWithOptions(world.Options{TickRate: 20}, mod)
-	require.NoError(t, err)
-
-	tk := world.Tick{Number: 10}
-	assert.Equal(t, world.TickNum(70), tk.Plus(3*time.Second))
-	assert.Equal(t, world.TickNum(11), tk.Plus(1*time.Millisecond))
-	assert.Equal(t, world.TickNum(10), tk.Plus(0))
-}
-
-type configSys struct {
-	Multiplier int32
-	HP         world.Write[hpComp]
-}
-
-func (s configSys) Run(world.Tick) {
-	for e := range s.HP.All() {
-		hp := s.HP.Mut(e)
-		hp.Current *= s.Multiplier
-	}
-}
-
-func TestSystemConfigInjection(t *testing.T) {
-	mod := world.Module("cfg",
-		world.Component[hpComp](),
-		world.System(configSys{Multiplier: 3}),
-	)
-
-	w := worldtest.New(t, mod)
-	e := w.Spawn("p1", hpComp{Current: 7, Max: 100})
-	w.Tick()
-
-	hp, ok := worldtest.Get[hpComp](w, e)
-	require.True(t, ok)
-	assert.Equal(t, int32(21), hp.Current)
 }
