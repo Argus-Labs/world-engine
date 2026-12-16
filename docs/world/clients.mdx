@@ -117,15 +117,24 @@ type-ID order, so call it once before indexing through a catalog.
 
 ## C# and Unity
 
-Build a Unity Package Manager tarball with Python 3 and the .NET 10 SDK.
-Run `python3 pack.py` in `sdk/unity`.
-The tarball contains the runtime, gRPC transport, Unity adapter and their
-managed libraries. Sample scenes and game bindings stay separate.
+From a World Engine checkout with Python 3.10+ and the .NET 10 SDK, install
+into an existing Unity 6 project. Supply the folder that contains `Assets`.
 
-In the Unity 6 game's `Packages/manifest.json`, add the pinned HTTP/2 handler
-and the tarball to `dependencies`. Place the archive beside the manifest.
-Unity resolves Newtonsoft.Json through its registry. Use one copy of each
-assembly. Remove any previously synced World runtime before importing.
+```bash
+python3 sdk/unity/pack.py --install ../my-game-unity
+```
+
+This writes `Packages/com.arguslabs.world.tgz` and adds the package and its
+pinned HTTP/2 handler to `Packages/manifest.json`. Commit the archive, manifest
+and Unity's updated lock file together. Re-run the command to update. It keeps
+unrelated dependencies and stops before replacing a conflicting pin.
+
+For manual installation run `python3 pack.py` in `sdk/unity`. Place the
+tarball beside the manifest and add the following entries to `dependencies`.
+The package includes the runtime, gRPC transport, Unity adapter, inspector
+and managed libraries. Unity resolves Newtonsoft.Json through its registry.
+Remove previously copied World assemblies before importing. Scenes and
+generated bindings stay in your project.
 
 ```json
 {
