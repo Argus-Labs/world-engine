@@ -49,12 +49,12 @@ func (j *Journal) Range(ctx context.Context) (world.TickNum, world.TickNum, erro
 		return 0, 0, fmt.Errorf("journal: range: %w", err)
 	}
 
-	view, err := j.viewIn(ctx)
+	view, err := j.view(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
 
-	end, err := view.end()
+	end, err := view.end(ctx)
 	if err != nil {
 		return 0, 0, err
 	}

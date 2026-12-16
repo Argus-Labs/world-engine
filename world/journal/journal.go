@@ -2,260 +2,14 @@ package journal
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 )
-
-var (
-	// ErrFailed is returned once the journal has stopped because its storage failed. The cause is
-	// wrapped with it. A failed journal accepts nothing more: the host stops the shard.
-	ErrFailed = errors.New("journal: the journal has failed")
-	// ErrClosed is returned by a journal that has been closed.
-	ErrClosed = errors.New("journal: the journal is closed")
-	// ErrNotRecovered is returned by a call that needs Recover to have run first.
-	ErrNotRecovered = errors.New("journal: Recover has not run")
-	// ErrRecovered is returned by a second call to Recover.
-	ErrRecovered = errors.New("journal: Recover has already run")
-	// ErrOptions reports options that cannot be used.
-	ErrOptions = errors.New("journal: invalid options")
-)
-
-// SyncPolicy says when the journal's writer makes the log durable.
-type SyncPolicy uint8
-
-const (
-	// SyncBatch syncs the log after every batch the writer takes from the tick loop: one sync per
-	// tick while the writer keeps up, one per several ticks when it does not. A tick counts as
-	// durable only once it is synced. This is the default.
-	SyncBatch SyncPolicy = iota
-	// SyncNone leaves syncing to the operating system, except before a snapshot is written and
-	// when Sync or Close asks. A tick counts as durable once it is written. A crash of the process
-	// loses nothing; a crash of the machine can lose what was written since the last sync. It is
-	// for tests and development.
-	SyncNone
-)
-
-// Defaults for the zero Options.
-const (
-	// DefaultSnapshotEvery is 30 seconds of ticks at the default tick rate. M0 measured that a
-	// physics world rebuilt more often than its bodies take to fall asleep never sleeps, and every
-	// snapshot tick rebuilds.
-	DefaultSnapshotEvery = 600
-	DefaultKeepSnapshots = 3
-	DefaultSegmentBytes  = 64 << 20
-	DefaultPendingBytes  = 32 << 20
-	DefaultIOTimeout     = 30 * time.Second
-)
-
-// Options configures a Journal.
-type Options struct {
-	// Catalog is the shard's bound wire catalog. Input bodies and snapshots are encoded with it.
-	Catalog *wire.Catalog
-	// Lock is the text of the world.lock the catalog was bound to. It is stored inside every
-	// snapshot, so that a later build with a grown schema can still load it.
-	Lock string
-	// World holds the simulation options. Recovery requires the same tick rate and
-	// genesis time as the recorded world.
-	World world.Options
-	// ModuleConfig is the host's encoding of everything, besides the inputs, that decides what
-	// the shard's systems compute: the configuration the modules were built with. It feeds the
-	// config hash: see ConfigHash.
-	ModuleConfig []byte
-	// SnapshotEvery is the snapshot interval K, in ticks: after every tick whose number is a
-	// multiple of K a snapshot is taken and the shard's resources are invalidated. Zero means
-	// DefaultSnapshotEvery.
-	SnapshotEvery uint64
-	// KeepSnapshots is how many snapshots to keep, with the log segments needed to replay forward
-	// from the oldest of them. Zero means DefaultKeepSnapshots. A negative number keeps
-	// everything, which is what replaying any past tick needs.
-	KeepSnapshots int
-	// SegmentBytes is the size a log segment may reach before the next record starts a new one.
-	// A new segment also starts after every snapshot. Zero means DefaultSegmentBytes.
-	SegmentBytes int
-	// PendingBytes is how many bytes of log may wait for the writer before Append blocks. Zero
-	// means DefaultPendingBytes.
-	PendingBytes int
-	// Sync says when the log is made durable.
-	Sync SyncPolicy
-	// SimVersion names the simulation this build runs: everything that decides what the shard's
-	// systems compute and that the schema hash and the config hash cannot see, the code of the
-	// systems above all. The host derives it from the game's executable and its config hash. It
-	// is written into every segment header and every snapshot.
-	//
-	// When it is set, Recover refuses unapplied history that another version wrote (see
-	// ErrSimVersion) or whose schema or config hash differs (ErrBuildMismatch). A
-	// replay counts another build’s records as unverified. The zero value means
-	// that the build does not know its version: nothing is refused for it, and the versions in the
-	// log are not compared.
-	SimVersion [32]byte
-	// Strict makes Recover and Replay fail, with ErrBuildMismatch, on a record that was written
-	// under another schema hash, config hash or, when SimVersion is set, simulation version.
-	// Otherwise such records are replayed without checking digests, and counted.
-	Strict bool
-	// IOTimeout bounds each call to the storage, and how long a halt waits for durability. Zero
-	// means DefaultIOTimeout.
-	IOTimeout time.Duration
-	// OnRecoveredTick, when set, is called by Recover with the result of every tick it runs again,
-	// in order: the ticks replayed from the log, and the last one, which is run as a live tick when
-	// the log has no commit record for it. A host that derives something from results, such as an
-	// outbox, rebuilds it from these. A result is valid until the call returns.
-	OnRecoveredTick func(res world.TickResult)
-	// SnapshotExtra, when set, gives every snapshot a section of the host's: bytes the journal
-	// stores with the state and does not read. It is called on the goroutine that drives the
-	// shard each time a snapshot is encoded, appends the section to dst and returns it. A host
-	// keeps there what it derives from the results of ticks and must have back with the state,
-	// such as what its session service remembers of its clients' commands.
-	//
-	// res says which results the section has to cover. A snapshot at a snapshot tick is encoded
-	// inside that tick's Driver.Tick, or inside the Recover that runs the log's last record
-	// again, before the caller has seen the tick's result: res is then that result, and the
-	// section must be as of after it. For a snapshot taken between ticks, on demand, at a clean
-	// stop, at a halt or at the first start of a storage, res is nil: the caller has seen every
-	// result there is.
-	SnapshotExtra func(dst []byte, res *world.TickResult) []byte
-	// OnRecoveredSnapshot, when set, is called by Recover once, with the tick and the host's
-	// section of the snapshot the shard was loaded from, before any call of OnRecoveredTick. The
-	// section is nil for a snapshot that has none: one written by a host without SnapshotExtra.
-	// It is valid until the call returns. It is not called for a storage that held nothing.
-	OnRecoveredSnapshot func(tick world.TickNum, extra []byte)
-	// OnDurable, when set, is called from the writer's goroutine each time the durable watermark
-	// may have moved: after a batch of the log was written and, under SyncBatch, synced. It must
-	// not block and must not call the journal. Durable belongs to the goroutine that drives the
-	// shard, so a host wakes that goroutine from here and reads the watermark there, instead of
-	// finding out at its next tick.
-	OnDurable func()
-	// OnAbort, when set, is called by the driver on its own goroutine with every abort of a live
-	// tick: the *world.AbortError, with the system's name and the stack.
-	OnAbort func(tick world.TickNum, err error)
-	// OnError, when set, is called from the writer's goroutine with every error that does not
-	// reach a caller: a snapshot that could not be written, storage that failed.
-	OnError func(err error)
-}
-
-// normalize checks the options, fills in the defaults and returns the parsed lock.
-func (o *Options) normalize() (*wire.Lock, error) {
-	if o.Catalog == nil {
-		return nil, fmt.Errorf("%w: no catalog", ErrOptions)
-	}
-
-	lock, err := wire.ParseLock(o.Lock)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
-	}
-
-	// The revision names the lock's history as well as what it pins, which every snapshot carries.
-	if lock.Hash() != o.Catalog.SchemaHash() || lock.Revision() != o.Catalog.Revision() {
-		return nil, fmt.Errorf("%w: Lock is not the lock the catalog was bound to", ErrOptions)
-	}
-
-	if o.World.TickRate <= 0 {
-		o.World.TickRate = world.DefaultTickRate
-	}
-
-	if o.SnapshotEvery == 0 {
-		o.SnapshotEvery = DefaultSnapshotEvery
-	}
-
-	if o.KeepSnapshots == 0 {
-		o.KeepSnapshots = DefaultKeepSnapshots
-	}
-
-	if o.SegmentBytes <= 0 {
-		o.SegmentBytes = DefaultSegmentBytes
-	}
-
-	if o.PendingBytes <= 0 {
-		o.PendingBytes = DefaultPendingBytes
-	}
-
-	if o.IOTimeout <= 0 {
-		o.IOTimeout = DefaultIOTimeout
-	}
-
-	return lock, nil
-}
-
-// ConfigHash returns the config hash the journal writes in its headers for a shard: the SHA-256
-// of the shard's Init schedule and schedule (each system's name and stage, in run order) and of
-// moduleConfig, the host's encoding of the modules' configuration. Together with the schema hash,
-// the tick rate and the genesis time, which the headers carry beside it, it names everything
-// except the inputs that decides what the shard computes. Systems' configuration fields cannot be
-// read from outside the core, so the host supplies them: Options.ModuleConfig.
-func ConfigHash(sim *world.World, moduleConfig []byte) [sha256.Size]byte {
-	h := sha256.New()
-
-	write := func(s string) {
-		var n [8]byte
-
-		binary.LittleEndian.PutUint64(n[:], uint64(len(s)))
-		h.Write(n[:])
-		h.Write([]byte(s))
-	}
-
-	for _, sys := range sim.InitSchedule() {
-		write("init")
-		write(sys.Name)
-		write(string(sys.Stage))
-	}
-
-	for _, sys := range sim.Schedule() {
-		write("system")
-		write(sys.Name)
-		write(string(sys.Stage))
-	}
-
-	write("config")
-	write(string(moduleConfig))
-
-	var sum [sha256.Size]byte
-
-	h.Sum(sum[:0])
-
-	return sum
-}
-
-// TickRecord is what the log holds about one tick before it runs: its number, its inputs and the
-// shard's digest before it. It is appended before the tick runs; the tick's outcome follows it in
-// a commit record, which the driver appends once the tick has committed.
-type TickRecord struct {
-	Tick world.TickNum
-	// PrevDigest is the shard's digest when the record was written, which is its digest after the
-	// tick before. A replay that reaches the record with another digest has diverged.
-	PrevDigest uint64
-	Inputs     []world.Input
-}
-
-// Stats is a journal's counters, for the host's metrics.
-type Stats struct {
-	// Records and Bytes count what was appended to the log.
-	Records uint64
-	Bytes   uint64
-	// Checked counts the records the writer decodes before it writes them, which are the ones
-	// with an input of a type that can nest without limit: see ErrMalformedInput.
-	Checked uint64
-	// PendingBytes is how much of the log waits for the writer.
-	PendingBytes int
-	// Blocked counts the appends that had to wait for the writer.
-	Blocked uint64
-	// Batches and Syncs count the writer's writes and syncs of the log.
-	Batches uint64
-	Syncs   uint64
-	// Snapshots counts the snapshots written. SnapshotsSuperseded counts the ones a newer one
-	// replaced before the writer got to them; SnapshotErrors the ones storage refused.
-	Snapshots           uint64
-	SnapshotsSuperseded uint64
-	SnapshotErrors      uint64
-	// LastSnapshot is the tick of the newest snapshot written.
-	LastSnapshot world.TickNum
-}
 
 // Journal is a shard's input log and snapshots. Open it on a Storage, Recover a shard from it,
 // and drive the shard through a Driver.
@@ -275,8 +29,8 @@ type Journal struct {
 	revision [32]byte
 	history  [][32]byte
 
-	// The fields below are set by Recover and constant afterwards.
-	shard   *world.World
+	// The fields below are set by Recover and constant afterwards (cleared on Recover failure).
+	shard   atomic.Pointer[world.World]
 	types   *inputTable
 	header  segmentHeader
 	started atomic.Bool
@@ -306,8 +60,9 @@ type Journal struct {
 
 	mu sync.Mutex
 	// work wakes the writer; change wakes whoever waits for it.
-	work   *sync.Cond
-	change *sync.Cond
+	work         *sync.Cond
+	change       *sync.Cond
+	writerCancel context.CancelFunc
 	// pending is the part of the log the writer has not taken yet, and cuts the places in it
 	// where a new segment starts.
 	pending    []byte
@@ -347,13 +102,6 @@ type cut struct {
 	off   int
 	base  uint64
 	prior int // bytes in the preceding segment, including earlier batches
-}
-
-// snapshotJob is one snapshot on its way to storage.
-type snapshotJob struct {
-	tick uint64
-	data []byte
-	has  bool
 }
 
 // Open returns a journal on a storage. It reads and writes nothing yet: Recover does.
@@ -397,6 +145,11 @@ func (j *Journal) Append(rec TickRecord) error {
 
 	j.advanceDurable()
 
+	limit := maxFrameLen
+	if j.hooks.maxFrame > 0 {
+		limit = j.hooks.maxFrame
+	}
+
 	j.mu.Lock()
 
 	if err := j.waitForSpace(); err != nil {
@@ -405,21 +158,7 @@ func (j *Journal) Append(rec TickRecord) error {
 		return err
 	}
 
-	// Every entry of the ticks before this record has been appended: they are durable once the
-	// writer has synced what is pending now.
-	if len(j.bounds) == 0 || j.bounds[len(j.bounds)-1].seq != j.seq {
-		j.bounds = append(j.bounds, boundary{tick: j.committed, seq: j.seq})
-	}
-
 	before := len(j.pending)
-
-	if j.rotate || j.segBytes >= j.opts.SegmentBytes {
-		j.cuts = append(j.cuts, cut{off: before, base: j.lastRecord, prior: j.segBytes})
-		j.rotate, j.segBytes = false, 0
-	}
-
-	j.lastRecord = uint64(rec.Tick)
-
 	b, start := beginRecord(j.pending, uint64(rec.Tick), rec.PrevDigest, len(rec.Inputs))
 	check := false
 
@@ -427,8 +166,37 @@ func (j *Journal) Append(rec TickRecord) error {
 		var unbounded bool
 
 		b, unbounded = j.types.appendInput(b, &rec.Inputs[i])
+		if len(b)-start > limit {
+			j.pending = b[:before]
+			j.mu.Unlock()
+
+			return fmt.Errorf("%w: record of tick %d is %d bytes (limit %d)",
+				ErrFrameTooLarge, rec.Tick, len(b)-start, limit)
+		}
+
 		check = check || unbounded
 	}
+
+	if len(b)-start > limit {
+		j.pending = b[:before]
+		j.mu.Unlock()
+
+		return fmt.Errorf("%w: record of tick %d is %d bytes (limit %d)",
+			ErrFrameTooLarge, rec.Tick, len(b)-start, limit)
+	}
+
+	// Every entry of the ticks before this record has been appended: they are durable once the
+	// writer has synced what is pending now.
+	if len(j.bounds) == 0 || j.bounds[len(j.bounds)-1].seq != j.seq {
+		j.bounds = append(j.bounds, boundary{tick: j.committed, seq: j.seq})
+	}
+
+	if j.rotate || j.segBytes >= j.opts.SegmentBytes {
+		j.cuts = append(j.cuts, cut{off: before, base: j.lastRecord, prior: j.segBytes})
+		j.rotate, j.segBytes = false, 0
+	}
+
+	j.lastRecord = uint64(rec.Tick)
 
 	if check {
 		j.checks = append(j.checks, before)
@@ -539,141 +307,6 @@ func (j *Journal) waitForSpace() error {
 	}
 }
 
-// Snapshot takes a snapshot of the bound shard, between ticks, from bytes the caller encoded:
-// state is wire.EncodeState of the shard's view as it is now, and tick is the tick the shard is
-// at. A host that has no bytes of its own calls [Driver.Snapshot], which encodes them.
-//
-// The snapshot is part of history, as every snapshot is: a marker goes into the log and the
-// shard's resources are invalidated, so that a recovery that starts from the snapshot, with no
-// resource built, and a replay that passes the marker, are where the live run is.
-//
-// The writer stores the snapshot after the log is durable through its tick, so that a stored
-// snapshot never runs ahead of the log. Storage that is slower than snapshots are taken makes a
-// waiting snapshot give way to a newer one: the log covers the gap. The journal copies state.
-func (j *Journal) Snapshot(tick world.TickNum, state []byte) error {
-	if !j.started.Load() {
-		return ErrNotRecovered
-	}
-
-	// The envelope's digest is the shard's as it is now, so the bytes have to be of this tick. A
-	// snapshot whose bytes are not the shard's state is refused by the recovery that loads it.
-	if at := j.shard.TickNum(); tick != at {
-		return fmt.Errorf("%w: a snapshot of tick %d, and the shard is at tick %d", ErrOptions, tick, at)
-	}
-
-	if err := j.mark(kindSnapshot, tick, j.shard.Digest()); err != nil {
-		return err
-	}
-
-	buf := j.beginSnapshot(tick)
-	buf = append(buf, state...)
-
-	if err := j.submitSnapshot(tick, buf, nil); err != nil {
-		return err
-	}
-
-	j.shard.InvalidateResources()
-
-	return nil
-}
-
-// beginSnapshot returns a buffer holding the start of a snapshot envelope for the bound shard as
-// it is now. The caller appends the state and passes the buffer to submitSnapshot.
-func (j *Journal) beginSnapshot(tick world.TickNum) []byte {
-	j.mu.Lock()
-
-	var buf []byte
-	if n := len(j.spare); n > 0 {
-		buf, j.spare = j.spare[n-1][:0], j.spare[:n-1]
-	}
-
-	j.mu.Unlock()
-
-	return beginEnvelope(buf, &envelope{
-		tick: uint64(tick), digest: j.shard.Digest(),
-		genesis: j.header.genesis, tickRate: j.header.tickRate, epoch: j.header.epoch,
-		schema: j.header.schema, config: j.header.config, simVersion: j.header.simVersion, revision: j.revision,
-		lock: j.opts.Lock, hasExtra: j.opts.SnapshotExtra != nil,
-	})
-}
-
-// submitSnapshot ends the envelope in buf, which holds everything up to the end of the state, and
-// hands it to the writer. res is the result of the tick the snapshot is taken in, for the host's
-// section, or nil for a snapshot taken between ticks: see Options.SnapshotExtra.
-func (j *Journal) submitSnapshot(tick world.TickNum, buf []byte, res *world.TickResult) error {
-	if err := endEnvelope(buf, len(j.opts.Lock)); err != nil {
-		return err
-	}
-
-	if j.opts.SnapshotExtra != nil {
-		var err error
-
-		from := len(buf)
-
-		if buf, err = endExtra(j.opts.SnapshotExtra(buf, res), from); err != nil {
-			return err
-		}
-	}
-
-	j.mu.Lock()
-
-	if j.err != nil || j.closing {
-		err := j.err
-		j.mu.Unlock()
-
-		if err == nil {
-			err = ErrClosed
-		}
-
-		return err
-	}
-
-	if j.snap.has {
-		j.dropSnapshotCut()
-		j.stats.SnapshotsSuperseded++
-		j.snapDone++
-		j.recycle(j.snap.data)
-	}
-
-	j.snap = snapshotJob{tick: uint64(tick), data: buf, has: true}
-	j.snapReq++
-	j.mu.Unlock()
-	j.work.Signal()
-
-	// The records after a snapshot go in a segment of their own, so that the segments before it
-	// can be dropped when the snapshots that need them are.
-	j.rotate = true
-	j.snapTick, j.hasSnap = uint64(tick), true
-
-	return nil
-}
-
-// A snapshot replaced before the writer takes it needs no segment for
-// retention. Fold its pending cut back into the previous segment only
-// when both fit. Cuts taken by the writer or required by size stay put.
-func (j *Journal) dropSnapshotCut() {
-	if len(j.cuts) == 0 {
-		return
-	}
-
-	last := len(j.cuts) - 1
-
-	c := j.cuts[last]
-	if c.base == j.snap.tick && c.prior <= j.opts.SegmentBytes-j.segBytes {
-		j.cuts = j.cuts[:last]
-		j.segBytes += c.prior
-	}
-}
-
-// recycle keeps a snapshot buffer for the next snapshot. The caller holds j.mu.
-func (j *Journal) recycle(buf []byte) {
-	const keep = 2
-
-	if len(j.spare) < keep {
-		j.spare = append(j.spare, buf)
-	}
-}
-
 // Durable returns the durable-through watermark: the highest tick such that everything the log
 // holds about it and about every tick before it has been synced to storage. A recovery after any
 // crash, of the process or of the machine, reaches at least this tick, and reaches it with the
@@ -754,26 +387,51 @@ func (j *Journal) Sync(ctx context.Context) error {
 // Close syncs what is pending, stops the writer and closes the storage. A journal that has failed
 // closes without syncing and returns the failure.
 func (j *Journal) Close(ctx context.Context) error {
+	j.mu.Lock()
+
+	if j.closing {
+		j.mu.Unlock()
+		return ErrClosed
+	}
+
 	if !j.started.Load() {
+		j.closing = true
+		j.closed = true
+		j.change.Broadcast()
+		j.mu.Unlock()
+
 		return j.storage.Close()
 	}
+
+	j.mu.Unlock()
 
 	err := j.Sync(ctx)
 
 	j.mu.Lock()
-	already := j.closing
-	j.closing = true
-	j.work.Signal()
-	j.mu.Unlock()
 
-	if already {
+	if j.closing {
+		j.mu.Unlock()
 		return ErrClosed
 	}
 
+	j.closing = true
+	cancelWriter := j.writerCancel
+	done := j.done
+	j.work.Signal()
+	j.change.Broadcast()
+	j.mu.Unlock()
+
 	select {
-	case <-j.done:
+	case <-done:
+		if cancelWriter != nil {
+			cancelWriter()
+		}
 	case <-ctx.Done():
 		err = errors.Join(err, fmt.Errorf("journal: close: %w", ctx.Err()))
+
+		if cancelWriter != nil {
+			cancelWriter()
+		}
 	}
 
 	j.mu.Lock()

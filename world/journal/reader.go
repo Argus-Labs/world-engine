@@ -9,8 +9,6 @@ import (
 // logView reads the segments a storage holds. It keeps one segment's bytes at a time.
 type logView struct {
 	j *Journal
-	// ctx is what the view reads the storage under, each read with the journal's timeout.
-	ctx context.Context
 	// ids lists every segment in storage, ascending, readable or not.
 	ids []uint64
 	// torn counts the bytes that followed the last whole frame of the segments read so far.
@@ -26,12 +24,8 @@ type segment struct {
 	frames []byte
 }
 
-func (j *Journal) view() (*logView, error) {
-	return j.viewIn(context.Background())
-}
-
-// viewIn is view for a caller with a context of its own: the view's reads end when it does.
-func (j *Journal) viewIn(parent context.Context) (*logView, error) {
+// view lists the segments in storage and returns a logView over them.
+func (j *Journal) view(parent context.Context) (*logView, error) {
 	ctx, cancel := j.ioContextIn(parent)
 	defer cancel()
 
@@ -40,7 +34,7 @@ func (j *Journal) viewIn(parent context.Context) (*logView, error) {
 		return nil, fmt.Errorf("journal: list segments: %w", err)
 	}
 
-	return &logView{j: j, ctx: parent, ids: ids}, nil
+	return &logView{j: j, ids: ids}, nil
 }
 
 // load reads segment i. It reports false for a stub: a segment shorter than a header, whose
@@ -52,8 +46,8 @@ func (j *Journal) viewIn(parent context.Context) (*logView, error) {
 // crash of the process cuts short leaves fewer bytes than that. A power loss can leave the
 // header's length with other bytes in it: then the segment held nothing, but it cannot be told
 // from damage. Reading on past it, or reading an empty log, could drop records without a word.
-func (v *logView) load(i int) (*segment, bool, error) {
-	ctx, cancel := v.j.ioContextIn(v.ctx)
+func (v *logView) load(parent context.Context, i int) (*segment, bool, error) {
+	ctx, cancel := v.j.ioContextIn(parent)
 	defer cancel()
 
 	data, err := v.j.storage.ReadSegment(ctx, v.ids[i])
@@ -84,14 +78,14 @@ func (v *logView) load(i int) (*segment, bool, error) {
 // stubs: segments shorter than a header. A journal syncs a segment's header before it appends
 // anything else to it, so a stub is a segment whose creation a crash cut short, and it never held
 // a record.
-func (v *logView) metas() ([]segmentMeta, []uint64, error) {
+func (v *logView) metas(ctx context.Context) ([]segmentMeta, []uint64, error) {
 	metas := make([]segmentMeta, 0, len(v.ids))
 	torn := v.torn
 
 	var stubs []uint64
 
 	for i := range v.ids {
-		seg, ok, err := v.load(i)
+		seg, ok, err := v.load(ctx, i)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -113,12 +107,12 @@ func (v *logView) metas() ([]segmentMeta, []uint64, error) {
 // last one whose base is at or below tick, so that no record above tick is in a segment before
 // it. With no such segment it returns the first segment's index, and the replay finds out from
 // the records whether the log reaches back far enough.
-func (v *logView) start(tick uint64) (int, error) {
+func (v *logView) start(ctx context.Context, tick uint64) (int, error) {
 	torn := v.torn
 	defer func() { v.torn = torn }()
 
 	for i := range slices.Backward(v.ids) {
-		seg, ok, err := v.load(i)
+		seg, ok, err := v.load(ctx, i)
 		if err != nil {
 			return 0, err
 		}
@@ -135,14 +129,14 @@ func (v *logView) start(tick uint64) (int, error) {
 // returns nil for a log that holds no record. It reads the segments from the last one back until
 // one holds a record. That is the last one, unless starts that appended nothing came after it:
 // each of those left a segment with a header and no record.
-func (v *logView) end() (*group, error) {
+func (v *logView) end(ctx context.Context) (*group, error) {
 	for i := range slices.Backward(v.ids) {
 		groups := v.groups(i)
 
 		var last *group
 
 		for {
-			g, err := groups.read()
+			g, err := groups.read(ctx)
 			if err != nil {
 				return nil, err
 			}
@@ -234,13 +228,13 @@ func (v *logView) groups(from int) *groupReader {
 }
 
 // read returns the next group, or nil at the end of the log.
-func (r *groupReader) read() (*group, error) {
+func (r *groupReader) read(ctx context.Context) (*group, error) {
 	if r.done {
 		return nil, nil //nolint:nilnil // the end of the log is not an error
 	}
 
 	for {
-		e, ok, err := r.entry()
+		e, ok, err := r.entry(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -316,7 +310,7 @@ func (r *groupReader) attach(e *entry) error {
 
 // entry returns the next entry of the log, moving on to the next segment when the current one
 // ends. A frame that is cut short or fails its checksum ends its segment.
-func (r *groupReader) entry() (entry, bool, error) {
+func (r *groupReader) entry(ctx context.Context) (entry, bool, error) {
 	for {
 		if r.seg != nil {
 			payload, rest, ok := nextFrame(r.rest)
@@ -339,7 +333,7 @@ func (r *groupReader) entry() (entry, bool, error) {
 			return entry{}, false, nil
 		}
 
-		seg, ok, err := r.view.load(r.next)
+		seg, ok, err := r.view.load(ctx, r.next)
 		if err != nil {
 			return entry{}, false, err
 		}

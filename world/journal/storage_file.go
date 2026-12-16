@@ -237,22 +237,33 @@ func (s *FileStorage) ReadSegment(_ context.Context, id uint64) ([]byte, error) 
 	return s.read(id, segmentSuffix)
 }
 
-// open makes id the active segment. The caller holds s.mu.
-func (s *FileStorage) open(id uint64) error {
+// open makes id the active segment. When create is false, a missing segment returns ErrNotFound.
+// The caller holds s.mu.
+func (s *FileStorage) open(id uint64, create bool) error {
 	if s.active != nil && s.activeID == id {
 		return nil
 	}
 
 	if s.active != nil {
-		if err := s.active.Close(); err != nil {
+		active := s.active
+		s.active = nil
+
+		if err := active.Close(); err != nil {
 			return fmt.Errorf("journal: %w", err)
 		}
-
-		s.active = nil
 	}
 
-	file, err := os.OpenFile(s.path(id, segmentSuffix), os.O_WRONLY|os.O_APPEND|os.O_CREATE, filePerm)
+	flags := os.O_WRONLY | os.O_APPEND
+	if create {
+		flags |= os.O_CREATE
+	}
+
+	file, err := os.OpenFile(s.path(id, segmentSuffix), flags, filePerm)
 	if err != nil {
+		if !create && errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("journal: segment %d: %w", id, ErrNotFound)
+		}
+
 		return fmt.Errorf("journal: %w", err)
 	}
 
@@ -271,19 +282,20 @@ func (s *FileStorage) AppendSegment(_ context.Context, id uint64, data []byte) e
 		return err
 	}
 
-	if err := s.open(id); err != nil {
+	if err := s.open(id, true); err != nil {
 		return err
 	}
 
 	s.at("append:before")
 
 	half := s.split(len(data))
+	if half > 0 {
+		if _, err := s.active.Write(data[:half]); err != nil {
+			return fmt.Errorf("journal: %w", err)
+		}
 
-	if _, err := s.active.Write(data[:half]); err != nil {
-		return fmt.Errorf("journal: %w", err)
+		s.at("append:middle")
 	}
-
-	s.at("append:middle")
 
 	if _, err := s.active.Write(data[half:]); err != nil {
 		return fmt.Errorf("journal: %w", err)
@@ -303,7 +315,7 @@ func (s *FileStorage) SyncSegment(_ context.Context, id uint64) error {
 		return err
 	}
 
-	if err := s.open(id); err != nil {
+	if err := s.open(id, false); err != nil {
 		return err
 	}
 
@@ -408,11 +420,14 @@ func (s *FileStorage) writeTemp(path string, data []byte) error {
 	s.at("snapshot:created")
 
 	half := s.split(len(data))
+	if half > 0 {
+		_, err = file.Write(data[:half])
+		if err == nil {
+			s.at("snapshot:middle")
+		}
+	}
 
-	_, err = file.Write(data[:half])
 	if err == nil {
-		s.at("snapshot:middle")
-
 		_, err = file.Write(data[half:])
 	}
 

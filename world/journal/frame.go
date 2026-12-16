@@ -244,8 +244,12 @@ func beginInput(b []byte, sender string, seq, typ uint64) ([]byte, int) {
 // with nothing to decode, is written as length zero; every other body as its length plus one.
 func endInput(b []byte, at int, isNil bool) {
 	n := uint32(0)
+
 	if !isNil {
-		n = uint32(len(b)-at-4) + 1 //nolint:gosec // bounded by maxFrameLen
+		bodyLen := len(b) - at - 4
+		if bodyLen < maxFrameLen {
+			n = uint32(bodyLen) + 1 //nolint:gosec // bounded by maxFrameLen
+		}
 	}
 
 	binary.LittleEndian.PutUint32(b[at:], n)

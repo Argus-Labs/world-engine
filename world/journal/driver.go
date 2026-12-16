@@ -315,7 +315,7 @@ func (e *engine) snapshot(res *world.TickResult) error {
 		return fmt.Errorf("journal: snapshot at tick %d: %w", tick, err)
 	}
 
-	return j.submitSnapshot(tick, buf, res)
+	return j.commitSnapshot(tick, 0, buf, false, res)
 }
 
 // halt stops a shard whose tick aborted twice. The poison inputs are in the tick's record; the
@@ -363,7 +363,7 @@ func NewDriver(j *Journal, sim *world.World) (*Driver, error) {
 		return nil, ErrNotRecovered
 	}
 
-	if j.shard != sim {
+	if j.shard.Load() != sim {
 		return nil, fmt.Errorf("%w: the journal recovered another shard", ErrOptions)
 	}
 
@@ -420,12 +420,20 @@ func (d *Driver) Snapshot() error {
 	}
 
 	shard := d.eng.shard
+	tick := shard.TickNum()
 
-	if err := d.j.mark(kindSnapshot, shard.TickNum(), shard.Digest()); err != nil {
-		return err
+	var buf []byte
+
+	if !d.j.hasSnap || d.j.snapTick != uint64(tick) {
+		var err error
+
+		buf, err = wire.AppendState(d.j.beginSnapshot(tick), d.j.catalog, shard.View())
+		if err != nil {
+			return fmt.Errorf("journal: snapshot at tick %d: %w", tick, err)
+		}
 	}
 
-	if err := d.eng.snapshot(nil); err != nil {
+	if err := d.j.commitSnapshot(tick, shard.Digest(), buf, true, nil); err != nil {
 		return err
 	}
 
@@ -455,5 +463,8 @@ func (d *Driver) Close(ctx context.Context) error {
 		err = d.Snapshot()
 	}
 
-	return errors.Join(err, d.j.Close(ctx))
+	closeErr := d.j.Close(ctx)
+	d.eng.shard.InvalidateResources()
+
+	return errors.Join(err, closeErr)
 }

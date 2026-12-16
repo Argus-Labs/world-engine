@@ -74,7 +74,7 @@ func guard(op func() error) error {
 	return err
 }
 
-func (w *writer) loop() {
+func (w *writer) loop(ctx context.Context) {
 	j := w.j
 	defer close(j.done)
 
@@ -84,7 +84,7 @@ func (w *writer) loop() {
 			return
 		}
 
-		err := w.writeLog(&b)
+		err := w.writeLog(ctx, &b)
 		w.spare, w.spareCuts, w.spareChecks = b.log[:0], b.cuts[:0], b.checks[:0]
 
 		var snapErr error
@@ -100,7 +100,7 @@ func (w *writer) loop() {
 			}
 
 			if b.snap.has {
-				snapErr = w.writeSnapshot(b.snap)
+				snapErr = w.writeSnapshot(ctx, b.snap)
 			}
 		}
 
@@ -188,39 +188,43 @@ func (w *writer) finishSnapshot(job snapshotJob, logErr, snapErr error) {
 
 // writeLog appends a batch to the log, starting new segments where the batch says to, and syncs
 // it if the policy, a waiting snapshot or a caller of Sync asks.
-func (w *writer) writeLog(b *batch) error {
+func (w *writer) writeLog(ctx context.Context, b *batch) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	// A record that will not decode again must not become durable: a replay could not run it.
 	good, verr := w.verify(b.log, b.checks)
 
 	pos := 0
 
 	for _, c := range b.cuts {
-		if c.off > good {
+		if c.off >= good {
 			break
 		}
 
-		if err := w.appendLog(b.log[pos:c.off]); err != nil {
+		if err := w.appendLog(ctx, b.log[pos:c.off]); err != nil {
 			return err
 		}
 
-		if err := w.rotate(c.base); err != nil {
+		if err := w.rotate(ctx, c.base); err != nil {
 			return err
 		}
 
 		pos = c.off
 	}
 
-	if err := w.appendLog(b.log[pos:good]); err != nil {
+	if err := w.appendLog(ctx, b.log[pos:good]); err != nil {
 		return err
 	}
 
 	if verr != nil {
 		// Keep what came before the bad record, and stop.
-		return errors.Join(verr, w.sync())
+		return errors.Join(verr, w.sync(ctx))
 	}
 
 	if w.j.opts.Sync == SyncBatch || b.snap.has || b.force {
-		return w.sync()
+		return w.sync(ctx)
 	}
 
 	return nil
@@ -249,12 +253,12 @@ func (w *writer) current() uint64 {
 	return w.segs[len(w.segs)-1].id
 }
 
-func (w *writer) appendLog(data []byte) error {
+func (w *writer) appendLog(parent context.Context, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
 
-	ctx, cancel := w.j.ioContext()
+	ctx, cancel := w.j.ioContextIn(parent)
 	defer cancel()
 
 	w.dirty = true
@@ -267,12 +271,12 @@ func (w *writer) appendLog(data []byte) error {
 	return nil
 }
 
-func (w *writer) sync() error {
+func (w *writer) sync(parent context.Context) error {
 	if !w.dirty {
 		return nil
 	}
 
-	ctx, cancel := w.j.ioContext()
+	ctx, cancel := w.j.ioContextIn(parent)
 	defer cancel()
 
 	err := guard(func() error { return w.j.storage.SyncSegment(ctx, w.current()) })
@@ -291,32 +295,32 @@ func (w *writer) sync() error {
 
 // rotate finishes the current segment and starts the next one. base is the tick of the last
 // record before it.
-func (w *writer) rotate(base uint64) error {
-	if err := w.sync(); err != nil {
+func (w *writer) rotate(ctx context.Context, base uint64) error {
+	if err := w.sync(ctx); err != nil {
 		return err
 	}
 
-	return w.open(w.current()+1, base)
+	return w.open(ctx, w.current()+1, base)
 }
 
 // open creates segment id with its header and makes its existence durable.
-func (w *writer) open(id, base uint64) error {
+func (w *writer) open(ctx context.Context, id, base uint64) error {
 	header := w.j.header
 	header.base = base
 
 	w.segs = append(w.segs, segmentMeta{id: id, base: base})
 
-	if err := w.appendLog(appendSegmentHeader(nil, &header)); err != nil {
+	if err := w.appendLog(ctx, appendSegmentHeader(nil, &header)); err != nil {
 		return err
 	}
 
-	return w.sync()
+	return w.sync(ctx)
 }
 
 // writeSnapshot stores one snapshot and then drops what retention no longer needs. The log is
 // already synced through the snapshot's tick.
-func (w *writer) writeSnapshot(job snapshotJob) error {
-	ctx, cancel := w.j.ioContext()
+func (w *writer) writeSnapshot(parent context.Context, job snapshotJob) error {
+	ctx, cancel := w.j.ioContextIn(parent)
 	defer cancel()
 
 	data := sealEnvelope(job.data)
