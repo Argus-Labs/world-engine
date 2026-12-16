@@ -27,6 +27,44 @@ namespace WorldEngine.World.Tests
         }
 
         [Test]
+        public void OrderedFeedMergesBatchesOncePerCompleteTickWithStableTies()
+        {
+            var shard = new FakeShard();
+            shard.GoLive(1);
+            var seen = new List<(int, int)>();
+            using var feed = shard.Session.Ordered<int>((value, bytes) => seen.Add((value, bytes)));
+            shard.Client.Combat.DamageDealt += e => feed.Enqueue((uint)(e.Amount / 10), e.Amount);
+            Assert.Throws<InvalidOperationException>(() => feed.Enqueue(0, 0));
+            var late = FakeShard.Damage(Ann, 91);
+            var early = FakeShard.Damage(Ann, 23);
+            var tie = FakeShard.Damage(Ann, 21);
+            shard.Tick(new Frame.TickFrame { Tick = 2, Events = { late, early, tie } });
+            shard.Tick(new Frame.TickFrame { Tick = 3, Events = { late }, Reset = true });
+            shard.Tick(new Frame.TickFrame { Tick = 4, Events = { early } });
+            Assert.That(seen, Is.EqualTo(new[]
+            {
+                (23, early.Payloads[0].Length), (21, tie.Payloads[0].Length),
+                (91, late.Payloads[0].Length), (23, early.Payloads[0].Length)
+            }));
+        }
+
+        [Test]
+        public void LeavingInsideAnOrderedDeliveryStopsTheRestOfTheFrame()
+        {
+            var shard = new FakeShard();
+            shard.GoLive(1);
+            var seen = new List<int>();
+            using var feed = shard.Session.Ordered<int>((value, _) =>
+            {
+                seen.Add(value);
+                shard.Session.Forget();
+            });
+            shard.Client.Combat.DamageDealt += e => feed.Enqueue((uint)e.Amount, e.Amount);
+            shard.Tick(new Frame.TickFrame { Tick = 2, Events = { FakeShard.Damage(Ann, 9), FakeShard.Damage(Ann, 2) } });
+            Assert.That(seen, Is.EqualTo(new[] { 2 }));
+        }
+
+        [Test]
         public void EveryCommandGetsItsOwnReply()
         {
             var shard = new FakeShard();

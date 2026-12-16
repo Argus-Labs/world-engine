@@ -339,6 +339,7 @@ export async function openShard<T extends object>(
   await initial;
   return {
     ...game,
+    ordered: session.ordered.bind(session),
     get tick() {
       return session.tick ?? 0n;
     },

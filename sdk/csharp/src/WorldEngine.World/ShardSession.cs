@@ -360,6 +360,12 @@ namespace WorldEngine.World
         /// </summary>
         public event Action? SequenceSpaceChanged;
 
+        internal int EventBytes { get; private set; } = -1;
+
+        /// <summary>Merge typed events by game-defined order after each complete frame.
+        /// The receiver gets the projected event and its encoded payload size in bytes.</summary>
+        public OrderedEvents<T> Ordered<T>(Action<T, int> receive) => new(this, receive);
+
         /// <summary>Raised for every event of a known type, before its typed handlers.</summary>
         public event EventObserver? EventReceived;
 
@@ -1629,7 +1635,9 @@ namespace WorldEngine.World
 
                 ReadOnlySpan<byte> payload = reader.ReadSpan();
                 EventReceived?.Invoke(stream.Type, payload);
-                stream.Dispatch(payload);
+                EventBytes = payload.Length;
+                try { stream.Dispatch(payload); }
+                finally { EventBytes = -1; }
 
                 if (Interrupted)
                 {

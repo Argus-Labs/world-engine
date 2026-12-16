@@ -544,3 +544,28 @@ position = controls.step(position, direction);
   both the client's issued sequence and the server's recovered cursor.
   `Discard()` skips through the last issued step on a local discontinuity.
   Neither withdraws commands already sent. Use a new stream for a new avatar.
+
+### Order events across types
+
+World batches events of the same type. If two types must play in a particular
+order, assign an ordinal on the server when emitting each event. Feed the
+ordinal and your own presentation value to `Ordered` inside each typed
+handler. For example, with two events that carry `Order` and `Text`:
+
+```csharp
+var feed = shard.Session.Ordered<string>((text, bytes) => Show(text));
+shard.Game.Scored += e => feed.Enqueue(e.Order, e.Text);
+shard.Game.Finished += e => feed.Enqueue(e.Order, e.Text);
+```
+
+```ts
+const feed = game.ordered<string>((text) => show(text));
+game.events.Scored(e => feed.enqueue(e.Order, e.Text));
+game.events.Finished(e => feed.enqueue(e.Order, e.Text));
+```
+
+Each feed delivers after a full frame, including deletes and replies. It
+accepts gaps, keeps arrival order for ties and discards reset frames. The
+second callback argument measures the original payload in bytes. Call
+`Dispose()` or `dispose()` to stop the feed. Use ordinary event handlers
+when the entity must still exist during delivery.

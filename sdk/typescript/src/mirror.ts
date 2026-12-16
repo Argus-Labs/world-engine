@@ -151,6 +151,8 @@ export class Mirror {
   private tables = new Map<number, Table>();
   private values = new Map<number, Singleton>();
   private events = new Map<number, (payloads: Uint8Array[]) => Apply>();
+  private eventBytes?: number;
+  private orderedEvents: { order: number; deliver: () => void }[] = [];
   private baselineTick?: bigint;
   private baselineWrites: Apply[] = [];
   private waitingForBaseline = true;
@@ -242,13 +244,35 @@ export class Mirror {
     return () => value;
   }
 
+  /** Project several event types into a single feed, flushed in game-defined order per complete tick. */
+  ordered<T>(receive: (value: T, bytes: number) => void) {
+    let active = true;
+    return {
+      enqueue: (order: number, value: T) => {
+        if (!active) return;
+        const bytes = this.eventBytes;
+        if (bytes === undefined) throw new Error("Enqueue during event delivery");
+        if (!Number.isSafeInteger(order) || order < 0) throw new RangeError("Invalid event order");
+        this.orderedEvents.push({ order, deliver: () => { if (active) receive(value, bytes); } });
+      },
+      dispose: () => { active = false; },
+    };
+  }
+
   event<T extends Message>(id: number, index: number) {
     const decode = this.decoder(messageDesc<T>(this.file, index));
     const handlers = new Set<(value: T) => void>();
     this.events.set(id, (payloads) => {
       const events = payloads.map(decode);
       return () => {
-        for (const event of events) for (const handler of handlers) handler(event);
+        for (let i = 0; i < events.length; i++) {
+          this.eventBytes = payloads[i].length;
+          try {
+            for (const handler of handlers) handler(events[i]);
+          } finally {
+            this.eventBytes = undefined;
+          }
+        }
       };
     });
     return (handler: (value: T) => void) => {
@@ -310,13 +334,21 @@ export class Mirror {
     this.frameTime = this.now();
     for (const table of this.tables.values()) table.begin(false);
     this.tick = frame.tick;
-    // Event handlers see the upserts. Replies observe the deletions too.
-    for (const apply of writes) apply();
-    for (const batch of frame.deletes) {
-      const table = this.tables.get(batch.typeId);
-      if (table) for (let i = 0; i < batch.indexes.length; i++) table.remove(entity(batch, i));
+    try {
+      // Event handlers see the upserts. Replies observe the deletions too.
+      for (const apply of writes) apply();
+      for (const batch of frame.deletes) {
+        const table = this.tables.get(batch.typeId);
+        if (table) for (let i = 0; i < batch.indexes.length; i++) table.remove(entity(batch, i));
+      }
+      for (const result of frame.replies) reply(result);
+      this.publish(frame.reset);
+      if (!frame.reset && this.orderedEvents.length) {
+        this.orderedEvents.sort((a, b) => a.order - b.order);
+        for (const item of this.orderedEvents) item.deliver();
+      }
+    } finally {
+      this.orderedEvents.length = 0;
     }
-    for (const result of frame.replies) reply(result);
-    this.publish(frame.reset);
   }
 }
