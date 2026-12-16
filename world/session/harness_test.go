@@ -723,13 +723,21 @@ func (c *client) open() bool {
 	}
 }
 
-// awaitTick ticks the shard until the client's mirror is at least at tick, which shows that the
-// frames up to it arrived.
+// awaitTick waits until the client's mirror is at least at tick, which shows that the
+// frames up to it arrived. A closed stream cannot make further progress.
 func (c *client) awaitTick(tick world.TickNum) {
 	c.t.Helper()
 
-	require.Eventually(c.t, func() bool { return c.ready() && c.tickNow() >= tick }, 10*time.Second, time.Millisecond,
-		"stream %s never reached tick %d", c.id, tick)
+	require.Eventually(c.t, func() bool { return (c.ready() && c.tickNow() >= tick) || !c.open() },
+		10*time.Second, time.Millisecond, "stream %s never reached tick %d", c.id, tick)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	goodbye, _ := c.mirror.Goodbye()
+	require.True(c.t, c.mirror.Ready() && c.mirror.Tick() >= tick,
+		"stream %s closed before tick %d: tick=%d open=%t goodbye=%v error=%v",
+		c.id, tick, c.mirror.Tick(), c.open(), goodbye, c.err)
 }
 
 // join waits for the session's baseline. The session reaches the server some time after the
