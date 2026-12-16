@@ -16,11 +16,11 @@ import (
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-func newKitchen(t testing.TB) *world.World {
-	t.Helper()
+func newKitchen(tb testing.TB) *world.World {
+	tb.Helper()
 
 	shard, err := world.NewWithOptions(world.Options{}, kitchen.Module(), pantry.Module())
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return shard
 }
@@ -59,14 +59,14 @@ type kitchenOutcome struct {
 	held   []world.Posted[kitchen.Parcel]
 }
 
-func (s kitchenStep) run(t testing.TB, shard *world.World) kitchenOutcome {
-	t.Helper()
+func (s kitchenStep) run(tb testing.TB, shard *world.World) kitchenOutcome {
+	tb.Helper()
 
 	res, err := shard.Tick(s.input()...)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	for _, reply := range res.Replies {
-		require.Equal(t, world.CodeOK, reply.Code)
+		require.Equal(tb, world.CodeOK, reply.Code)
 	}
 
 	return kitchenOutcome{

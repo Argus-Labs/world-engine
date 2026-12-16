@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -263,16 +264,9 @@ func (l *Lock) Fingerprint(name string) (uint64, bool) {
 	reached := map[string]struct{}{}
 	l.reach(name, reached)
 
-	names := make([]string, 0, len(reached))
-	for n := range reached {
-		names = append(names, n)
-	}
-
-	slices.Sort(names)
-
 	var b strings.Builder
 
-	for _, n := range names {
+	for _, n := range slices.Sorted(maps.Keys(reached)) {
 		if t, ok := l.Type(n); ok {
 			codecPart := *t
 			codecPart.Visibility = VisibilityPrivate
@@ -299,7 +293,7 @@ func (l *Lock) reach(name string, reached map[string]struct{}) {
 	}
 
 	for _, f := range t.Fields {
-		for _, held := range structNames(f.Type, nil) {
+		for _, held := range f.Type.StructNames(nil) {
 			l.reach(held, reached)
 		}
 	}

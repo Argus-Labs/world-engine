@@ -78,7 +78,7 @@ func clientTypes(types []Type) map[string]struct{} {
 		}
 
 		for _, f := range t.Fields {
-			for _, held := range structNames(f.Type, nil) {
+			for _, held := range f.Type.StructNames(nil) {
 				reach(held)
 			}
 		}

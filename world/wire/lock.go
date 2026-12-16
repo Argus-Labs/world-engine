@@ -290,6 +290,10 @@ func (p *lockParser) blockLine(words []string) error {
 			return err
 		}
 
+		if !validIdent(words[2]) {
+			return fmt.Errorf("%q is not a field name", words[2])
+		}
+
 		p.open.Reserved = append(p.open.Reserved, Reserved{Number: n, Name: words[2]})
 
 		return nil
@@ -419,7 +423,7 @@ func (l *Lock) validateRefs(names map[string]struct{}) error {
 		t := &l.Types[i]
 
 		for _, f := range t.Fields {
-			for _, name := range structNames(f.Type, nil) {
+			for _, name := range f.Type.StructNames(nil) {
 				if _, ok := names[name]; !ok {
 					return fmt.Errorf(
 						"%w: %s.%s names %s, which is not in the lock",
@@ -436,18 +440,18 @@ func (l *Lock) validateRefs(names map[string]struct{}) error {
 	return nil
 }
 
-// structNames appends the wire name of every struct r mentions to dst.
-func structNames(r TypeRef, dst []string) []string {
+// StructNames appends the wire name of every struct r mentions to dst.
+func (r TypeRef) StructNames(dst []string) []string {
 	if r.Kind == RefStruct {
 		dst = append(dst, r.Name)
 	}
 
 	if r.Key != nil {
-		dst = structNames(*r.Key, dst)
+		dst = r.Key.StructNames(dst)
 	}
 
 	if r.Elem != nil {
-		dst = structNames(*r.Elem, dst)
+		dst = r.Elem.StructNames(dst)
 	}
 
 	return dst

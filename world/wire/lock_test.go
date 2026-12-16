@@ -15,19 +15,19 @@ import (
 )
 
 // field builds a schema field from a name and a type in lock spelling.
-func field(t testing.TB, name, typ string) wire.Field {
-	t.Helper()
+func field(tb testing.TB, name, typ string) wire.Field {
+	tb.Helper()
 
 	ref, err := wire.ParseTypeRef(typ)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return wire.Field{Name: name, Type: ref}
 }
 
 // schemaOf builds a schema from types written as "kind name: Field type, Field type", with a
 // component's or singleton's visibility in front when it is not private: "public component ...".
-func schemaOf(t testing.TB, types ...string) wire.Schema {
-	t.Helper()
+func schemaOf(tb testing.TB, types ...string) wire.Schema {
+	tb.Helper()
 
 	var schema wire.Schema
 
@@ -45,7 +45,7 @@ func schemaOf(t testing.TB, types ...string) wire.Schema {
 			}
 		}
 
-		require.Len(t, words, 2, line)
+		require.Len(tb, words, 2, line)
 
 		typ := wire.Type{Name: words[1], Kind: wire.Kind(words[0]), Visibility: visibility}
 
@@ -53,7 +53,7 @@ func schemaOf(t testing.TB, types ...string) wire.Schema {
 		for f := range strings.SplitSeq(body, ", ") {
 			if f = strings.TrimSpace(f); f != "" {
 				fieldName, fieldType, _ := strings.Cut(f, " ")
-				typ.Fields = append(typ.Fields, field(t, fieldName, fieldType))
+				typ.Fields = append(typ.Fields, field(tb, fieldName, fieldType))
 			}
 		}
 
@@ -65,10 +65,10 @@ func schemaOf(t testing.TB, types ...string) wire.Schema {
 	return schema
 }
 
-func baseSchema(t testing.TB) wire.Schema {
-	t.Helper()
+func baseSchema(tb testing.TB) wire.Schema {
+	tb.Helper()
 
-	return schemaOf(t,
+	return schemaOf(tb,
 		"public component game.Health: HP sint64, Max sint64",
 		"public component game.Pos: At game.Vec, Tags list<string>",
 		"struct game.Vec: X double, Y double",
@@ -893,5 +893,15 @@ func TestLockLineage(t *testing.T) {
 	for name, schema := range strangers {
 		// A first lock of the changed schema: it never saw the lock it would have to descend from.
 		require.Error(t, wire.NewLock(schema).DescendsFrom(first), name)
+	}
+}
+
+func TestParseLockRejectsInvalidReservedName(t *testing.T) {
+	t.Parallel()
+
+	for _, bad := range []string{"1bad", "foo-bar", "a.b"} {
+		src := "version 1\nepoch 1\n\ncomponent game.Pos = 1 {\n\tX sint32 = 1\n\treserved 2 " + bad + "\n}\n"
+		_, err := wire.ParseLock(src)
+		require.ErrorIs(t, err, wire.ErrLockSyntax, bad)
 	}
 }

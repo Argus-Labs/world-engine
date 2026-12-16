@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
@@ -19,16 +20,16 @@ import (
 )
 
 // bindShard pins a shard's schema with a first lock and binds the reflection codecs to it.
-func bindShard(t testing.TB, shard *world.World) (*wire.Lock, *wire.Catalog) {
-	t.Helper()
+func bindShard(tb testing.TB, shard *world.World) (*wire.Lock, *wire.Catalog) {
+	tb.Helper()
 
 	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	lock := wire.NewLock(schema)
 
 	catalog, err := wire.Bind(shard.Schema(), lock)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return lock, catalog
 }
@@ -605,4 +606,67 @@ func TestRestoreKeepsTheDigestOfFloats(t *testing.T) {
 	require.Equal(t, canonical.Digest(), other.Digest(), "the core tells one NaN from another")
 	require.Equal(t, other.Digest(), restoredOther.Digest())
 	require.Equal(t, restoredOther.Digest(), restoredOther.RecomputeDigest())
+}
+
+func TestDecodeStateFromNilLock(t *testing.T) {
+	t.Parallel()
+
+	shard, err := world.NewWithOptions(world.Options{}, combat.Module())
+	require.NoError(t, err)
+
+	_, catalog := bindShard(t, shard)
+
+	encoded, err := wire.EncodeState(catalog, shard.View())
+	require.NoError(t, err)
+
+	_, err = wire.DecodeStateFrom(catalog, encoded, nil)
+	require.ErrorIs(t, err, wire.ErrSnapshot)
+	require.ErrorIs(t, err, wire.ErrSchemaMismatch)
+}
+
+func TestDecodeStateRejectsDuplicateHeaderAndEntityStore(t *testing.T) {
+	t.Parallel()
+
+	shard, err := world.NewWithOptions(world.Options{}, combat.Module())
+	require.NoError(t, err)
+
+	_, catalog := bindShard(t, shard)
+
+	encoded, err := wire.EncodeState(catalog, shard.View())
+	require.NoError(t, err)
+
+	// Extract the raw header (field 1) and entity store (field 2) fields from a valid snapshot.
+	var headerField, storeField []byte
+
+	rest := encoded
+	for len(rest) > 0 {
+		num, typ, tagLen := protowire.ConsumeTag(rest)
+		require.Positive(t, tagLen)
+
+		valLen := protowire.ConsumeFieldValue(num, typ, rest[tagLen:])
+		require.GreaterOrEqual(t, valLen, 0)
+
+		raw := rest[:tagLen+valLen]
+		rest = rest[tagLen+valLen:]
+
+		switch int(num) {
+		case 1:
+			headerField = raw
+		case 2:
+			storeField = raw
+		}
+	}
+
+	require.NotEmpty(t, headerField)
+	require.NotEmpty(t, storeField)
+
+	dupHeader := append(slices.Clone(encoded), headerField...)
+	_, err = wire.DecodeState(catalog, dupHeader)
+	require.ErrorIs(t, err, wire.ErrSnapshot)
+	require.ErrorContains(t, err, "more than one header")
+
+	dupStore := append(slices.Clone(encoded), storeField...)
+	_, err = wire.DecodeState(catalog, dupStore)
+	require.ErrorIs(t, err, wire.ErrSnapshot)
+	require.ErrorContains(t, err, "more than one entity store")
 }

@@ -341,3 +341,39 @@ func mapOf[K interface{ ~string }, V any](k K, v V) world.Map[K, V] {
 
 	return m
 }
+
+func TestReflectionArrayOverflowAndListEquality(t *testing.T) {
+	t.Parallel()
+
+	type row struct {
+		Arr  [2]string
+		Nums world.List[int32]
+	}
+
+	b := bind(t, "ref", []world.SchemaEntry{{Name: "ref.Row", Kind: world.KindComponent, Type: typeOf[row]()}})
+	codec, err := wire.CodecFor[row](b.catalog)
+	require.NoError(t, err)
+
+	a := row{Arr: [2]string{"a", "b"}, Nums: world.ListOf[int32](1, 2, 3)}
+	same := row{Arr: [2]string{"a", "b"}, Nums: world.ListOf[int32](1, 2, 3)}
+	diff := row{Arr: [2]string{"a", "b"}, Nums: world.ListOf[int32](1, 2, 4)}
+
+	assert.True(t, codec.Equal(&a, &same))
+	assert.False(t, codec.Equal(&a, &diff))
+
+	var decoded row
+	require.NoError(t, codec.Decode(codec.Append(nil, &a), &decoded))
+	assert.True(t, codec.Equal(&a, &decoded))
+
+	// Encode 4 elements into a [2]string field to exercise overflow scratch reuse.
+	arrField, ok := b.lock.Types[0].Field("Arr")
+	require.True(t, ok)
+
+	var oversized []byte
+	for _, s := range []string{"one", "two", "three", "four"} {
+		oversized = wire.PutString(oversized, arrField.Number, s)
+	}
+
+	err = codec.Decode(oversized, &decoded)
+	require.ErrorIs(t, err, wire.ErrMalformed)
+}

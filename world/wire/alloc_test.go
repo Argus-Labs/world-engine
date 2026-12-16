@@ -23,12 +23,12 @@ const combatStateTicks = 300
 
 // combatState runs the combat simulation for combatStateTicks ticks from a fixed seed, so that
 // what the benchmarks and the size report measure is the same state every time.
-func combatState(t testing.TB) *combatSim {
-	t.Helper()
+func combatState(tb testing.TB) *combatSim {
+	tb.Helper()
 
-	sim := newCombatSim(t, rand.New(rand.NewPCG(3, 2026)))
+	sim := newCombatSim(tb, rand.New(rand.NewPCG(3, 2026)))
 	for range combatStateTicks {
-		sim.step(t)
+		sim.step(tb)
 	}
 
 	return sim
@@ -119,8 +119,8 @@ type tableSize struct {
 }
 
 // combatSizes encodes every row of the simulation's tables with the generated codecs.
-func combatSizes(t testing.TB, sim *combatSim, catalog *wire.Catalog) []tableSize {
-	t.Helper()
+func combatSizes(tb testing.TB, sim *combatSim, catalog *wire.Catalog) []tableSize {
+	tb.Helper()
 
 	view := sim.shard.View()
 	sizes := make([]tableSize, 0, view.Tables())
@@ -130,7 +130,7 @@ func combatSizes(t testing.TB, sim *combatSim, catalog *wire.Catalog) []tableSiz
 	for i := range view.Tables() {
 		table := view.Table(i)
 		entry, ok := catalog.ByType(table.Entry().Type)
-		require.True(t, ok)
+		require.True(tb, ok)
 
 		size := tableSize{name: entry.Name, rows: table.Len()}
 

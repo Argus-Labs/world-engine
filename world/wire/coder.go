@@ -190,7 +190,7 @@ func (cc *coderCompiler) fill(c *coder, d *TypeDesc) error {
 		c.kind = coderFixed
 		return nil
 	case SpecialList:
-		if isPlainByte(d.Elem) {
+		if d.Elem.IsPlainByte() {
 			c.kind = coderByteList
 			return nil
 		}
@@ -213,7 +213,7 @@ func (cc *coderCompiler) fill(c *coder, d *TypeDesc) error {
 
 	if d.Kind == reflect.Array {
 		c.n = d.Len
-		if isPlainByte(d.Elem) {
+		if d.Elem.IsPlainByte() {
 			c.kind = coderByteArray
 			return nil
 		}

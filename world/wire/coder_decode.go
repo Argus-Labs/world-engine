@@ -167,8 +167,14 @@ func (c *coder) readList(r *Reader, st *collState) {
 		st.items = reflect.MakeSlice(reflect.SliceOf(c.elem.typ), 0, 0)
 	}
 
+	var tmp reflect.Value
+
 	c.readElems(r, func(r *Reader, packed bool) {
-		tmp := c.elem.scratch()
+		if !tmp.IsValid() {
+			tmp = c.elem.scratch()
+		} else {
+			tmp.Elem().SetZero()
+		}
 
 		if packed {
 			c.elem.readPacked(r, tmp.UnsafePointer())
@@ -181,12 +187,22 @@ func (c *coder) readList(r *Reader, st *collState) {
 }
 
 func (c *coder) readArray(r *Reader, p unsafe.Pointer, st *collState) {
+	var extra reflect.Value
+
 	c.readElems(r, func(r *Reader, packed bool) {
-		// An element past the end is decoded into a scratch value, to keep the reader moving;
-		// finish reports the count.
-		slot := c.elem.scratch().UnsafePointer()
+		// An element past the end is decoded into a single reused scratch value, to keep the
+		// reader moving; finish reports the count.
+		var slot unsafe.Pointer
 		if st.count < c.n {
 			slot = unsafe.Add(p, uintptr(st.count)*c.elem.size)
+		} else {
+			if !extra.IsValid() {
+				extra = c.elem.scratch()
+			} else {
+				extra.Elem().SetZero()
+			}
+
+			slot = extra.UnsafePointer()
 		}
 
 		st.count++

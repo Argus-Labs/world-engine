@@ -117,36 +117,36 @@ func refereeModule() world.ModuleDef {
 }
 
 // newRefereedShard returns a combat shard that also has the referee.
-func newRefereedShard(t testing.TB) *combatShard {
-	t.Helper()
+func newRefereedShard(tb testing.TB) *combatShard {
+	tb.Helper()
 
-	return newCombatShard(t, refereeModule())
+	return newCombatShard(tb, refereeModule())
 }
 
 // refereedCatalog binds a combat shard with the referee to the checked-in combat lock, extended
 // with the referee's types the way `world gen` extends a lock: combat's types keep their numbers
 // and so their generated codecs, and the referee's types are coded by reflection. A host that
 // adds a module without generated code runs like this.
-func refereedCatalog(t testing.TB) *wire.Catalog {
-	t.Helper()
+func refereedCatalog(tb testing.TB) *wire.Catalog {
+	tb.Helper()
 
-	shard := newRefereedShard(t).shard
+	shard := newRefereedShard(tb).shard
 
 	lock, err := wire.ParseLock(combat.WireLock())
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	extended, findings := lock.Update(schema)
-	require.False(t, wire.Breaking(findings), "%v", findings)
+	require.False(tb, wire.Breaking(findings), "%v", findings)
 
 	catalog, err := wire.Bind(shard.Schema(), extended, combat.WireCodecs()...)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	for _, entry := range catalog.Entries() {
 		_, inCombat := lock.Type(entry.Name)
-		require.Equal(t, inCombat, entry.Codec.Generated(), entry.Name)
+		require.Equal(tb, inCombat, entry.Codec.Generated(), entry.Name)
 	}
 
 	return catalog

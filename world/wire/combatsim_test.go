@@ -16,12 +16,12 @@ type combatShard struct {
 	players []world.Entity
 }
 
-func newCombatShard(t testing.TB, more ...world.ModuleDef) *combatShard {
-	t.Helper()
+func newCombatShard(tb testing.TB, more ...world.ModuleDef) *combatShard {
+	tb.Helper()
 
 	mods := append([]world.ModuleDef{combat.Module()}, more...)
 	shard, err := world.NewWithOptions(world.Options{}, mods...)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return &combatShard{shard: shard}
 }
@@ -34,8 +34,8 @@ type simPlan struct {
 	intents []combat.HealthIntent
 }
 
-func (c *combatShard) seed(t testing.TB) {
-	t.Helper()
+func (c *combatShard) seed(tb testing.TB) {
+	tb.Helper()
 
 	c.players = nil
 
@@ -43,26 +43,26 @@ func (c *combatShard) seed(t testing.TB) {
 		name := fmt.Sprintf("p%d", i)
 		id, err := c.shard.Spawn(world.PlayerIdentity(name), combat.PlayerTag{Nickname: name},
 			combat.Health{HP: 100, MaxHP: 100}, combat.Position{X: float64(i)}, combat.Velocity{Y: 1})
-		require.NoError(t, err)
+		require.NoError(tb, err)
 
 		c.players = append(c.players, id)
 		_, err = c.shard.SpawnChild(id, combat.Position{Y: float64(i)})
-		require.NoError(t, err)
+		require.NoError(tb, err)
 	}
 }
 
-func (c *combatShard) apply(t testing.TB, plan simPlan) ([]world.Entity, world.TickResult) {
-	t.Helper()
+func (c *combatShard) apply(tb testing.TB, plan simPlan) ([]world.Entity, world.TickResult) {
+	tb.Helper()
 
 	if plan.seed {
-		c.seed(t)
+		c.seed(tb)
 	}
 
 	var spawned []world.Entity
 
 	for _, pos := range plan.spawns {
 		id, err := c.shard.Spawn(world.HostIdentity, pos)
-		require.NoError(t, err)
+		require.NoError(tb, err)
 
 		spawned = append(spawned, id)
 	}
@@ -72,10 +72,10 @@ func (c *combatShard) apply(t testing.TB, plan simPlan) ([]world.Entity, world.T
 	}
 
 	result, err := c.shard.Tick(plan.inputs...)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	for _, intent := range plan.intents {
-		require.NoError(t, world.PushQueue(c.shard, intent))
+		require.NoError(tb, world.PushQueue(c.shard, intent))
 	}
 
 	return spawned, result
@@ -89,20 +89,20 @@ type combatSim struct {
 	seedNext       bool
 }
 
-func newCombatSim(t testing.TB, r *rand.Rand) *combatSim {
-	t.Helper()
-	return newCombatSimOn(t, r, newCombatShard(t))
+func newCombatSim(tb testing.TB, r *rand.Rand) *combatSim {
+	tb.Helper()
+	return newCombatSimOn(tb, r, newCombatShard(tb))
 }
 
-func newCombatSimOn(t testing.TB, r *rand.Rand, c *combatShard) *combatSim {
-	t.Helper()
-	c.seed(t)
+func newCombatSimOn(tb testing.TB, r *rand.Rand, c *combatShard) *combatSim {
+	tb.Helper()
+	c.seed(tb)
 
 	return &combatSim{combatShard: c, r: r}
 }
 
-func (s *combatSim) step(t testing.TB) (simPlan, world.TickResult) {
-	t.Helper()
+func (s *combatSim) step(tb testing.TB) (simPlan, world.TickResult) {
+	tb.Helper()
 
 	n := int(s.shard.TickNum()) + 1
 
@@ -125,7 +125,7 @@ func (s *combatSim) step(t testing.TB) (simPlan, world.TickResult) {
 		}
 	}
 
-	_, result := s.apply(t, plan)
+	_, result := s.apply(tb, plan)
 	s.seedNext = result.Changes.Reset
 
 	return plan, result

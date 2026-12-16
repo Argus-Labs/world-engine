@@ -282,13 +282,13 @@ func (b *schemaBuilder) ref(d *TypeDesc, path string) (TypeRef, error) {
 	}
 }
 
-// isPlainByte reports whether d is the unnamed uint8 type, whose lists and arrays travel as bytes.
-func isPlainByte(d *TypeDesc) bool {
+// IsPlainByte reports whether d is the unnamed uint8 type, whose lists and arrays travel as bytes.
+func (d *TypeDesc) IsPlainByte() bool {
 	return d.Kind == reflect.Uint8 && d.Name == "" && d.Special == NotSpecial
 }
 
 func (b *schemaBuilder) listRef(d *TypeDesc, path string) (TypeRef, error) {
-	if isPlainByte(d.Elem) {
+	if d.Elem.IsPlainByte() {
 		return TypeRef{Kind: RefBytes}, nil
 	}
 
@@ -305,7 +305,7 @@ func (b *schemaBuilder) arrayRef(d *TypeDesc, path string) (TypeRef, error) {
 		return TypeRef{}, fmt.Errorf("%w: %s is a zero-length array", ErrSchema, path)
 	}
 
-	if isPlainByte(d.Elem) {
+	if d.Elem.IsPlainByte() {
 		return TypeRef{Kind: RefBytes, Len: d.Len}, nil
 	}
 
