@@ -240,6 +240,29 @@ func TestEdgeRoutesSwapAtomically(t *testing.T) {
 	}
 }
 
+func TestEdgeSetRoutesClonesCallerMap(t *testing.T) {
+	e := edge.New()
+	key := edge.RouteKey("my-game", "gameplay-2")
+	routes := map[string]*url.URL{key: h2cBackend(t, nil)}
+	e.SetRoutes(routes)
+
+	// Mutating the caller's map after SetRoutes must not alter the edge's table.
+	delete(routes, key)
+
+	srv := httptest.NewServer(e)
+	t.Cleanup(srv.Close)
+
+	resp, err := http.Get(srv.URL + "/my-game/gameplay-2/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d, want 200 after caller mutated its map", resp.StatusCode)
+	}
+}
+
 // A declared instance whose container is down keeps its route, so the edge must
 // answer with something the developer can act on rather than a bare 502.
 func TestEdgeDownShardGetsActionable502(t *testing.T) {

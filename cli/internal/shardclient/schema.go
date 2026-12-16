@@ -24,6 +24,15 @@ var ErrUnknownType = errors.New("the shard registers no such type")
 // package's own business: no name in it leaves the process.
 const protoPackage = "shard"
 
+const (
+	schemaKeyType            = "type"
+	schemaKeyFormat          = "format"
+	schemaKeyAdditionalProps = "additionalProperties"
+	schemaTypeObject         = "object"
+	schemaTypeInteger        = "integer"
+	schemaTypeString         = "string"
+)
+
 // Schema is a shard's wire schema, built from the text of its world.lock, which the debug
 // service's Introspect returns. A value of a registered type is one protobuf message whose
 // fields have the Go field names, so the schema reads a payload into values and writes a payload
@@ -217,9 +226,17 @@ func mapKey(key protoreflect.MapKey) any {
 	case int32:
 		return int(k)
 	case uint32:
-		return int(k)
+		if uint64(k) <= math.MaxInt {
+			return int(k)
+		}
+
+		return k
 	case int64:
-		return int(k)
+		if k >= math.MinInt && k <= math.MaxInt {
+			return int(k)
+		}
+
+		return k
 	case uint64:
 		if k <= math.MaxInt {
 			return int(k)
@@ -293,9 +310,9 @@ func (s *Schema) objectSchema(md protoreflect.MessageDescriptor, defs map[string
 	}
 
 	return map[string]any{
-		"type":                 "object",
-		"properties":           properties,
-		"additionalProperties": false,
+		schemaKeyType:            schemaTypeObject,
+		"properties":             properties,
+		schemaKeyAdditionalProps: false,
 		// A JSON object has no order; the field order is the lock's, by field number.
 		"x-field-order": order,
 	}
@@ -305,12 +322,12 @@ func (s *Schema) fieldSchema(fd protoreflect.FieldDescriptor, defs map[string]an
 	switch {
 	case fd.IsMap():
 		return map[string]any{
-			"type":                 "object",
-			"additionalProperties": s.valueSchema(fd.MapValue(), defs),
-			"description":          "a map: an object whose keys are the map's keys, written as strings",
+			schemaKeyType:            schemaTypeObject,
+			schemaKeyAdditionalProps: s.valueSchema(fd.MapValue(), defs),
+			"description":            "a map: an object whose keys are the map's keys, written as strings",
 		}
 	case fd.IsList():
-		return map[string]any{"type": "array", "items": s.valueSchema(fd, defs)}
+		return map[string]any{schemaKeyType: "array", "items": s.valueSchema(fd, defs)}
 	default:
 		return s.valueSchema(fd, defs)
 	}
@@ -320,21 +337,21 @@ func (s *Schema) fieldSchema(fd protoreflect.FieldDescriptor, defs map[string]an
 func (s *Schema) valueSchema(fd protoreflect.FieldDescriptor, defs map[string]any) map[string]any {
 	switch fd.Kind() {
 	case protoreflect.BoolKind:
-		return map[string]any{"type": "boolean"}
+		return map[string]any{schemaKeyType: "boolean"}
 	case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind:
-		return map[string]any{"type": "integer", "format": "int32"}
+		return map[string]any{schemaKeyType: schemaTypeInteger, schemaKeyFormat: "int32"}
 	case protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
-		return map[string]any{"type": "integer", "format": "uint32"}
+		return map[string]any{schemaKeyType: schemaTypeInteger, schemaKeyFormat: "uint32"}
 	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind:
 		return wideInteger("int64")
 	case protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
 		return wideInteger("uint64")
 	case protoreflect.FloatKind, protoreflect.DoubleKind:
-		return map[string]any{"type": "number"}
+		return map[string]any{schemaKeyType: "number"}
 	case protoreflect.StringKind:
-		return map[string]any{"type": "string"}
+		return map[string]any{schemaKeyType: schemaTypeString}
 	case protoreflect.BytesKind:
-		return map[string]any{"type": "string", "contentEncoding": "base64"}
+		return map[string]any{schemaKeyType: schemaTypeString, "contentEncoding": "base64"}
 	case protoreflect.MessageKind:
 		return s.messageSchema(fd.Message(), defs)
 	case protoreflect.EnumKind, protoreflect.GroupKind:
@@ -348,7 +365,7 @@ func (s *Schema) valueSchema(fd protoreflect.FieldDescriptor, defs map[string]an
 // wideInteger describes a 64-bit integer, which state shows as a decimal string because a JSON
 // number read as a float would round it. A payload may give it either way.
 func wideInteger(format string) map[string]any {
-	return map[string]any{"type": []any{"string", "integer"}, "format": format}
+	return map[string]any{schemaKeyType: []any{schemaTypeString, schemaTypeInteger}, schemaKeyFormat: format}
 }
 
 func (s *Schema) messageSchema(md protoreflect.MessageDescriptor, defs map[string]any) map[string]any {

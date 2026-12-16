@@ -7,11 +7,11 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/network"
-	"github.com/rotisserie/eris"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -365,7 +365,7 @@ func TestCheckRunning(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "world is not running — start it with `world start`", err.Error())
 
-	cause := eris.New("cannot connect to docker endpoint")
+	cause := errors.New("cannot connect to docker endpoint")
 	err = checkRunning(false, cause)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "check world status")
@@ -403,7 +403,7 @@ func TestPurgeShard(t *testing.T) {
 	t.Run("undeploy failure short-circuits before wipe", func(t *testing.T) {
 		t.Parallel()
 
-		cause := eris.New("docker down")
+		cause := errors.New("docker down")
 		wiped := false
 		undeploy := func(context.Context, string) error { return cause }
 		wipe := func(context.Context, string) error {
@@ -419,7 +419,7 @@ func TestPurgeShard(t *testing.T) {
 	t.Run("real wipe failure is not masked by sibling context.Canceled", func(t *testing.T) {
 		t.Parallel()
 
-		realErr := eris.New("nats stream delete failed")
+		realErr := errors.New("nats stream delete failed")
 		undeploy := func(context.Context, string) error { return nil }
 		wipe := func(_ context.Context, instanceID string) error {
 			if instanceID == "game" {
@@ -446,54 +446,51 @@ func TestPurgeShard(t *testing.T) {
 	})
 }
 
-func TestShardInstancesFromContainers(t *testing.T) {
+type fakeLogStreamer struct {
+	fn func(ctx context.Context, name string, out chan<- docker.LogEntry) error
+}
+
+func (f fakeLogStreamer) StreamContainerLogs(
+	ctx context.Context, name string, _ int, _ bool, out chan<- docker.LogEntry,
+) error {
+	return f.fn(ctx, name, out)
+}
+
+// When one shard stream fails early, streamShardLogs must cancel and wait for every
+// sibling producer before closing out and returning.
+func TestStreamShardLogsJoinsSiblingProducersOnEarlyError(t *testing.T) {
 	t.Parallel()
 
-	cs := []docker.ContainerSummary{
-		{Name: "p-nats", State: "running", Labels: service.Labels("p", service.RoleNATS, "", "")},
-		{
-			Name:  "p-game-2-shard",
-			State: "running",
-			Labels: map[string]string{
-				service.ProjectLabel:  "p",
-				service.OrgLabel:      "argus",
-				service.RoleLabel:     service.RoleShard,
-				service.ShardIDLabel:  "game",
-				service.InstanceLabel: "game-2",
-			},
-		},
-		{
-			Name:  "p-game-shard",
-			State: "exited",
-			Labels: map[string]string{
-				service.ProjectLabel:  "p",
-				service.OrgLabel:      "argus",
-				service.RoleLabel:     service.RoleShard,
-				service.ShardIDLabel:  "game",
-				service.InstanceLabel: "game",
-			},
+	var siblingStopped atomic.Bool
+
+	siblingStarted := make(chan struct{})
+	boom := errors.New("stream broken")
+
+	streamer := fakeLogStreamer{
+		fn: func(ctx context.Context, name string, _ chan<- docker.LogEntry) error {
+			if strings.HasSuffix(name, "-a-shard") {
+				<-siblingStarted
+				return boom
+			}
+
+			close(siblingStarted)
+			<-ctx.Done()
+			siblingStopped.Store(true)
+
+			return ctx.Err()
 		},
 	}
 
-	got := shardInstancesFromContainers(cs)
-	assert.Equal(t, []ShardInstanceInfo{
-		{
-			ShardID:      "game",
-			InstanceName: "game",
-			Container:    "p-game-shard",
-			State:        "exited",
-			Organization: "argus",
-			Project:      "p",
-		},
-		{
-			ShardID:      "game",
-			InstanceName: "game-2",
-			Container:    "p-game-2-shard",
-			State:        "running",
-			Organization: "argus",
-			Project:      "p",
-		},
-	}, got)
+	shards := []worldtoml.Shard{
+		{ID: "a", InstanceID: "a"},
+		{ID: "b", InstanceID: "b"},
+	}
+
+	out := make(chan status.LogLine, 4)
+
+	err := streamShardLogs(t.Context(), streamer, "demo", shards, status.LogsOpts{Follow: true}, out)
+	require.ErrorIs(t, err, boom)
+	assert.True(t, siblingStopped.Load(), "sibling producer must finish before streamShardLogs returns")
 }
 
 func TestOrphanedShard(t *testing.T) {
@@ -595,7 +592,7 @@ func TestCollectShardPorts(t *testing.T) {
 		wantPorts    map[string]int
 	}{
 		{"bare cancel", context.Canceled, true, nil},
-		{"eris-wrapped cancel", eris.Wrap(context.Canceled, "inspect p-chat"), true, nil},
+		{"wrapped cancel", fmt.Errorf("inspect p-chat: %w", context.Canceled), true, nil},
 		{
 			"non-cancel inspect error",
 			errors.New("container removed between list and inspect"),

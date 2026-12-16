@@ -18,11 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 	"github.com/argus-labs/world-engine/templates/basic/server/game"
 	"github.com/argus-labs/world-engine/world"
@@ -253,13 +251,10 @@ func (s *Shard) Tick() (uint64, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
 
-	// A type no shard registers: the answer carries the tick and nothing of the state.
-	res, err := s.debug.GetState(ctx, connect.NewRequest(&worldv2.GetStateRequest{
-		Types: []string{"shardtest.none"}, OmitJson: true, OmitEntities: true,
-	}))
+	tick, paused, err := shardclient.DebugStatus(ctx, s.debug)
 	require.NoError(s.tb, err)
 
-	return res.Msg.GetTickHeight(), res.Msg.GetIsPaused()
+	return tick, paused
 }
 
 // WaitForTick waits until the shard has committed the tick, and returns the tick it is at.

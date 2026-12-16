@@ -347,3 +347,26 @@ func TestDebugNeedsTheManagementToken(t *testing.T) {
 	_, paused = shard.Tick()
 	assert.True(t, paused)
 }
+
+// TestAutoClientDoesNotCacheTransientProbeFailure verifies that a canceled or transient
+// probe failure does not lock an auto-detected v2 shard onto v1 forever.
+func TestAutoClientDoesNotCacheTransientProbeFailure(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{})
+	client := debug.Dial(shard.Management(), debug.ProtocolAuto)
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := debug.Pause(canceled, client, "game")
+	require.Error(t, err)
+
+	// A follow-up call with a live context must re-probe and drive the shard as v2.
+	msg, err := debug.Pause(t.Context(), client, "game")
+	require.NoError(t, err)
+	assert.Contains(t, msg.Message, `Paused instance "game"`)
+
+	_, paused := shard.Tick()
+	assert.True(t, paused)
+}

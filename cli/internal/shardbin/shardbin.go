@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -17,8 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
@@ -85,7 +84,7 @@ func ResolveDev(dir, shard string) (Target, error) {
 func resolve(dir, shard string, serving bool) (Target, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
-		return Target{}, eris.Wrap(err, "resolve working directory")
+		return Target{}, fmt.Errorf("resolve working directory: %w", err)
 	}
 
 	root, err := worldtoml.ProjectDir(dir)
@@ -101,11 +100,11 @@ func resolve(dir, shard string, serving bool) (Target, error) {
 		}
 
 		if serving {
-			return Target{}, eris.Wrapf(err, "failed to load %s", worldtoml.FileName)
+			return Target{}, fmt.Errorf("failed to load %s: %w", worldtoml.FileName, err)
 		}
 
-		return Target{}, eris.Wrapf(err, "failed to load %s (name the shard's Go package to do without it)",
-			worldtoml.FileName)
+		return Target{}, fmt.Errorf("failed to load %s (name the shard's Go package to do without it): %w",
+			worldtoml.FileName, err)
 	}
 
 	target, err := projectTarget(root, shard, cfg)
@@ -136,7 +135,7 @@ func projectTarget(dir, shard string, cfg worldtoml.Config) (Target, error) {
 	if shard == "" {
 		ids := cfg.ShardIDs()
 		if len(ids) != 1 {
-			return Target{}, eris.Errorf("%s declares %d shards (%s): name the one to run",
+			return Target{}, fmt.Errorf("%s declares %d shards (%s): name the one to run",
 				worldtoml.FileName, len(ids), strings.Join(ids, ", "))
 		}
 
@@ -153,7 +152,7 @@ func projectTarget(dir, shard string, cfg worldtoml.Config) (Target, error) {
 			return Target{Dir: dir, Package: shard}, nil
 		}
 
-		return Target{}, eris.Errorf("%q is not a shard of %s (%s) and not a Go package path such as ./shards/game",
+		return Target{}, fmt.Errorf("%q is not a shard of %s (%s) and not a Go package path such as ./shards/game",
 			shard, worldtoml.FileName, strings.Join(cfg.ShardIDs(), ", "))
 	}
 
@@ -211,15 +210,20 @@ func BuildDev(ctx context.Context, t Target, dir string, stderr io.Writer) (stri
 	// #nosec G204 -- the project selects the same package as go run.
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, "--", t.Package)
 	cmd.Dir, cmd.Stderr = t.Dir, stderr
+	cmd.WaitDelay = waitDelay
 	manageShard(cmd, false)
 
 	if err := cmd.Run(); err != nil {
-		return "", eris.Wrapf(err, "go build %s", t.Package)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+
+		return "", fmt.Errorf("go build %s: %w", t.Package, err)
 	}
 
 	// Building a non-main package can succeed but produces an archive.
 	if _, err := exec.LookPath(binary); err != nil {
-		return "", eris.Errorf("shard %s must point to a package main", t.Package)
+		return "", fmt.Errorf("shard %s must point to a package main", t.Package)
 	}
 
 	return binary, nil
@@ -280,7 +284,7 @@ func run(ctx context.Context, t Target, stdout, stderr io.Writer, serving bool, 
 			mode = args[0]
 		}
 
-		return eris.Wrapf(err, "go run %s %s", t.Package, mode)
+		return fmt.Errorf("go run %s %s: %w", t.Package, mode, err)
 	}
 
 	return nil

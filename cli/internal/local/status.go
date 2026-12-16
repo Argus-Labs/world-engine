@@ -1,10 +1,12 @@
 package local
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -30,56 +32,9 @@ var probeClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-// ShardInstanceInfo is lightweight shard container metadata from a single docker ps
-// call (no per-container inspect, no HTTP readiness probe).
-type ShardInstanceInfo struct {
-	ShardID      string
-	InstanceName string
-	Container    string
-	State        string
-	Organization string
-	Project      string
-}
-
-// ListShardInstances lists every shard container of the project in a single
-// Docker list call, sorted by instance name, without inspecting containers or
-// running HTTP readiness probes.
-func (r *Runtime) ListShardInstances(ctx context.Context) ([]ShardInstanceInfo, error) {
-	cs, err := r.docker.ListProjectContainers(ctx, r.project())
-	if err != nil {
-		return nil, err
-	}
-
-	return shardInstancesFromContainers(cs), nil
-}
-
-func shardInstancesFromContainers(cs []docker.ContainerSummary) []ShardInstanceInfo {
-	var out []ShardInstanceInfo
-
-	for _, c := range cs {
-		if c.Labels[service.RoleLabel] != service.RoleShard {
-			continue
-		}
-
-		out = append(out, ShardInstanceInfo{
-			ShardID:      c.Labels[service.ShardIDLabel],
-			InstanceName: c.Labels[service.InstanceLabel],
-			Container:    c.Name,
-			State:        c.State,
-			Organization: c.Labels[service.OrgLabel],
-			Project:      c.Labels[service.ProjectLabel],
-		})
-	}
-
-	sort.Slice(out, func(a, b int) bool { return out[a].InstanceName < out[b].InstanceName })
-
-	return out
-}
-
 // Status reports every pool: those in world.toml (so undeployed ones show as
 // NotDeployed) and any other shard container carrying the project label, so a
-// runtime opened without world.toml still sees
-// what is running.
+// runtime opened without world.toml still sees what is running.
 func (r *Runtime) Status(ctx context.Context) ([]status.Pool, error) {
 	cs, err := r.docker.ListProjectContainers(ctx, r.project())
 	if err != nil {
@@ -114,6 +69,10 @@ func (r *Runtime) Status(ctx context.Context) ([]status.Pool, error) {
 	ports := make(map[string]int)
 
 	for _, c := range cs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
 		if c.Labels[service.RoleLabel] != service.RoleShard {
 			continue
 		}
@@ -121,8 +80,14 @@ func (r *Runtime) Status(ctx context.Context) ([]status.Pool, error) {
 		p := pool(c.Labels[service.ShardIDLabel])
 
 		inst := status.Instance{Name: c.Labels[service.InstanceLabel], Runtime: c.Name, Phase: c.State}
-		if st, err := r.docker.ContainerState(ctx, c.Name); err == nil {
-			inst.RestartCount = int32(st.RestartCount)
+
+		st, err := r.docker.ContainerState(ctx, c.Name)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		} else {
+			inst.RestartCount = clampInt32(st.RestartCount)
 			if st.Running && !st.StartedAt.IsZero() {
 				inst.Age = humanDuration(now.Sub(st.StartedAt))
 			}
@@ -136,6 +101,9 @@ func (r *Runtime) Status(ctx context.Context) ([]status.Pool, error) {
 	}
 
 	ready := probeInstances(ctx, ports)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	for i := range out {
 		for j := range out[i].Instances {
@@ -143,12 +111,27 @@ func (r *Runtime) Status(ctx context.Context) ([]status.Pool, error) {
 			inst.Ready = ready[inst.Runtime]
 		}
 
-		sort.Slice(out[i].Instances, func(a, b int) bool { return out[i].Instances[a].Name < out[i].Instances[b].Name })
-		out[i].PoolSize = max(declared[out[i].ShardID], int32(len(out[i].Instances)))
+		slices.SortFunc(out[i].Instances, func(a, b status.Instance) int {
+			return cmp.Compare(a.Name, b.Name)
+		})
+
+		out[i].PoolSize = max(declared[out[i].ShardID], clampInt32(len(out[i].Instances)))
 		out[i].Phase = poolPhase(out[i])
 	}
 
 	return out, nil
+}
+
+func clampInt32(n int) int32 {
+	if n < 0 {
+		return 0
+	}
+
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+
+	return int32(n)
 }
 
 func poolPhase(p status.Pool) string {

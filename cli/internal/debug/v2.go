@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"connectrpc.com/connect"
-	"github.com/rotisserie/eris"
 
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
@@ -41,7 +40,7 @@ func ParseProtocol(s string) (Protocol, error) {
 	case ProtocolAuto, ProtocolV1, ProtocolV2:
 		return p, nil
 	default:
-		return "", eris.Errorf("protocol must be one of auto, v1, v2; got %q", s)
+		return "", fmt.Errorf("protocol must be one of auto, v1, v2; got %q", s)
 	}
 }
 
@@ -102,7 +101,7 @@ func stepN(ctx context.Context, client cardinalv1connect.DebugServiceClient, tic
 	for range max(ticks, 1) {
 		res, err := client.Step(ctx, connect.NewRequest(&cardinalv1.StepRequest{}))
 		if err != nil {
-			return tick, err //nolint:wrapcheck // the caller reads the Connect code off it
+			return tick, err
 		}
 
 		tick = res.Msg.GetTickHeight()
@@ -134,7 +133,7 @@ func (c *v2Client) Pause(
 ) (*connect.Response[cardinalv1.PauseResponse], error) {
 	res, err := c.v2.Pause(ctx, connect.NewRequest(&worldv2.PauseRequest{}))
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller reads the Connect code off it
+		return nil, err
 	}
 
 	return connect.NewResponse(&cardinalv1.PauseResponse{TickHeight: res.Msg.GetTickHeight()}), nil
@@ -144,7 +143,7 @@ func (c *v2Client) Resume(
 	ctx context.Context, _ *connect.Request[cardinalv1.ResumeRequest],
 ) (*connect.Response[cardinalv1.ResumeResponse], error) {
 	if _, err := c.v2.Resume(ctx, connect.NewRequest(&worldv2.ResumeRequest{})); err != nil {
-		return nil, err //nolint:wrapcheck // the caller reads the Connect code off it
+		return nil, err
 	}
 
 	return connect.NewResponse(&cardinalv1.ResumeResponse{}), nil
@@ -165,7 +164,7 @@ func (c *v2Client) Step(
 func (c *v2Client) StepTicks(ctx context.Context, ticks uint32) (uint64, error) {
 	res, err := c.v2.Step(ctx, connect.NewRequest(&worldv2.StepRequest{Ticks: ticks}))
 	if err != nil {
-		return 0, err //nolint:wrapcheck // the caller reads the Connect code off it
+		return 0, err
 	}
 
 	return res.Msg.GetTickHeight(), nil
@@ -180,15 +179,12 @@ func (c *v2Client) StepTicks(ctx context.Context, ticks uint32) (uint64, error) 
 func (c *v2Client) Reset(
 	ctx context.Context, _ *connect.Request[cardinalv1.ResetRequest],
 ) (*connect.Response[cardinalv1.ResetResponse], error) {
-	// A type no shard registers: the answer says whether the shard is paused and nothing more.
-	state, err := c.v2.GetState(ctx, connect.NewRequest(&worldv2.GetStateRequest{
-		Types: []string{"debug.none"}, OmitJson: true, OmitEntities: true,
-	}))
+	_, paused, err := shardclient.DebugStatus(ctx, c.v2)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller reads the Connect code off it
+		return nil, err
 	}
 
-	if !state.Msg.GetIsPaused() {
+	if !paused {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("the shard is not paused"))
 	}
 
@@ -199,7 +195,7 @@ func (c *v2Client) Reset(
 					"world.lock (world gen): %w", err))
 		}
 
-		return nil, err //nolint:wrapcheck // the caller reads the Connect code off it
+		return nil, err
 	}
 
 	if _, err := c.StepTicks(ctx, resetTicks); err != nil {
@@ -231,11 +227,11 @@ func errNotV1(what string) error {
 // Asking the shard
 // -------------------------------------------------------------------------------------------------
 
-// autoClient is a debug client that finds out on its first use which service its shard speaks,
-// by asking it to describe itself as a v2 shard does. One answer decides for the client's life:
-// a shard that describes itself is driven as v2, and so is a management listener that wants the
-// operator's token, whose refusal says so; everything else, a shard of the first Cardinal or an
-// address that does not answer, is spoken to as v1 always was.
+// autoClient is a debug client that finds out on its first definitive answer which service its
+// shard speaks, by asking it to describe itself as a v2 shard does. A shard that describes itself
+// is driven as v2, and so is a management listener that wants the operator's token; an address
+// that definitively answers not-served is cached as v1. Transient failures (connection refused,
+// timeouts, cancellation) are not cached so a subsequent call re-probes once the shard is up.
 type autoClient struct {
 	at shardclient.Management
 	// v1 is where the first Cardinal's service is asked when the shard does not answer at at as a
@@ -243,56 +239,76 @@ type autoClient struct {
 	// at.URL.
 	v1 string
 
-	once   sync.Once
-	client cardinalv1connect.DebugServiceClient
+	mu       sync.Mutex
+	resolved bool
+	client   cardinalv1connect.DebugServiceClient
 	// notV2 is set when the address answered, and said that it does not serve the v2 service.
 	notV2 bool
 	// v2Err is why the management listener of an instance did not take the v2 service.
 	v2Err error
 }
 
-func (a *autoClient) resolve(ctx context.Context) cardinalv1connect.DebugServiceClient {
-	a.once.Do(func() {
-		if a.at.URL == "" {
-			// An instance whose container publishes no management listener.
-			a.client = NewClient(a.v1)
+type resolvedClient struct {
+	client cardinalv1connect.DebugServiceClient
+	notV2  bool
+	v2Err  error
+}
 
-			return
-		}
+func (a *autoClient) fallbackClient() cardinalv1connect.DebugServiceClient {
+	if a.v1 != "" {
+		return NewClient(a.v1)
+	}
 
-		v2 := a.at.Debug()
+	return NewClient(a.at.URL)
+}
 
-		_, err := v2.Introspect(ctx, connect.NewRequest(&worldv2.IntrospectRequest{}))
-		if err == nil || connect.CodeOf(err) == connect.CodeUnauthenticated {
-			// A first Cardinal's API asks for no token: this is a management listener, and every
-			// request says which token it wants.
-			a.client = NewV2Client(v2)
+func (a *autoClient) resolve(ctx context.Context) resolvedClient {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 
-			return
-		}
+	if a.resolved {
+		return resolvedClient{client: a.client, notV2: a.notV2, v2Err: a.v2Err}
+	}
 
-		a.notV2, a.v2Err = shardclient.NotServed(err), err
+	if a.at.URL == "" {
+		// An instance whose container publishes no management listener.
+		a.client = NewClient(a.v1)
+		a.resolved = true
 
-		if a.v1 != "" {
-			a.client = NewClient(a.v1)
+		return resolvedClient{client: a.client}
+	}
 
-			return
-		}
+	v2 := a.at.Debug()
 
-		a.client = NewClient(a.at.URL)
-	})
+	_, err := v2.Introspect(ctx, connect.NewRequest(&worldv2.IntrospectRequest{}))
+	if err == nil || connect.CodeOf(err) == connect.CodeUnauthenticated {
+		// A first Cardinal's API asks for no token: this is a management listener, and every
+		// request says which token it wants.
+		a.client = NewV2Client(v2)
+		a.resolved = true
 
-	return a.client
+		return resolvedClient{client: a.client}
+	}
+
+	fallback := a.fallbackClient()
+	notV2 := shardclient.NotServed(err)
+
+	if notV2 {
+		a.client, a.notV2, a.v2Err = fallback, true, err
+		a.resolved = true
+	}
+
+	return resolvedClient{client: fallback, notV2: notV2, v2Err: err}
 }
 
 // explain adds, to the error of a shard that serves neither debug service, the likeliest cause.
-func (a *autoClient) explain(err error) error {
+func (a *autoClient) explain(err error, r resolvedClient) error {
 	if err == nil || !shardclient.NotServed(err) {
 		return err
 	}
 
 	if a.v1 != "" {
-		if a.at.URL != "" && a.v2Err == nil {
+		if a.at.URL != "" && r.v2Err == nil {
 			// The management listener took the v2 service: the error is the service's own.
 			return err
 		}
@@ -307,10 +323,10 @@ func (a *autoClient) explain(err error) error {
 		return connect.NewError(connect.CodeOf(err), fmt.Errorf(
 			"the shard serves no debug service: its management listener at %s did not take it (%v), "+
 				"and %s does not serve the first Cardinal's. A shard on the new runtime serves it only with "+
-				"WORLD_DEBUG=true, which `world start` sets unless --no-debug: %w", a.at.URL, a.v2Err, a.v1, err))
+				"WORLD_DEBUG=true, which `world start` sets unless --no-debug: %w", a.at.URL, r.v2Err, a.v1, err))
 	}
 
-	if !a.notV2 {
+	if !r.notV2 {
 		return err
 	}
 
@@ -324,54 +340,61 @@ func (a *autoClient) explain(err error) error {
 func (a *autoClient) Pause(
 	ctx context.Context, req *connect.Request[cardinalv1.PauseRequest],
 ) (*connect.Response[cardinalv1.PauseResponse], error) {
-	res, err := a.resolve(ctx).Pause(ctx, req)
+	r := a.resolve(ctx)
+	res, err := r.client.Pause(ctx, req)
 
-	return res, a.explain(err)
+	return res, a.explain(err, r)
 }
 
 func (a *autoClient) Resume(
 	ctx context.Context, req *connect.Request[cardinalv1.ResumeRequest],
 ) (*connect.Response[cardinalv1.ResumeResponse], error) {
-	res, err := a.resolve(ctx).Resume(ctx, req)
+	r := a.resolve(ctx)
+	res, err := r.client.Resume(ctx, req)
 
-	return res, a.explain(err)
+	return res, a.explain(err, r)
 }
 
 func (a *autoClient) Step(
 	ctx context.Context, req *connect.Request[cardinalv1.StepRequest],
 ) (*connect.Response[cardinalv1.StepResponse], error) {
-	res, err := a.resolve(ctx).Step(ctx, req)
+	r := a.resolve(ctx)
+	res, err := r.client.Step(ctx, req)
 
-	return res, a.explain(err)
+	return res, a.explain(err, r)
 }
 
 // StepTicks steps the shard a number of ticks, in one request when its service takes a count.
 func (a *autoClient) StepTicks(ctx context.Context, ticks uint32) (uint64, error) {
-	tick, err := stepN(ctx, a.resolve(ctx), ticks)
+	r := a.resolve(ctx)
+	tick, err := stepN(ctx, r.client, ticks)
 
-	return tick, a.explain(err)
+	return tick, a.explain(err, r)
 }
 
 func (a *autoClient) Reset(
 	ctx context.Context, req *connect.Request[cardinalv1.ResetRequest],
 ) (*connect.Response[cardinalv1.ResetResponse], error) {
-	res, err := a.resolve(ctx).Reset(ctx, req)
+	r := a.resolve(ctx)
+	res, err := r.client.Reset(ctx, req)
 
-	return res, a.explain(err)
+	return res, a.explain(err, r)
 }
 
 func (a *autoClient) Introspect(
 	ctx context.Context, req *connect.Request[cardinalv1.IntrospectRequest],
 ) (*connect.Response[cardinalv1.IntrospectResponse], error) {
-	res, err := a.resolve(ctx).Introspect(ctx, req)
+	r := a.resolve(ctx)
+	res, err := r.client.Introspect(ctx, req)
 
-	return res, a.explain(err)
+	return res, a.explain(err, r)
 }
 
 func (a *autoClient) GetState(
 	ctx context.Context, req *connect.Request[cardinalv1.GetStateRequest],
 ) (*connect.Response[cardinalv1.GetStateResponse], error) {
-	res, err := a.resolve(ctx).GetState(ctx, req)
+	r := a.resolve(ctx)
+	res, err := r.client.GetState(ctx, req)
 
-	return res, a.explain(err)
+	return res, a.explain(err, r)
 }

@@ -27,8 +27,9 @@ type routeKey struct{}
 // Edge routes by the leading /<project>/<instance> (or /<org>/<project>/<instance>) segments and
 // strips them, like GKE's ReplacePrefixMatch.
 type Edge struct {
-	routes atomic.Pointer[map[string]*url.URL] // RouteKey -> http://127.0.0.1:<port>
-	proxy  *httputil.ReverseProxy
+	routes    atomic.Pointer[map[string]*url.URL] // RouteKey -> http://127.0.0.1:<port>
+	transport *http.Transport
+	proxy     *httputil.ReverseProxy
 }
 
 // New returns an Edge with an empty route table and an h2c transport to the shards.
@@ -36,7 +37,7 @@ func New() *Edge {
 	t := &http.Transport{Protocols: new(http.Protocols)}
 	t.Protocols.SetUnencryptedHTTP2(true) // leaving HTTP1 unset forces h2c, which is what shards speak
 
-	e := &Edge{}
+	e := &Edge{transport: t}
 	e.SetRoutes(nil)
 	// One proxy for every request: the backend and stripped path ride on the request
 	// context in a small route descriptor, so no ReverseProxy is built per request.
@@ -96,12 +97,14 @@ func LegacyRouteKey(org, project, instance string) string {
 }
 
 // SetRoutes swaps the table atomically; called after start and after each reload.
+// The input map is cloned so subsequent caller mutations cannot race with ServeHTTP.
 func (e *Edge) SetRoutes(r map[string]*url.URL) {
-	if r == nil {
-		r = map[string]*url.URL{}
+	copied := maps.Clone(r)
+	if copied == nil {
+		copied = map[string]*url.URL{}
 	}
 
-	e.routes.Store(&r)
+	e.routes.Store(&copied)
 }
 
 // Routes returns a copy of the current table.
@@ -178,6 +181,10 @@ func (e *Edge) Listen(ctx context.Context, addr string) (net.Listener, error) {
 
 // ServeListener serves HTTP/1.1 and h2c on ln until ctx is cancelled.
 func (e *Edge) ServeListener(ctx context.Context, ln net.Listener) error {
+	if e.transport != nil {
+		defer e.transport.CloseIdleConnections()
+	}
+
 	p := new(http.Protocols)
 	p.SetHTTP1(true)
 	p.SetUnencryptedHTTP2(true) // Unity and curl --http2-prior-knowledge send h2c directly
