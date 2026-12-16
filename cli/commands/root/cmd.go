@@ -114,7 +114,7 @@ func withWorldRuntime(
 	opts worldRuntimeOpts,
 	fn func(rt *local.Runtime, cfg *service.Config, dc *docker.Client) error,
 ) error {
-	if err := dependency.Check(opts.deps...); err != nil {
+	if err := dependency.Check(ctx, opts.deps...); err != nil {
 		return err
 	}
 

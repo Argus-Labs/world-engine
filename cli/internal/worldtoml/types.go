@@ -35,9 +35,9 @@ type Auth struct {
 
 // PlayerAuthEnv yields the authentication settings of a validated project.
 // Callers add the environment prefix used by the target runtime.
-func (cfg Config) PlayerAuthEnv() iter.Seq2[string, string] {
+func (c Config) PlayerAuthEnv() iter.Seq2[string, string] {
 	return func(yield func(string, string) bool) {
-		mode := cfg.Auth.Mode
+		mode := c.Auth.Mode
 		if mode == "" {
 			mode = AuthModeDev
 		}
@@ -46,8 +46,8 @@ func (cfg Config) PlayerAuthEnv() iter.Seq2[string, string] {
 			return
 		}
 
-		if yield("ARGUS_AUTH_URL", cfg.Auth.URL) {
-			yield("ARGUS_AUTH_GAME_ID", cfg.Organization+"/"+cfg.Project)
+		if yield("ARGUS_AUTH_URL", c.Auth.URL) {
+			yield("ARGUS_AUTH_GAME_ID", c.Organization+"/"+c.Project)
 		}
 	}
 }

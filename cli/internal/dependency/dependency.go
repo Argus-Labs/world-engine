@@ -1,39 +1,44 @@
 package dependency
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os/exec"
-
-	"github.com/rotisserie/eris"
+	"time"
 )
 
-// CmdFactory creates a new [exec.Cmd] for each check.
+// checkTimeout bounds any single dependency probe so a stalled daemon (for
+// example `docker info` against a hung Docker Desktop) cannot block CLI startup.
+const checkTimeout = 10 * time.Second
+
+// CmdFactory creates a new [exec.Cmd] scoped to ctx for each check.
 // This is necessary because [exec.Cmd] can only be Run() once.
-type CmdFactory func() *exec.Cmd
+type CmdFactory func(ctx context.Context) *exec.Cmd
 
 //nolint:gochecknoglobals // Predefined dependencies
 var (
 	Git = Dependency{
 		Name:       "Git",
-		CmdFactory: func() *exec.Cmd { return exec.Command("git", "--version") },
+		CmdFactory: func(ctx context.Context) *exec.Cmd { return exec.CommandContext(ctx, "git", "--version") },
 		Help: `Git is required to clone the starter-game-template.
 Learn how to install Git: https://github.com/git-guides/install-git`,
 	}
 	Go = Dependency{
 		Name:       "Go",
-		CmdFactory: func() *exec.Cmd { return exec.Command("go", "version") },
+		CmdFactory: func(ctx context.Context) *exec.Cmd { return exec.CommandContext(ctx, "go", "version") },
 		Help: `Go is required to build and run World Engine game shards.
 Learn how to install Go: https://go.dev/doc/install`,
 	}
 	Docker = Dependency{
 		Name:       "Docker",
-		CmdFactory: func() *exec.Cmd { return exec.Command("docker", "--version") },
+		CmdFactory: func(ctx context.Context) *exec.Cmd { return exec.CommandContext(ctx, "docker", "--version") },
 		Help: `Docker is required to build and run World Engine game shards.
 Learn how to install Docker: https://docs.docker.com/engine/install/`,
 	}
 	DockerDaemon = Dependency{
 		Name:       "Docker daemon is running",
-		CmdFactory: func() *exec.Cmd { return exec.Command("docker", "info") },
+		CmdFactory: func(ctx context.Context) *exec.Cmd { return exec.CommandContext(ctx, "docker", "info") },
 		Help: `Docker daemon needs to be running.
 If you use Docker Desktop, make sure that you have ran it`,
 	}
@@ -52,32 +57,42 @@ type Status struct {
 	Installed bool
 }
 
-func (d Dependency) Check() error {
-	err := d.CmdFactory().Run()
-	if err != nil {
-		return eris.Wrapf(err, "dependency check for %q failed", d.Name)
+func (d Dependency) Check(ctx context.Context) error {
+	checkCtx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+
+	if err := d.CmdFactory(checkCtx).Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		return fmt.Errorf("dependency check for %q failed: %w", d.Name, err)
 	}
 
 	return nil
 }
 
-func Check(deps ...Dependency) error {
+func Check(ctx context.Context, deps ...Dependency) error {
 	errs := make([]error, 0, len(deps))
 	for _, dep := range deps {
-		errs = append(errs, dep.Check())
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		errs = append(errs, dep.Check(ctx))
 	}
 
 	return errors.Join(errs...)
 }
 
 // CheckAll checks every dependency and returns per-dependency status alongside the joined error.
-func CheckAll(deps ...Dependency) ([]Status, error) {
+func CheckAll(ctx context.Context, deps ...Dependency) ([]Status, error) {
 	statuses := make([]Status, 0, len(deps))
 
 	var errs error
 
 	for _, dep := range deps {
-		err := dep.Check()
+		err := dep.Check(ctx)
 		statuses = append(statuses, Status{
 			Dependency: dep,
 			Installed:  err == nil,

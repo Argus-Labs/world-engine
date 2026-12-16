@@ -1,6 +1,7 @@
 package root
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -21,7 +22,7 @@ type dependencyResult struct {
 	Hint string `json:"hint,omitempty"`
 }
 
-func (c *DoctorCmd) Run() error {
+func (c *DoctorCmd) Run(ctx context.Context) error {
 	telemetry.PosthogCaptureEvent("doctor-command", nil)
 
 	deps := []dependency.Dependency{dependency.Go, dependency.Git}
@@ -29,7 +30,7 @@ func (c *DoctorCmd) Run() error {
 		deps = append(deps, dependency.Docker, dependency.DockerDaemon)
 	}
 
-	statuses, err := dependency.CheckAll(deps...)
+	statuses, err := dependency.CheckAll(ctx, deps...)
 
 	results := make([]dependencyResult, len(statuses))
 	for i, s := range statuses {

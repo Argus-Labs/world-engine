@@ -1,14 +1,18 @@
 package telemetry
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/denisbrodbeck/machineid"
 	"github.com/posthog/posthog-go"
-	"github.com/rotisserie/eris"
-	"github.com/rs/zerolog/log"
+
+	"github.com/argus-labs/world-engine/cli/internal/logger"
 )
 
 const (
@@ -19,39 +23,53 @@ const (
 )
 
 var (
+	//nolint:gochecknoglobals // Serializes global PostHog telemetry state
+	posthogMu sync.Mutex
 	//nolint:gochecknoglobals // Global PostHog client for telemetry across the application
 	posthogClient posthog.Client
 	//nolint:gochecknoglobals // Global flag to track if PostHog has been initialized
 	posthogInitialized bool
 	//nolint:gochecknoglobals // Global timestamp for rate limiting telemetry events
 	lastLoggedTime time.Time
+	//nolint:gochecknoglobals // Path to persist lastLoggedTime after a successful daily RunningEvent
+	timestampFilePath string
 )
 
-// PosthogInit initializes PostHog telemetry and updates the daily timestamp file.
+// PosthogInit initializes PostHog telemetry and loads the last daily timestamp.
+// The timestamp file is updated only after a daily RunningEvent is successfully enqueued.
 func PosthogInit(posthogAPIKey string) {
 	if posthogAPIKey == "" {
 		return
 	}
 
+	posthogMu.Lock()
+	defer posthogMu.Unlock()
+
+	if posthogInitialized && posthogClient != nil {
+		if err := posthogClient.Close(); err != nil {
+			logger.Slog().Warn("cannot close previous posthog client", "error", err)
+		}
+	}
+
 	posthogClient = posthog.New(posthogAPIKey)
 	posthogInitialized = true
+	timestampFilePath = ""
+	lastLoggedTime = time.Time{}
 
 	filePath, err := ensureTimestampFilePath()
 	if err != nil {
-		log.Err(err).Msg("Cannot prepare telemetry state directory")
+		logger.Slog().Warn("cannot prepare telemetry state directory", "error", err)
 		return
 	}
 
+	timestampFilePath = filePath
+
 	lastTime, err := readLastLoggedTime(filePath)
 	if err != nil {
-		log.Err(err).Msg("Cannot get last logged time")
+		logger.Slog().Warn("cannot get last logged time", "error", err)
 	}
 
 	lastLoggedTime = lastTime
-
-	if err := os.WriteFile(filePath, []byte(time.Now().Format(time.DateOnly)), 0o600); err != nil {
-		log.Err(err).Msg("Cannot update last logged time")
-	}
 }
 
 // ensureTimestampFilePath creates and tightens ~/.worldcli (0700) and returns the timestamp path.
@@ -65,11 +83,11 @@ func ensureTimestampFilePath() (string, error) {
 
 	info, err := os.Stat(dir)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
 	} else if !info.IsDir() {
-		return "", eris.Errorf("cannot create store directory: a file with the same name %s already exists", dir)
+		return "", fmt.Errorf("cannot create store directory: a file with the same name %s already exists", dir)
 	}
 
 	// 0700: preserve tight permissions in case legacy installs still hold credentials here.
@@ -88,14 +106,19 @@ func ensureTimestampFilePath() (string, error) {
 func readLastLoggedTime(filePath string) (time.Time, error) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return time.Time{}, nil
 		}
 
 		return time.Time{}, err
 	}
 
-	return time.Parse(time.DateOnly, string(data))
+	raw := strings.TrimSpace(string(data))
+	if raw == "" {
+		return time.Time{}, nil
+	}
+
+	return time.Parse(time.DateOnly, raw)
 }
 
 func isSameDay(time1, time2 time.Time) bool {
@@ -105,38 +128,55 @@ func isSameDay(time1, time2 time.Time) bool {
 }
 
 func PosthogCaptureEvent(event string, properties map[string]any) {
+	posthogMu.Lock()
+	defer posthogMu.Unlock()
+
 	if !posthogInitialized {
 		return
 	}
 
-	if event == RunningEvent && isSameDay(lastLoggedTime, time.Now()) {
+	now := time.Now()
+	if event == RunningEvent && isSameDay(lastLoggedTime, now) {
 		return // skip duplicate daily RunningEvent
 	}
 
 	machineID, err := machineid.ProtectedID("world-cli")
 	if err != nil {
-		log.Err(err).Msg("Cannot get machine id")
+		logger.Slog().Warn("cannot get machine id", "error", err)
 		return
 	}
 
 	err = posthogClient.Enqueue(posthog.Capture{
 		DistinctId: machineID,
-		Timestamp:  time.Now(),
+		Timestamp:  now,
 		Event:      event,
 		Properties: properties,
 	})
 	if err != nil {
-		log.Err(err).Msg("Cannot capture event")
+		logger.Slog().Warn("cannot capture event", "event", event, "error", err)
+		return
+	}
+
+	if event == RunningEvent {
+		lastLoggedTime = now
+		if timestampFilePath != "" {
+			if err := os.WriteFile(timestampFilePath, []byte(now.Format(time.DateOnly)), 0o600); err != nil {
+				logger.Slog().Warn("cannot update last logged time", "error", err)
+			}
+		}
 	}
 }
 
 func PosthogClose() {
+	posthogMu.Lock()
+	defer posthogMu.Unlock()
+
 	if posthogInitialized {
-		err := posthogClient.Close()
-		if err != nil {
-			log.Err(err).Msg("Cannot close posthog client")
+		if err := posthogClient.Close(); err != nil {
+			logger.Slog().Warn("cannot close posthog client", "error", err)
 		}
 
+		posthogClient = nil
 		posthogInitialized = false
 	}
 }

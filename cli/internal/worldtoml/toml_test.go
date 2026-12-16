@@ -1382,5 +1382,43 @@ func TestLoad_PoolExpansionAtLabelLengthAccepted(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cfg.Shards, 2)
 	require.Equal(t, base+"-2", cfg.Shards[1].InstanceID)
-	require.Equal(t, 63, len(cfg.Shards[1].InstanceID))
+	require.Len(t, cfg.Shards[1].InstanceID, 63)
+}
+
+func TestLoad_ShardLogLevelNormalized(t *testing.T) {
+	t.Parallel()
+
+	const sample = `
+	organization = "argus"
+	project = "example"
+	[[shards]]
+	id = "game"
+	log_level = "  DEBUG  "
+	`
+
+	cfg, err := worldtoml.Load(strings.NewReader(sample))
+	require.NoError(t, err)
+	require.Equal(t, "debug", cfg.Shards[0].LogLevel)
+}
+
+func TestLoad_RejectsEscapingOrAbsoluteShardPath(t *testing.T) {
+	t.Parallel()
+
+	for _, bad := range []string{"../escape", "/etc/passwd", "shards/../../outside"} {
+		t.Run(bad, func(t *testing.T) {
+			t.Parallel()
+
+			sample := fmt.Sprintf(`
+			organization = "argus"
+			project = "example"
+			[[shards]]
+			id = "game"
+			path = %q
+			`, bad)
+
+			_, err := worldtoml.Load(strings.NewReader(sample))
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "relative path inside the project")
+		})
+	}
 }

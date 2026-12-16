@@ -2,6 +2,7 @@
 package worldtoml
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,19 +10,17 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
-	"github.com/rotisserie/eris"
-	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 
 	"github.com/argus-labs/world-engine/world"
 
 	"github.com/argus-labs/world-engine/cli/internal/dnslabel"
+	"github.com/argus-labs/world-engine/cli/internal/logger"
 )
 
 func LoadFile(path string) (Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return Config{}, eris.Wrapf(err, "open %s", path)
+		return Config{}, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
 
@@ -41,16 +40,16 @@ func Load(r io.Reader) (Config, error) {
 	// Decode and capture metadata so we could detect unknown/unused keys if desired.
 	md, err := dec.Decode(&cfg)
 	if err != nil {
-		return cfg, eris.Wrap(err, "decode toml")
+		return cfg, fmt.Errorf("decode toml: %w", err)
 	}
 
 	if u := md.Undecoded(); len(u) > 0 {
-		var keys []string
+		keys := make([]string, 0, len(u))
 		for _, k := range u {
 			keys = append(keys, k.String())
 		}
 
-		log.Warn().Msgf("ignored unknown config keys: %s", strings.Join(keys, ", "))
+		logger.Slog().Warn("ignored unknown config keys", "keys", strings.Join(keys, ", "))
 	}
 
 	if err := validate(&cfg); err != nil {
@@ -62,11 +61,11 @@ func Load(r io.Reader) (Config, error) {
 
 func validate(cfg *Config) error {
 	if cfg.Organization == "" {
-		return eris.New("world.toml is missing an Organization")
+		return errors.New("world.toml is missing an Organization")
 	}
 
 	if cfg.Project == "" {
-		return eris.New("world.toml is missing an Project")
+		return errors.New("world.toml is missing an Project")
 	}
 
 	if err := normalizeAndValidateString(&cfg.Organization, "organization"); err != nil {
@@ -90,7 +89,7 @@ func validate(cfg *Config) error {
 
 func validateShards(cfg *Config) error {
 	if len(cfg.Shards) == 0 {
-		return eris.New("at least one shard is required")
+		return errors.New("at least one shard is required")
 	}
 
 	seen := make(map[string]bool, len(cfg.Shards))
@@ -116,7 +115,7 @@ func validateShards(cfg *Config) error {
 
 func validateShard(i int, shard *Shard, seen map[string]bool) error {
 	if shard.ID == "" {
-		return eris.Errorf("shards[%d].id is required", i)
+		return fmt.Errorf("shards[%d].id is required", i)
 	}
 
 	if err := normalizeAndValidateCanonicalName(&shard.ID, "shardID"); err != nil {
@@ -125,7 +124,7 @@ func validateShard(i int, shard *Shard, seen map[string]bool) error {
 
 	// Check duplicates after normalization to catch collisions like "shard 1" -> "shard1".
 	if seen[shard.ID] {
-		return eris.Errorf("duplicate shard id %q at index %d", shard.ID, i)
+		return fmt.Errorf("duplicate shard id %q at index %d", shard.ID, i)
 	}
 
 	seen[shard.ID] = true
@@ -140,12 +139,13 @@ func validateShard(i int, shard *Shard, seen map[string]bool) error {
 	}
 
 	if shard.PoolSize > maxShardPoolSize {
-		return eris.Errorf("shards[%d] (%s) pool_size %d exceeds maximum of %d",
+		return fmt.Errorf("shards[%d] (%s) pool_size %d exceeds maximum of %d",
 			i, shard.ID, shard.PoolSize, maxShardPoolSize)
 	}
 
+	shard.LogLevel = strings.ToLower(strings.TrimSpace(shard.LogLevel))
 	if shard.LogLevel == "" {
-		shard.LogLevel = zerolog.InfoLevel.String()
+		shard.LogLevel = logLevelInfo
 	} else if err := validateLogLevel(shard.LogLevel, "shard: "+shard.ID); err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func validateShard(i int, shard *Shard, seen map[string]bool) error {
 	switch shard.Mode {
 	case "", ShardModeLeader, ShardModeFollower:
 	default:
-		return eris.Errorf("shards[%d] (%s) mode %q must be %s or %s",
+		return fmt.Errorf("shards[%d] (%s) mode %q must be %s or %s",
 			i, shard.ID, shard.Mode, ShardModeLeader, ShardModeFollower)
 	}
 
@@ -164,12 +164,12 @@ func validateShard(i int, shard *Shard, seen map[string]bool) error {
 	}
 
 	if shard.TickRate < 0 {
-		return eris.Errorf("shards[%d].tick_rate must be non-negative", i)
+		return fmt.Errorf("shards[%d].tick_rate must be non-negative", i)
 	}
 
 	// The shard's host refuses a rate whose tick has no interval at boot: refuse it here first.
 	if _, err := world.TickInterval(int(shard.TickRate)); err != nil {
-		return eris.Wrapf(err, "shards[%d].tick_rate", i)
+		return fmt.Errorf("shards[%d].tick_rate: %w", i, err)
 	}
 
 	return validateShardResources(i, shard.Resources)
@@ -181,25 +181,25 @@ func validateShardResources(i int, r *ShardResources) error {
 	}
 
 	if r.Requests.CPU < 1 || r.Requests.Memory < 1 {
-		return eris.Errorf(
+		return fmt.Errorf(
 			"shards[%d].resources.requests.cpu and .memory must each be >= 1 (got cpu=%d, memory=%d)",
 			i, r.Requests.CPU, r.Requests.Memory)
 	}
 
 	if r.Limits.CPU < 1 || r.Limits.Memory < 1 {
-		return eris.Errorf(
+		return fmt.Errorf(
 			"shards[%d].resources.limits.cpu and .memory must each be >= 1 (got cpu=%d, memory=%d)",
 			i, r.Limits.CPU, r.Limits.Memory)
 	}
 
 	if r.Limits.CPU < r.Requests.CPU {
-		return eris.Errorf(
+		return fmt.Errorf(
 			"shards[%d].resources.limits.cpu (%d) must be >= requests.cpu (%d)",
 			i, r.Limits.CPU, r.Requests.CPU)
 	}
 
 	if r.Limits.Memory < r.Requests.Memory {
-		return eris.Errorf(
+		return fmt.Errorf(
 			"shards[%d].resources.limits.memory (%d) must be >= requests.memory (%d)",
 			i, r.Limits.Memory, r.Requests.Memory)
 	}
@@ -210,73 +210,84 @@ func validateShardResources(i int, r *ShardResources) error {
 // validateServices validates the [[services]] section. Unlike shards there is no
 // pool expansion or defaulting.
 func validateServices(cfg *Config) error {
-	seen := make(map[string]bool)
+	seen := make(map[string]bool, len(cfg.Services))
 	configDBSeen := false
 
 	for i := range cfg.Services {
-		svc := &cfg.Services[i]
-		if svc.ID == "" {
-			return eris.Errorf("services[%d].id is required", i)
+		if err := validateService(i, &cfg.Services[i], seen, &configDBSeen); err != nil {
+			return err
 		}
+	}
 
-		if err := normalizeAndValidateCanonicalName(&svc.ID, "serviceID"); err != nil {
+	return nil
+}
+
+func validateService(i int, svc *GameService, seen map[string]bool, configDBSeen *bool) error {
+	if svc.ID == "" {
+		return fmt.Errorf("services[%d].id is required", i)
+	}
+
+	if err := normalizeAndValidateCanonicalName(&svc.ID, "serviceID"); err != nil {
+		return err
+	}
+
+	if seen[svc.ID] {
+		return fmt.Errorf("duplicate service id %q at index %d", svc.ID, i)
+	}
+
+	seen[svc.ID] = true
+
+	// Exactly one of image (pulled) or path (built from source) must be set.
+	if (svc.Image == "") == (svc.Path == "") {
+		return fmt.Errorf("services[%d] (%s) must set exactly one of image or path", i, svc.ID)
+	}
+
+	// config_db (the shared project DB) and db (a consumer of that DB) are
+	// mutually exclusive: a single service cannot both provide and consume it.
+	if svc.ConfigDB && svc.DB {
+		return fmt.Errorf("services[%d] (%s) cannot set both config_db and db", i, svc.ID)
+	}
+
+	if svc.ConfigDB {
+		if err := validateConfigDBService(i, svc, *configDBSeen); err != nil {
 			return err
 		}
 
-		if seen[svc.ID] {
-			return eris.Errorf("duplicate service id %q at index %d", svc.ID, i)
+		*configDBSeen = true
+	}
+
+	return validateServiceRuntime(i, svc)
+}
+
+func validateServiceRuntime(i int, svc *GameService) error {
+	// Docker requires the healthcheck Test array's first element to be CMD,
+	// CMD-SHELL, or NONE; reject others here rather than failing cryptically at
+	// container creation.
+	if len(svc.Healthcheck) > 0 {
+		switch svc.Healthcheck[0] {
+		case "CMD", "CMD-SHELL", "NONE":
+		default:
+			return fmt.Errorf(
+				"services[%d] (%s) healthcheck[0] must be CMD, CMD-SHELL, or NONE, got %q",
+				i, svc.ID, svc.Healthcheck[0],
+			)
 		}
+	}
 
-		seen[svc.ID] = true
-
-		// Exactly one of image (pulled) or path (built from source) must be set.
-		if (svc.Image == "") == (svc.Path == "") {
-			return eris.Errorf("services[%d] (%s) must set exactly one of image or path", i, svc.ID)
+	if svc.Path != "" {
+		if err := validatePath(svc.Path); err != nil {
+			return err
 		}
+	}
 
-		// config_db (the shared project DB) and db (a consumer of that DB) are
-		// mutually exclusive: a single service cannot both provide and consume it.
-		if svc.ConfigDB && svc.DB {
-			return eris.Errorf("services[%d] (%s) cannot set both config_db and db", i, svc.ID)
+	for _, port := range svc.Ports {
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("services[%d] (%s) port %d must be between 1 and 65535", i, svc.ID, port)
 		}
+	}
 
-		if svc.ConfigDB {
-			if err := validateConfigDBService(i, svc, configDBSeen); err != nil {
-				return err
-			}
-
-			configDBSeen = true
-		}
-
-		// Docker requires the healthcheck Test array's first element to be CMD,
-		// CMD-SHELL, or NONE; reject others here rather than failing cryptically at
-		// container creation.
-		if len(svc.Healthcheck) > 0 {
-			switch svc.Healthcheck[0] {
-			case "CMD", "CMD-SHELL", "NONE":
-			default:
-				return eris.Errorf(
-					"services[%d] (%s) healthcheck[0] must be CMD, CMD-SHELL, or NONE, got %q",
-					i, svc.ID, svc.Healthcheck[0],
-				)
-			}
-		}
-
-		if svc.Path != "" {
-			if err := validatePath(svc.Path); err != nil {
-				return err
-			}
-		}
-
-		for _, port := range svc.Ports {
-			if port < 1 || port > 65535 {
-				return eris.Errorf("services[%d] (%s) port %d must be between 1 and 65535", i, svc.ID, port)
-			}
-		}
-
-		if svc.Volume != "" && !strings.HasPrefix(svc.Volume, "/") {
-			return eris.Errorf("services[%d] (%s) volume must be an absolute container path", i, svc.ID)
-		}
+	if svc.Volume != "" && !strings.HasPrefix(svc.Volume, "/") {
+		return fmt.Errorf("services[%d] (%s) volume must be an absolute container path", i, svc.ID)
 	}
 
 	return nil
@@ -286,7 +297,7 @@ func validateServices(cfg *Config) error {
 // config_db [[services]] entry.
 func validateConfigDBService(i int, svc *GameService, configDBSeen bool) error {
 	if configDBSeen {
-		return eris.Errorf(
+		return fmt.Errorf(
 			"services[%d] (%s) declares config_db but another config_db service already exists; "+
 				"only one database per project is allowed",
 			i, svc.ID,
@@ -294,7 +305,7 @@ func validateConfigDBService(i int, svc *GameService, configDBSeen bool) error {
 	}
 
 	if len(svc.Ports) > 1 {
-		return eris.Errorf(
+		return fmt.Errorf(
 			"services[%d] (%s) config_db must declare at most one port (the Postgres port), got %d",
 			i, svc.ID, len(svc.Ports),
 		)
@@ -303,7 +314,7 @@ func validateConfigDBService(i int, svc *GameService, configDBSeen bool) error {
 	// port publishes that same port to the host, so it must be 5432 (or be
 	// omitted) or the DSN and the host binding would diverge.
 	if len(svc.Ports) == 1 && svc.Ports[0] != 5432 {
-		return eris.Errorf(
+		return fmt.Errorf(
 			"services[%d] (%s) config_db port must be 5432 (the Postgres port), got %d",
 			i, svc.ID, svc.Ports[0],
 		)
@@ -311,7 +322,7 @@ func validateConfigDBService(i int, svc *GameService, configDBSeen bool) error {
 	// The config_db is an auto-provisioned, pulled Postgres image; it
 	// cannot be built from source.
 	if svc.Path != "" {
-		return eris.Errorf("services[%d] (%s) config_db must use image, not path", i, svc.ID)
+		return fmt.Errorf("services[%d] (%s) config_db must use image, not path", i, svc.ID)
 	}
 
 	return nil
@@ -326,7 +337,7 @@ func expandPools(shards []Shard) ([]Shard, error) {
 	// sum of many individually-valid pool sizes (or a future caller that skips
 	// validate) cannot reintroduce the fatal runtime out-of-memory below.
 	if total > maxExpandedInstances {
-		return nil, eris.Errorf("total expanded shard instances %d exceeds maximum of %d; "+
+		return nil, fmt.Errorf("total expanded shard instances %d exceeds maximum of %d; "+
 			"reduce pool_size across shards", total, maxExpandedInstances)
 	}
 
@@ -349,7 +360,7 @@ func expandPools(shards []Shard) ([]Shard, error) {
 			// dnslabel.MaxLength. Reject it here so the expanded ID the chart and
 			// Docker consume is always label-safe.
 			if len(instanceID) > dnslabel.MaxLength {
-				return nil, eris.Errorf(
+				return nil, fmt.Errorf(
 					"shard instance id %q exceeds the %d-character DNS-1123 label limit"+
 						" (from shard %q with pool_size %d); shorten the shard id or reduce pool_size",
 					instanceID, dnslabel.MaxLength, baseID, s.PoolSize,
@@ -360,7 +371,7 @@ func expandPools(shards []Shard) ([]Shard, error) {
 
 			entry.InstanceID = instanceID
 			if prev, ok := source[entry.InstanceID]; ok {
-				return nil, eris.Errorf(
+				return nil, fmt.Errorf(
 					"shard instance id %q is produced by both %q and %q; rename a shard or reduce pool_size",
 					entry.InstanceID, prev, baseID,
 				)

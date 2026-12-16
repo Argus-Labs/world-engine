@@ -1,11 +1,10 @@
 package worldtoml
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/rotisserie/eris"
 )
 
 // ShardIDs returns each world.toml shard ID once, in declaration order.
@@ -90,7 +89,7 @@ func (c Config) ResolveInstanceIDs(ids []string) ([]Shard, error) {
 	}
 
 	if len(unknown) != 0 {
-		return nil, eris.Errorf("instance IDs not found in %s: %s", FileName, strings.Join(unknown, ", "))
+		return nil, fmt.Errorf("instance IDs not found in %s: %s", FileName, strings.Join(unknown, ", "))
 	}
 
 	return out, nil

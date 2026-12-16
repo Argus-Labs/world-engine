@@ -38,7 +38,7 @@ func (s *SetupCloneTestSuite) TestInstantiate_DirectoryExists() {
 	_, err := Instantiate(t.Context(), tmpl, Source{Ref: "v0.0.1"}, existingDir)
 
 	require.Error(t, err)
-	assert.Equal(t, "Project named '"+existingDir+"' already exists in this directory, "+
+	assert.Equal(t, "project named '"+existingDir+"' already exists in this directory, "+
 		"please change the directory or use another name", err.Error())
 }
 

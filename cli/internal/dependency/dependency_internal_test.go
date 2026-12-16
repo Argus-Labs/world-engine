@@ -1,6 +1,7 @@
 package dependency
 
 import (
+	"context"
 	"os/exec"
 	"testing"
 
@@ -8,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func cmdFactory(name string, args ...string) CmdFactory {
-	return func() *exec.Cmd { return exec.Command(name, args...) }
+func cmdFactory(name string) CmdFactory {
+	return func(ctx context.Context) *exec.Cmd { return exec.CommandContext(ctx, name) }
 }
 
 func TestCheck(t *testing.T) {
@@ -19,19 +20,29 @@ func TestCheck(t *testing.T) {
 		t.Parallel()
 
 		dep := Dependency{Name: "true-cmd", CmdFactory: cmdFactory("true")}
-		require.NoError(t, dep.Check())
+		require.NoError(t, dep.Check(t.Context()))
 		// Same Dependency must be reusable across multiple checks.
-		require.NoError(t, dep.Check())
+		require.NoError(t, dep.Check(t.Context()))
 	})
 
 	t.Run("failure", func(t *testing.T) {
 		t.Parallel()
 
 		dep := Dependency{Name: "false-cmd", CmdFactory: cmdFactory("false")}
-		err := dep.Check()
+		err := dep.Check(t.Context())
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `dependency check for "false-cmd" failed`)
-		require.Error(t, dep.Check())
+		require.Error(t, dep.Check(t.Context()))
+	})
+
+	t.Run("respects context cancellation", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		dep := Dependency{Name: "true-cmd", CmdFactory: cmdFactory("true")}
+		require.ErrorIs(t, dep.Check(ctx), context.Canceled)
 	})
 }
 
@@ -69,7 +80,7 @@ func TestCheckMultiple(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := Check(tt.deps...)
+			err := Check(t.Context(), tt.deps...)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {
@@ -116,7 +127,7 @@ func TestCheckAll(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			statuses, err := CheckAll(tt.deps...)
+			statuses, err := CheckAll(t.Context(), tt.deps...)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {

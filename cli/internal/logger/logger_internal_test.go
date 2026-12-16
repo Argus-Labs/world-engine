@@ -1,15 +1,15 @@
 package logger
 
 import (
-	"context"
+	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/rotisserie/eris"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,7 +60,7 @@ func TestPrintLogs_PrintsBufferedLogsWhenVerbose(t *testing.T) {
 	SetVerboseMode(true)
 
 	logBuffer.Reset()
-	Slog().ErrorContext(context.Background(), "hello logs")
+	Slog().ErrorContext(t.Context(), "hello logs")
 
 	out := captureStderr(t, func() {
 		PrintLogs()
@@ -70,26 +70,26 @@ func TestPrintLogs_PrintsBufferedLogsWhenVerbose(t *testing.T) {
 	assert.Contains(t, out, "hello logs")
 }
 
-func TestZerologHandler_Enabled_RespectsVerboseMode(t *testing.T) {
+func TestVerboseHandler_Enabled_RespectsVerboseMode(t *testing.T) {
 	prev := Verbose()
 	defer SetVerboseMode(prev)
 
-	h := zerologHandler{}
+	h := newVerboseHandler(io.Discard)
 
 	SetVerboseMode(true)
-	assert.True(t, h.Enabled(context.Background(), slog.LevelDebug))
-	assert.True(t, h.Enabled(context.Background(), slog.LevelInfo))
-	assert.True(t, h.Enabled(context.Background(), slog.LevelWarn))
-	assert.True(t, h.Enabled(context.Background(), slog.LevelError))
+	assert.True(t, h.Enabled(t.Context(), slog.LevelDebug))
+	assert.True(t, h.Enabled(t.Context(), slog.LevelInfo))
+	assert.True(t, h.Enabled(t.Context(), slog.LevelWarn))
+	assert.True(t, h.Enabled(t.Context(), slog.LevelError))
 
 	SetVerboseMode(false)
-	assert.False(t, h.Enabled(context.Background(), slog.LevelDebug))
-	assert.False(t, h.Enabled(context.Background(), slog.LevelInfo))
-	assert.False(t, h.Enabled(context.Background(), slog.LevelWarn))
-	assert.False(t, h.Enabled(context.Background(), slog.LevelError))
+	assert.False(t, h.Enabled(t.Context(), slog.LevelDebug))
+	assert.False(t, h.Enabled(t.Context(), slog.LevelInfo))
+	assert.False(t, h.Enabled(t.Context(), slog.LevelWarn))
+	assert.False(t, h.Enabled(t.Context(), slog.LevelError))
 }
 
-func TestZerologHandler_Handle_RoutesLevels(t *testing.T) {
+func TestVerboseHandler_Handle_RoutesLevels(t *testing.T) {
 	tests := []struct {
 		name  string
 		level slog.Level
@@ -101,67 +101,56 @@ func TestZerologHandler_Handle_RoutesLevels(t *testing.T) {
 		{"error", slog.LevelError, "error-via-handler"},
 	}
 
-	h := zerologHandler{}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			logBuffer.Reset()
+			var buf bytes.Buffer
 
+			h := newVerboseHandler(&buf)
 			rec := slog.NewRecord(time.Now(), tt.level, tt.msg, 0)
-			err := h.Handle(context.Background(), rec)
+			err := h.Handle(t.Context(), rec)
 			require.NoError(t, err)
-			assert.Contains(t, logBuffer.String(), tt.msg)
+			assert.Contains(t, buf.String(), tt.msg)
 		})
 	}
 }
 
-func TestZerologHandler_Handle_IncludesRecordAttrs(t *testing.T) {
-	logBuffer.Reset()
+func TestVerboseHandler_Handle_IncludesRecordAttrs(t *testing.T) {
+	var buf bytes.Buffer
 
-	h := zerologHandler{}
+	h := newVerboseHandler(&buf)
 
 	rec := slog.NewRecord(time.Now(), slog.LevelInfo, "with-attrs", 0)
 	rec.AddAttrs(slog.String("fruit", "apple"), slog.Int("count", 3))
-	err := h.Handle(context.Background(), rec)
+	err := h.Handle(t.Context(), rec)
 	require.NoError(t, err)
 
-	out := logBuffer.String()
+	out := buf.String()
 	assert.Contains(t, out, "with-attrs")
-	assert.Contains(t, out, "apple")
-	assert.Contains(t, out, "3")
+	assert.Contains(t, out, "fruit=apple")
+	assert.Contains(t, out, "count=3")
 }
 
-func TestZerologHandler_WithAttrs_MergesAttributes(t *testing.T) {
-	logBuffer.Reset()
+func TestVerboseHandler_WithAttrs_AndWithGroup(t *testing.T) {
+	var buf bytes.Buffer
 
-	base := zerologHandler{}
-	child := base.WithAttrs([]slog.Attr{slog.String("env", "test")}).(zerologHandler)
+	base := newVerboseHandler(&buf)
+	child := base.WithAttrs([]slog.Attr{slog.String("env", "test")}).WithGroup("docker")
 
 	rec := slog.NewRecord(time.Now(), slog.LevelInfo, "merged-test", 0)
-	err := child.Handle(context.Background(), rec)
-	require.NoError(t, err)
+	rec.AddAttrs(slog.String("image", "world"))
+	require.NoError(t, child.Handle(t.Context(), rec))
 
-	assert.Contains(t, logBuffer.String(), "test")
-	assert.Empty(t, base.attrs, "original handler must not be mutated")
-}
+	out := buf.String()
+	assert.Contains(t, out, "env=test")
+	assert.Contains(t, out, "docker.image=world")
 
-func TestZerologHandler_WithAttrs_Chains(t *testing.T) {
-	logBuffer.Reset()
+	// Original handler must not be mutated by child calls.
+	buf.Reset()
 
-	h := zerologHandler{}
-	h1 := h.WithAttrs([]slog.Attr{slog.String("a", "1")}).(zerologHandler)
-	h2 := h1.WithAttrs([]slog.Attr{slog.String("b", "2")}).(zerologHandler)
-
-	assert.Len(t, h2.attrs, 2)
-	assert.Equal(t, "a", h2.attrs[0].Key)
-	assert.Equal(t, "b", h2.attrs[1].Key)
-	assert.Len(t, h1.attrs, 1, "first child must not be mutated by second WithAttrs")
-}
-
-func TestZerologHandler_WithGroup_ReturnsSelf(t *testing.T) {
-	h := zerologHandler{attrs: []slog.Attr{slog.String("x", "y")}}
-	g := h.WithGroup("ignored")
-	assert.Equal(t, h, g)
+	baseRec := slog.NewRecord(time.Now(), slog.LevelInfo, "base-only", 0)
+	require.NoError(t, base.Handle(t.Context(), baseRec))
+	assert.NotContains(t, buf.String(), "env=test")
+	assert.NotContains(t, buf.String(), "docker.")
 }
 
 func TestSlog_ReturnsNonNilLogger(t *testing.T) {
@@ -178,11 +167,11 @@ func TestSlog_Integration_WritesToBuffer(t *testing.T) {
 	logBuffer.Reset()
 
 	l := Slog()
-	l.InfoContext(context.Background(), "slog-integration", "key", "val")
+	l.InfoContext(t.Context(), "slog-integration", "key", "val")
 
 	out := logBuffer.String()
 	assert.Contains(t, out, "slog-integration")
-	assert.Contains(t, out, "val")
+	assert.Contains(t, out, "key=val")
 }
 
 func TestSlog_Integration_SilentWhenNotVerbose(t *testing.T) {
@@ -194,7 +183,7 @@ func TestSlog_Integration_SilentWhenNotVerbose(t *testing.T) {
 	logBuffer.Reset()
 
 	l := Slog()
-	l.InfoContext(context.Background(), "should-not-appear")
+	l.InfoContext(t.Context(), "should-not-appear")
 
 	assert.Empty(t, logBuffer.String())
 }
@@ -205,7 +194,7 @@ func (v sampleLogValuer) LogValue() slog.Value {
 	return slog.StringValue("resolved:" + string(v))
 }
 
-func TestZerologHandler_Handle_FormatsErrorsAndLogValuers(t *testing.T) {
+func TestVerboseHandler_Handle_FormatsErrorsAndLogValuers(t *testing.T) {
 	prev := Verbose()
 	defer SetVerboseMode(prev)
 
@@ -214,9 +203,9 @@ func TestZerologHandler_Handle_FormatsErrorsAndLogValuers(t *testing.T) {
 
 	Slog().With("ctx_err", errors.New("attached cause")).
 		ErrorContext(
-			context.Background(),
+			t.Context(),
 			"operation failed",
-			"error", eris.Wrap(errors.New("boom"), "outer"),
+			"error", fmt.Errorf("outer: %w", errors.New("boom")),
 			"val", sampleLogValuer("ok"),
 		)
 

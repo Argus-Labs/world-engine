@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/rotisserie/eris"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -25,21 +24,21 @@ func TestShouldPrint_Silent(t *testing.T) {
 func TestShouldPrint_NonSilent(t *testing.T) {
 	t.Parallel()
 
-	err := eris.New("visible error")
+	err := errors.New("visible error")
 	assert.True(t, clierr.ShouldPrint(err))
 }
 
 func TestShouldPrint_CancelSuppressed(t *testing.T) {
 	t.Parallel()
 
-	canceled := eris.Wrap(context.Canceled, `list containers for project "demo"`)
+	canceled := fmt.Errorf(`list containers for project "demo": %w`, context.Canceled)
 
 	cases := []struct {
 		name string
 		err  error
 	}{
 		{"bare", context.Canceled},
-		{"eris-wrapped", canceled},
+		{"wrapped", canceled},
 		{"inside kong join", errors.Join(canceled, nil)},
 		{"silent wrapping cancel", clierr.NewSilent(context.Canceled)},
 	}
@@ -51,19 +50,18 @@ func TestShouldPrint_CancelSuppressed(t *testing.T) {
 	}
 }
 
-// A SilentError inside kong's [errors.Join] stays non-printable: kong wraps every
-// command error this way, which eris.As can't see into.
+// A SilentError inside kong's [errors.Join] stays non-printable.
 func TestShouldPrint_SilentInsideKongJoin(t *testing.T) {
 	t.Parallel()
 
-	s := eris.Wrap(clierr.NewSilent(errors.New("user cancelled")), "cluster start")
+	s := fmt.Errorf("cluster start: %w", clierr.NewSilent(errors.New("user cancelled")))
 	assert.False(t, clierr.ShouldPrint(errors.Join(s, nil)))
 }
 
 func TestInterruptDoesNotHideShutdownFailure(t *testing.T) {
 	t.Parallel()
 
-	cancel := eris.Wrap(context.Canceled, "stop requested")
+	cancel := fmt.Errorf("stop requested: %w", context.Canceled)
 	assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(errors.Join(cancel, nil)))
 	assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(clierr.NewSilent(cancel)))
 
@@ -71,7 +69,7 @@ func TestInterruptDoesNotHideShutdownFailure(t *testing.T) {
 	for _, err := range []error{
 		clierr.JoinFailures(cancel, failed),
 		errors.Join(failed, cancel),
-		eris.Wrap(errors.Join(clierr.NewSilent(cancel), failed), "shutdown"),
+		fmt.Errorf("shutdown: %w", errors.Join(clierr.NewSilent(cancel), failed)),
 		clierr.JoinFailures(errors.Join(failed, cancel), clierr.NewSilent(cancel)),
 	} {
 		require.ErrorIs(t, err, failed)
@@ -85,8 +83,8 @@ func TestInterruptDoesNotHideShutdownFailure(t *testing.T) {
 func TestJoinFailures(t *testing.T) {
 	t.Parallel()
 
-	real1 := eris.New("cluster failed")
-	real2 := eris.New("build failed")
+	real1 := errors.New("cluster failed")
+	real2 := errors.New("build failed")
 	silent := clierr.NewSilent(errors.New("canceled"))
 
 	require.NoError(t, clierr.JoinFailures(nil, nil))

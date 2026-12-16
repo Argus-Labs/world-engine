@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,5 +59,28 @@ func TestEnsureTimestampFilePath(t *testing.T) {
 		_, err := ensureTimestampFilePath()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "file with the same name")
+	})
+}
+
+func TestReadLastLoggedTime(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing file returns zero time", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readLastLoggedTime(filepath.Join(t.TempDir(), "missing"))
+		require.NoError(t, err)
+		assert.True(t, got.IsZero())
+	})
+
+	t.Run("trims trailing newline and whitespace", func(t *testing.T) {
+		t.Parallel()
+
+		p := filepath.Join(t.TempDir(), timestampFile)
+		require.NoError(t, os.WriteFile(p, []byte("2026-04-01\n"), 0o600))
+
+		got, err := readLastLoggedTime(p)
+		require.NoError(t, err)
+		assert.Equal(t, time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC), got)
 	})
 }
