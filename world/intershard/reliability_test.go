@@ -1,12 +1,14 @@
 package intershard_test
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -183,6 +185,7 @@ func TestCloseDrainsDeadLettersWhenBrokerRecoversWithinCtx(t *testing.T) {
 	defer cancel()
 
 	err := p.west.link.Close(closeCtx)
+
 	<-back
 
 	require.NoError(t, err)
@@ -276,4 +279,62 @@ func TestOptionsRejectsNegativeValues(t *testing.T) {
 	l, err := intershard.New(opts)
 	require.NoError(t, err)
 	require.NoError(t, l.Close(t.Context()))
+}
+
+// syncBuffer is a goroutine-safe [bytes.Buffer] for capturing link logs under -race.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
+// TestBodylessDeadLetterRefusedForGoodIsDroppedWithoutCountingAsPublished verifies that when the
+// broker refuses even the bodyless fallback dead letter for good, the link drops it without
+// wedging the inbox, logs the drop explicitly, and does not count or log it as published.
+func TestBodylessDeadLetterRefusedForGoodIsDroppedWithoutCountingAsPublished(t *testing.T) {
+	t.Parallel()
+
+	const tinyPayload = 2048
+
+	b := startBrokerWith(t, tinyPayload)
+	js := b.admin(t)
+
+	var logs syncBuffer
+
+	west := newNode(t, b, "world.west", mail{west: true})
+	west.tune = func(o *intershard.Options) {
+		o.Log = zerolog.New(&logs)
+	}
+	west.start()
+	await(t, func() bool { return west.link.Stats().Sessions > 0 }, "west's first session")
+
+	g := newGhost(t, js, west)
+	// Fits max_payload on the inbox stream, but even its bodyless dead letter exceeds max_payload.
+	g.send(1, "mail."+strings.Repeat("X", 1900), nil)
+	g.send(2, "mail.East", g.east(1))
+
+	drained(t, js, west)
+
+	require.Empty(t, deadMessages(t, js, west), "broker refused even the bodyless dead letter")
+	require.Zero(t, west.link.Stats().DeadLetters, "dropped dead letter must not be counted as published")
+
+	logged := logs.String()
+	require.Contains(t, logged, "refused for good by the broker even without its body; dropping it")
+	require.NotContains(t, logged, "a message from another shard was dead-lettered")
+
+	got, _ := west.ledger().Got.Get(string(g.addr))
+	require.Equal(t, uint64(1), got.Count, "valid message behind dropped dead letter must still be applied")
 }

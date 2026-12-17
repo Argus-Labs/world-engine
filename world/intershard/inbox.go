@@ -149,7 +149,7 @@ func (l *Link) giveBack() {
 
 	for _, d := range l.batch.items {
 		d.inputs = 0
-		if d.priorVerdict != 0 {
+		if d.priorVerdict != 0 && d.verdict == verdictRepeat {
 			d.verdict, d.priorVerdict = d.priorVerdict, 0
 			d.owed, d.dead, d.detail = false, "", ""
 		}
@@ -303,6 +303,7 @@ func (l *Link) settle(tick world.TickNum, replies []world.Reply) {
 	debts := false
 
 	for _, d := range l.batch.items {
+		d.priorVerdict = 0
 		ok, owes := l.settleOne(d, &cur)
 		intact, debts = intact && ok, debts || owes
 

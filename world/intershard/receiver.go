@@ -436,10 +436,12 @@ func (l *Link) bury(ctx context.Context, msg jetstream.Msg, id string, reason De
 
 		_, err = l.deliver(ctx, dead, id, failed, refusedForGood)
 		if err != nil && !errors.Is(err, errStopped) {
-			// Even the bodyless truncated dead letter was refused for good; do not wedge the inbox.
-			l.log.Error().Err(err).Str("from", from).Str("reason", string(reason)).Str("id", id).
+			// Even the bodyless truncated dead letter was refused for good; do not wedge the inbox,
+			// and do not count or log it as a published dead letter.
+			l.log.Error().Err(err).Str("from", from).Str("reason", string(reason)).Str("detail", detail).Str("id", id).
 				Msg("a dead letter was refused for good by the broker even without its body; dropping it")
-			err = nil
+
+			return true
 		}
 	}
 
@@ -568,6 +570,7 @@ func (l *Link) acknowledge(ctx context.Context) {
 
 			flushCtx, cancel := context.WithTimeout(ctx, l.opts.PublishTimeout)
 			_ = l.opts.Conn.FlushWithContext(flushCtx)
+
 			cancel()
 
 			if ctx.Err() == nil {
@@ -619,7 +622,7 @@ func (r *returned) push(d *delivery) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	d.verdict, d.inputs, d.dead, d.detail, d.owed = verdictBuried, 0, "", "", false
+	d.verdict, d.priorVerdict, d.inputs, d.dead, d.detail, d.owed = verdictBuried, 0, 0, "", "", false
 	d.buried = &Buried{Sender: d.key.sender, History: d.key.history, Tick: uint64(d.id.Tick), Seq: d.id.Seq}
 
 	r.list = append(r.list, d)

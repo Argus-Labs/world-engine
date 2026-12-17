@@ -428,9 +428,13 @@ func (l *Link) dropOne(ctx context.Context, dest *destination, m *outMsg, refusa
 			return false
 		}
 
-		// Even the bodyless dead letter was refused for good; do not wedge Drop forever.
+		// Even the bodyless dead letter was refused for good; do not wedge Drop forever, and do
+		// not count or log it as a published dead letter.
+		l.count.dropped.Add(1)
 		l.log.Error().Err(err).Str("to", string(dest.addr)).Stringer("id", m.id).
 			Msg("the dead letter of a dropped message was refused for good by the broker; continuing without it")
+
+		return true
 	}
 
 	l.count.dropped.Add(1)

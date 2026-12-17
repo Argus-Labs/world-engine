@@ -135,6 +135,13 @@ duplicate and is not admitted.
 **Broker acknowledgement.** The link acknowledges a delivery to the broker only after
 `Durable(through)` has covered the tick that settled it.
 
+**Shutdown.** `Close(ctx)` stops the reader and publishers immediately so no further tick admits
+or acknowledges their work, then drains the acknowledger's already-settled dead letters and broker
+acknowledgements as far as `ctx` allows. If `ctx` ends before the drain finishes, `Close` cancels
+the acknowledger's in-flight work and returns `ctx.Err()` so a caller never mistakes an incomplete
+dead-letter drain for a clean close. Nothing durable is lost by closing: unpublished messages stay
+in the outboxes and unacknowledged deliveries stay in the inbox stream.
+
 ## 3. What the journal gives (read from its source, not only its docs)
 
 - **J1.** `Driver.Durable() == N` only when every log entry about ticks up to N that existed at
@@ -480,6 +487,13 @@ parks the destination again. An operator resolves it with one of two calls on th
 The host exposes both to its operators. *Tests: `TestARefusedMessageParksItsDestination`,
 `TestAParkedDestinationOutlivesTheProcess`.*
 
-A dead letter the broker refuses for good (the message with the dead letter's headers is more
-than it takes) goes again without its body, with the body's size in `Isc-Dead-Bytes`: the reader
-does not wait for ever on it. *Test: `TestADeadLetterTooLargeForTheBrokerGoesWithoutItsBody`.*
+A dead letter's diagnostic headers (`Isc-Dead-Detail`, `Isc-Dead-Subject`) are truncated to a
+bounded length on a UTF-8 boundary, and an untrusted subject with no valid sender suffix falls back
+to `unknown`. If the broker still refuses a dead letter for good (`nats.ErrMaxPayload`,
+`max_msg_size` 10054, or header-size limit 10097), it goes again without its body, with the body's
+size in `Isc-Dead-Bytes`: the reader does not wait for ever on it. If the broker refuses even the
+bodyless dead letter for good, the link logs an explicit error and drops it without counting or
+logging it as published so neither the inbox nor an operator `Drop` wedges permanently.
+*Tests: `TestADeadLetterTooLargeForTheBrokerGoesWithoutItsBody`,
+`TestOversizedDeadLetterDetailDoesNotFreezeInbox`,
+`TestBodylessDeadLetterRefusedForGoodIsDroppedWithoutCountingAsPublished`.*

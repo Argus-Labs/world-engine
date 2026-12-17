@@ -52,7 +52,7 @@ type Options struct {
 	// Address is the address of the shard the link belongs to: "<project>.<shard>".
 	Address world.Address
 	// Conn is the NATS connection, with JetStream enabled on the server. The link does not close
-	// it. A *micro.Client's embedded connection is one.
+	// it.
 	Conn *nats.Conn
 	// Catalog is the shard's bound wire catalog: message bodies are encoded and decoded with it.
 	Catalog *wire.Catalog

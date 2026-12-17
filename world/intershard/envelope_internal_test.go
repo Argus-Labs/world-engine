@@ -248,3 +248,63 @@ func TestCarryResetAndGiveBackRestoresVerdict(t *testing.T) {
 	require.Empty(t, l.carry)
 	require.Equal(t, capBefore, cap(l.carry))
 }
+
+func TestGiveBackDoesNotUnburyReturnedDelivery(t *testing.T) {
+	t.Parallel()
+
+	l := &Link{
+		pending: map[markKey]world.OutboxID{},
+		marks:   map[markKey]world.OutboxID{},
+		owed:    map[owedID]Debt{},
+		queue:   make(chan *delivery, 4),
+	}
+	l.opts.MaxInboundPerTick = 8
+
+	key := markKey{sender: "world.east", history: 7}
+	id := world.OutboxID{Tick: 5, Seq: 1}
+
+	// An earlier aborted tick raised the mark and recorded the dead letter as owed.
+	l.marks[key] = id
+	l.owed[owedID{key: key, id: id}] = Debt{Tick: 9, Reason: string(DeadAborted)}
+
+	// A repeat copy arrives with verdictTake (examined before the mark committed).
+	d := &delivery{verdict: verdictTake, key: key, id: id, signal: &Arrived{}, body: &struct{}{}}
+	l.queue <- d
+
+	require.Empty(t, l.admitDeliveries(nil))
+	require.Equal(t, verdictRepeat, d.verdict)
+	require.True(t, d.owed)
+
+	// That tick commits, Durable hands d to the acknowledger, and after publishing the owed dead
+	// letter the acknowledger returns d as verdictBuried.
+	l.settle(10, nil)
+	l.returned.push(d)
+	l.carry = l.returned.take(l.carry)
+
+	require.Len(t, l.admitDeliveries(nil), 1, "Buried signal should be admitted")
+	require.Equal(t, verdictBuried, d.verdict)
+
+	// If the tick carrying the Buried signal halts, giveBack must keep verdictBuried rather than
+	// restoring the stale priorVerdict from the earlier committed tick.
+	l.giveBack()
+	require.Equal(t, verdictBuried, d.verdict)
+
+	again := l.admitDeliveries(nil)
+
+	require.Equal(t, verdictBuried, d.verdict)
+	require.Len(t, again, 1, "Buried signal must be offered again on retry")
+
+	// Also verify direct returned.push clears any stale priorVerdict even if settle was bypassed.
+	d2 := &delivery{
+		verdict: verdictRepeat, priorVerdict: verdictTake, owed: true,
+		key: key, id: id, signal: &Arrived{}, body: &struct{}{},
+	}
+	l.returned.push(d2)
+	l.carry = l.returned.take(l.carry)
+	l.batch = admitted{}
+
+	require.Len(t, l.admitDeliveries(nil), 1)
+	l.giveBack()
+	require.Equal(t, verdictBuried, d2.verdict)
+	require.Len(t, l.admitDeliveries(nil), 1)
+}
