@@ -1,6 +1,9 @@
 package intershard
 
-import "context"
+import (
+	"context"
+	"sync"
+)
 
 // ConsumerName is the name of the consumer a link reads its inbox with.
 const ConsumerName = consumerName
@@ -57,4 +60,35 @@ func (l *Link) AcksWaiting() int {
 // letters are in the broker.
 func (l *Link) Returned() int {
 	return int(l.returned.count.Load())
+}
+
+// SpyLaunch wraps the link's publisher launcher so tests can deterministically observe whether
+// Retry or Drop attempts to start a publisher after Close has stopped work.
+func (l *Link) SpyLaunch(onLaunch func()) {
+	l.send.mu.Lock()
+	defer l.send.mu.Unlock()
+
+	orig := l.send.launch
+	l.send.launch = func(dest *destination) {
+		onLaunch()
+		orig(dest)
+	}
+}
+
+// HoldClose registers a barrier goroutine on the link's WaitGroup and returns a release function,
+// keeping Link.Close parked inside wg.Wait until released.
+func (l *Link) HoldClose() func() {
+	gate := make(chan struct{})
+
+	l.wg.Go(func() { <-gate })
+
+	var once sync.Once
+
+	return func() { once.Do(func() { close(gate) }) }
+}
+
+// AcksDone returns the channel closed when the acknowledger exits during Close, which happens
+// strictly after stopWork has closed the sender.
+func (l *Link) AcksDone() <-chan struct{} {
+	return l.acks.done
 }

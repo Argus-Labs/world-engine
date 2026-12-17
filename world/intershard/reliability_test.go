@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,45 +18,94 @@ import (
 	"github.com/argus-labs/world-engine/world/intershard"
 )
 
-// TestRetryDropRacingClose exercises Retry and Drop concurrently with Link.Close across repeated
-// cycles so any WaitGroup.Add/Wait race or leaked publisher goroutine triggers -race immediately.
+// TestRetryDropRacingClose verifies that Retry and Drop cannot launch a publisher goroutine once
+// Link.Close has entered shutdown (deterministically while Close is held inside wg.Wait, as well
+// as concurrently under -race).
 func TestRetryDropRacingClose(t *testing.T) {
 	t.Parallel()
 
-	const rounds = 6
+	for _, tc := range []struct {
+		name string
+		call func(*intershard.Link, world.Address) error
+	}{
+		{"retry", func(l *intershard.Link, to world.Address) error { return l.Retry(to) }},
+		{"drop", func(l *intershard.Link, to world.Address) error { return l.Drop(to) }},
+	} {
+		t.Run("deterministic_"+tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	for round := range rounds {
-		p := blobPair(t, nil)
+			p := blobPair(t, nil)
 
-		p.sendBlob(t, 1, smallPayload)
-		p.east.sync()
-		p.east.durable()
+			p.sendBlob(t, 1, smallPayload)
+			p.east.sync()
+			p.east.durable()
 
-		await(t, func() bool { return len(p.east.link.Parked()) == 1 }, "destination to park")
+			await(t, func() bool { return len(p.east.link.Parked()) == 1 }, "destination to park")
 
-		var wg sync.WaitGroup
+			var launched atomic.Int32
 
-		ready := make(chan struct{})
+			p.east.link.SpyLaunch(func() { launched.Add(1) })
 
-		wg.Go(func() {
-			<-ready
+			release := p.east.link.HoldClose()
+			defer release()
 
-			if round%2 == 0 {
-				_ = p.east.link.Retry(p.west.addr)
-			} else {
-				_ = p.east.link.Drop(p.west.addr)
-			}
+			closeDone := make(chan error, 1)
+
+			go func() {
+				closeDone <- p.east.link.Close(t.Context())
+			}()
+
+			// AcksDone closes strictly after stopWork marks the sender closed, while HoldClose
+			// keeps Close parked inside l.wg.Wait().
+			<-p.east.link.AcksDone()
+
+			require.NoError(t, tc.call(p.east.link, p.west.addr))
+			require.Zero(t, launched.Load(), "%s must not launch a publisher during Close", tc.name)
+
+			release()
+			require.NoError(t, <-closeDone)
+			require.Zero(t, launched.Load(), "%s must not launch a publisher after Close", tc.name)
 		})
-
-		wg.Go(func() {
-			<-ready
-
-			_ = p.east.link.Close(t.Context())
-		})
-
-		close(ready)
-		wg.Wait()
 	}
+
+	t.Run("concurrent_race", func(t *testing.T) {
+		t.Parallel()
+
+		const rounds = 4
+
+		for round := range rounds {
+			p := blobPair(t, nil)
+
+			p.sendBlob(t, 1, smallPayload)
+			p.east.sync()
+			p.east.durable()
+
+			await(t, func() bool { return len(p.east.link.Parked()) == 1 }, "destination to park")
+
+			var wg sync.WaitGroup
+
+			ready := make(chan struct{})
+
+			wg.Go(func() {
+				<-ready
+
+				if round%2 == 0 {
+					_ = p.east.link.Retry(p.west.addr)
+				} else {
+					_ = p.east.link.Drop(p.west.addr)
+				}
+			})
+
+			wg.Go(func() {
+				<-ready
+
+				_ = p.east.link.Close(t.Context())
+			})
+
+			close(ready)
+			wg.Wait()
+		}
+	})
 }
 
 // TestOrderCompactsWhileOneDestinationStalls verifies that a single unreachable destination pinning
