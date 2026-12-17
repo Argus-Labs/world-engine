@@ -82,7 +82,7 @@ func reloadShards(
 // path uses. Defined as an interface so the build path can be unit-tested
 // without a running daemon; *docker.Client satisfies it.
 type shardBuilder interface {
-	ImagesToPull(ctx context.Context, services []service.Service) []string
+	ImagesToPull(ctx context.Context, services []service.Service) ([]string, error)
 	PullImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
 	BuildWorldImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
 }
@@ -97,7 +97,11 @@ func pullBuildDeps(
 	// Dry-run first: everything cached (the common case on repeat runs) means
 	// there's nothing to show — skip the box entirely instead of opening one
 	// that collapses instantly to "0 image(s) pulled (0s)".
-	toPull := dockerClient.ImagesToPull(ctx, services)
+	toPull, err := dockerClient.ImagesToPull(ctx, services)
+	if err != nil {
+		return fmt.Errorf("inspect build dependency images: %w", err)
+	}
+
 	if len(toPull) == 0 {
 		return nil
 	}

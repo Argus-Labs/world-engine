@@ -494,7 +494,7 @@ func (c *Client) await(ctx context.Context, sess *session, seq uint64) (Reply, e
 				return reply, err
 			}
 		case <-ctx.Done():
-			return Reply{}, ctx.Err()
+			return Reply{}, awaitContextError(ctx.Err())
 		case <-sess.ended:
 			return Reply{}, sessionEndedError(ctx, sess.err)
 		case <-patience.C:
@@ -528,9 +528,17 @@ func handleSessionMessage(msg *worldv2.ServerMessage, seq uint64) (Reply, bool, 
 	return Reply{}, false, nil
 }
 
+func awaitContextError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("timed out waiting for shard reply: %w", err)
+	}
+
+	return err
+}
+
 func sessionEndedError(ctx context.Context, streamErr error) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return awaitContextError(err)
 	}
 
 	if streamErr != nil {

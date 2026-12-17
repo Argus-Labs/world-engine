@@ -107,9 +107,13 @@ func (r *Runtime) Deploy(ctx context.Context, opts DeployOpts) error {
 
 	var errs []error
 
-	for _, shardID := range opts.ShardIDs {
+	for i, shardID := range opts.ShardIDs {
 		if err := ctx.Err(); err != nil {
 			errs = append(errs, err)
+			for _, skipped := range opts.ShardIDs[i:] {
+				report(skipped, err)
+			}
+
 			break
 		}
 

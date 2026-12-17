@@ -241,7 +241,11 @@ type autoClient struct {
 
 	mu       sync.Mutex
 	resolved bool
-	client   cardinalv1connect.DebugServiceClient
+	// probing is non-nil while an Introspect probe is in flight; closed when the probe finishes
+	// so concurrent callers coalesce without holding mu across the network RPC and still honor
+	// their own context cancellation.
+	probing chan struct{}
+	client  cardinalv1connect.DebugServiceClient
 	// notV2 is set when the address answered, and said that it does not serve the v2 service.
 	notV2 bool
 	// v2Err is why the management listener of an instance did not take the v2 service.
@@ -263,24 +267,69 @@ func (a *autoClient) fallbackClient() cardinalv1connect.DebugServiceClient {
 }
 
 func (a *autoClient) resolve(ctx context.Context) resolvedClient {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	for {
+		a.mu.Lock()
+		if a.resolved {
+			res := resolvedClient{client: a.client, notV2: a.notV2, v2Err: a.v2Err}
+			a.mu.Unlock()
 
-	if a.resolved {
-		return resolvedClient{client: a.client, notV2: a.notV2, v2Err: a.v2Err}
+			return res
+		}
+
+		if a.at.URL == "" {
+			// An instance whose container publishes no management listener.
+			a.client = NewClient(a.v1)
+			a.resolved = true
+			res := resolvedClient{client: a.client}
+			a.mu.Unlock()
+
+			return res
+		}
+
+		if wait := a.probing; wait != nil {
+			a.mu.Unlock()
+
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return resolvedClient{client: a.fallbackClient(), v2Err: ctx.Err()}
+			}
+		}
+
+		done := make(chan struct{})
+		a.probing = done
+		a.mu.Unlock()
+
+		return a.probe(ctx, done)
 	}
+}
 
-	if a.at.URL == "" {
-		// An instance whose container publishes no management listener.
-		a.client = NewClient(a.v1)
-		a.resolved = true
+func (a *autoClient) probe(ctx context.Context, done chan struct{}) resolvedClient {
+	committed := false
 
-		return resolvedClient{client: a.client}
-	}
+	defer func() {
+		if !committed {
+			a.mu.Lock()
+			a.probing = nil
+			a.mu.Unlock()
+
+			close(done)
+		}
+	}()
 
 	v2 := a.at.Debug()
-
 	_, err := v2.Introspect(ctx, connect.NewRequest(&worldv2.IntrospectRequest{}))
+
+	a.mu.Lock()
+	defer func() {
+		a.probing = nil
+		committed = true
+		a.mu.Unlock()
+
+		close(done)
+	}()
+
 	if err == nil || connect.CodeOf(err) == connect.CodeUnauthenticated {
 		// A first Cardinal's API asks for no token: this is a management listener, and every
 		// request says which token it wants.

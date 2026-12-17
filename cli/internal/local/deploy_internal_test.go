@@ -1,6 +1,7 @@
 package local
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -129,6 +130,68 @@ func TestDeployToleratesContainerGoneAfterInspect(t *testing.T) {
 	require.True(t, ok, "Deploy did not create its container")
 	assert.NotEqual(t, ownID, current.id)
 	assert.Equal(t, "demo", current.labels[service.ProjectLabel])
+}
+
+// TestDeployReportsOnResultForSkippedShardsOnCancel verifies that canceling ctx
+// before or mid-deploy invokes OnResult for every remaining shard so TUI spinner
+// rows transition out of the active state instead of freezing.
+func TestDeployReportsOnResultForSkippedShardsOnCancel(t *testing.T) {
+	_ = newFakeDaemon(t)
+
+	cfg := &service.Config{WorldToml: worldtoml.Config{
+		Organization: "o",
+		Project:      "demo",
+		Shards: []worldtoml.Shard{
+			{ID: "alpha", InstanceID: "alpha"},
+			{ID: "beta", InstanceID: "beta"},
+			{ID: "gamma", InstanceID: "gamma"},
+		},
+	}}
+	dc, err := docker.NewClient(cfg, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = dc.Close() })
+
+	t.Run("canceled mid-deploy reports skipped shards", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		reported := map[string]error{}
+		order := make([]string, 0, 3)
+
+		err := New(dc, cfg).Deploy(ctx, DeployOpts{
+			ShardIDs: []string{"alpha", "beta", "gamma"},
+			OnResult: func(shardID string, shardErr error) {
+				reported[shardID] = shardErr
+				order = append(order, shardID)
+
+				if shardID == "alpha" {
+					cancel()
+				}
+			},
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, []string{"alpha", "beta", "gamma"}, order)
+		require.NoError(t, reported["alpha"])
+		require.ErrorIs(t, reported["beta"], context.Canceled)
+		require.ErrorIs(t, reported["gamma"], context.Canceled)
+	})
+
+	t.Run("pre-canceled reports every shard", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		reported := map[string]error{}
+
+		err := New(dc, cfg).Deploy(ctx, DeployOpts{
+			ShardIDs: []string{"alpha", "beta"},
+			OnResult: func(shardID string, shardErr error) {
+				reported[shardID] = shardErr
+			},
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, reported["alpha"], context.Canceled)
+		require.ErrorIs(t, reported["beta"], context.Canceled)
+	})
 }
 
 // deployDemo deploys shard "game-api" of project "demo" against the fake daemon.

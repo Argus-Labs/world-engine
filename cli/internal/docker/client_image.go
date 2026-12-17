@@ -100,10 +100,10 @@ func (c *Client) cachedOrErr(ctx context.Context, ref string, pullErr error) err
 // ImagesToPull is PullImages' dry run: returns the image names it would
 // actually pull for services (cached/non-":latest" images excluded),
 // without pulling. Empty means callers can skip opening progress UI.
-func (c *Client) ImagesToPull(ctx context.Context, services []service.Service) []string {
+func (c *Client) ImagesToPull(ctx context.Context, services []service.Service) ([]string, error) {
 	images := make(map[string]ocispec.Platform)
 	if err := c.filterImages(ctx, images, services...); err != nil {
-		c.logger.WarnContext(ctx, "failed to inspect local images", "error", err)
+		return nil, err
 	}
 
 	names := make([]string, 0, len(images))
@@ -111,7 +111,7 @@ func (c *Client) ImagesToPull(ctx context.Context, services []service.Service) [
 		names = append(names, name)
 	}
 
-	return names
+	return names, nil
 }
 
 // filterImages collects the unique images that need to be pulled (skipping

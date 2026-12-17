@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -541,4 +543,110 @@ func TestProcessPullEventsSurfacesReadErrorAndResetsEvent(t *testing.T) {
 			t.Fatalf("percents = %v, want [20]", percents)
 		}
 	})
+
+	t.Run("errorDetail in stream aborts pull", func(t *testing.T) {
+		t.Parallel()
+
+		stream := `{"status":"Downloading","progressDetail":{"current":10,"total":100}}` + "\n" +
+			`{"errorDetail":{"message":"unauthorized: access denied"}}` + "\n" +
+			`{"status":"Downloading","progressDetail":{"current":90,"total":100}}` + "\n"
+
+		var percents []int64
+
+		err := c.processPullEvents(
+			t.Context(),
+			io.NopCloser(strings.NewReader(stream)),
+			"img:latest",
+			func(p int64) { percents = append(percents, p) },
+		)
+		if err == nil || !strings.Contains(err.Error(), "unauthorized: access denied") {
+			t.Fatalf("processPullEvents error = %v, want errorDetail message", err)
+		}
+
+		if len(percents) != 1 || percents[0] != 10 {
+			t.Fatalf("percents = %v, want pull to stop after errorDetail", percents)
+		}
+	})
+
+	t.Run("plain error field in stream aborts pull", func(t *testing.T) {
+		t.Parallel()
+
+		stream := `{"status":"Pulling from library/foo"}` + "\n" +
+			`{"error":"manifest unknown"}` + "\n"
+
+		err := c.processPullEvents(t.Context(), io.NopCloser(strings.NewReader(stream)), "img:latest", nil)
+		if err == nil || !strings.Contains(err.Error(), "manifest unknown") {
+			t.Fatalf("processPullEvents error = %v, want manifest unknown", err)
+		}
+	})
+}
+
+// Not parallel: points DOCKER_HOST at a fake HTTP daemon to verify ImagesToPull
+// propagates non-NotFound ImageInspect errors instead of swallowing them.
+func TestImagesToPull_PropagatesInspectErrors(t *testing.T) {
+	statusByImage := map[string]int{
+		"cached:1": http.StatusOK,
+		"absent:1": http.StatusNotFound,
+		"broken:1": http.StatusInternalServerError,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		if strings.HasSuffix(r.URL.Path, "/json") && strings.Contains(r.URL.Path, "/images/") {
+			_, rest, _ := strings.Cut(r.URL.Path, "/images/")
+			img := strings.TrimSuffix(rest, "/json")
+			code := statusByImage[img]
+
+			switch code {
+			case http.StatusOK:
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"Id":"sha256:abc"}`))
+			case http.StatusNotFound:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"No such image"}`))
+			default:
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"daemon storage broken"}`))
+			}
+
+			return
+		}
+
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Setenv("DOCKER_HOST", "tcp://"+strings.TrimPrefix(srv.URL, "http://"))
+	t.Setenv("DOCKER_API_VERSION", "1.47")
+	t.Setenv("DOCKER_TLS_VERIFY", "")
+	t.Setenv("DOCKER_CERT_PATH", "")
+
+	dc, err := NewClient(&service.Config{}, &ClientOptions{Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	t.Cleanup(func() { _ = dc.Close() })
+
+	// Cached image is excluded; NotFound image is returned with no error.
+	got, err := dc.ImagesToPull(t.Context(), []service.Service{
+		{Name: "a", Image: "cached:1"},
+		{Name: "b", Image: "absent:1"},
+	})
+	if err != nil {
+		t.Fatalf("ImagesToPull(cached+absent): unexpected error: %v", err)
+	}
+
+	if len(got) != 1 || got[0] != "absent:1" {
+		t.Fatalf("ImagesToPull(cached+absent) = %v, want [absent:1]", got)
+	}
+
+	// Non-NotFound inspect error must propagate instead of returning nil.
+	_, err = dc.ImagesToPull(t.Context(), []service.Service{
+		{Name: "c", Image: "broken:1"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "inspect image broken:1") {
+		t.Fatalf("ImagesToPull(broken) error = %v, want inspect image error", err)
+	}
 }
