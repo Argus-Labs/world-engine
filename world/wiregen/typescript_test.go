@@ -66,14 +66,21 @@ func TestTypeScriptEscapesProjectStringsAsJSON(t *testing.T) {
 	result := &wiregen.Result{Lock: lock}
 	project := wiregen.ClientProject{
 		ShardID: "s-\a-\v",
-		GameID:  "studio/😀",
-		AuthURL: "https://auth.example.com",
+		GameID:  "studio/<😀>",
+		AuthURL: "https://auth.example.com/login?a=1&b=2",
 	}
 	require.NoError(t, result.AddTypeScript(t.TempDir(), "game", project))
 
 	src := string(result.Files[0].Content)
-	assert.Contains(t, src, `shardId: "s-\u0007-\u000b", gameId: "studio/😀", authUrl: "https://auth.example.com"`)
+	assert.Contains(
+		t,
+		src,
+		`shardId: "s-\u0007-\u000b", gameId: "studio/<😀>", authUrl: "https://auth.example.com/login?a=1&b=2"`,
+	)
 	assert.NotContains(t, src, `\a`)
 	assert.NotContains(t, src, `\v`)
 	assert.NotContains(t, src, `\U`)
+	assert.NotContains(t, src, `\u0026`)
+	assert.NotContains(t, src, `\u003c`)
+	assert.NotContains(t, src, `\u003e`)
 }

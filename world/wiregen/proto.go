@@ -187,13 +187,7 @@ func protoMessage(t *wire.Type, name, pkg string) (*ProtoMessage, error) {
 			continue
 		}
 
-		entryName := camelCase(f.Name, true) + "Entry"
-		if _, clash := b.wrappers[entryName]; clash {
-			return nil, fmt.Errorf("%w: %s has a map field %s whose entry message %s clashes with a wrapper message",
-				ErrProto, t.Name, f.Name, entryName)
-		}
-
-		mapEntries[entryName] = f.Name
+		mapEntries[camelCase(f.Name, true)+"Entry"] = f.Name
 	}
 
 	jsonNames := make(map[string]string, len(t.Fields))

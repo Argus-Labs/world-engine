@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/goccy/go-json"
 	"google.golang.org/protobuf/proto"
@@ -140,14 +141,18 @@ func tsProject(project ClientProject) (string, error) {
 	return fmt.Sprintf("{ shardId: %s, gameId: %s, authUrl: %s }", shardID, gameID, authURL), nil
 }
 
-// tsString encodes s as a valid JSON/TypeScript double-quoted string literal.
+// tsString encodes s as a valid JSON/TypeScript double-quoted string literal without HTML escaping.
 func tsString(s string) (string, error) {
-	data, err := json.Marshal(s)
-	if err != nil {
+	var buf bytes.Buffer
+
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(s); err != nil {
 		return "", err
 	}
 
-	return string(data), nil
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 // Names include their complete path so a nested wrapper cannot shadow another type.
