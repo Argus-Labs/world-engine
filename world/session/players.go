@@ -12,8 +12,11 @@ import (
 // connection. Keep independently owned characters and items on separate roots.
 //
 // A positive grace keeps the entity in the simulation for that much game
-// time after disconnect. Reconnecting in time reclaims it. Pass zero for
-// immediate cleanup. A server restart always ends the previous sessions.
+// time after disconnect. Reconnecting in time reclaims it; reconnecting and
+// disconnecting again within the same tick during grace refreshes AwayUntil
+// to that tick plus grace, matching separate-tick reconnect and disconnect.
+// Pass zero for immediate cleanup. A server restart always ends the previous
+// sessions.
 func Players(grace time.Duration) world.ModuleDef {
 	return world.Module("players",
 		world.Singleton[Roster](world.PerWorld),
@@ -79,6 +82,9 @@ func (s resetPlayers) Run(world.Tick) {
 	})
 }
 
+// trackPlayers updates Roster from session lifecycle signals each tick. When
+// Grace is positive, a reconnect and disconnect arriving in the same tick
+// while the player is already in grace refreshes AwayUntil to t.Plus(Grace).
 type trackPlayers struct {
 	Grace   time.Duration
 	World   world.Entities
