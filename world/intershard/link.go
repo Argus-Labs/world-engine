@@ -187,7 +187,7 @@ func (l *Link) Recovered(sim *world.World, history uint64, durable world.TickNum
 	}
 
 	// Separate lifecycle contexts for reader/publishers vs acknowledger: Close cancels workCtx
-	// immediately and drains ackCtx under PublishTimeout.
+	// immediately and drains ackCtx as far as Close's ctx allows.
 	workCtx, workCancel := context.WithCancel(context.Background())
 	ackCtx, ackCancel := context.WithCancel(context.Background())
 	l.workCancel, l.ackCancel = workCancel, ackCancel
@@ -523,19 +523,30 @@ func (l *Link) Close(ctx context.Context) error {
 	l.stopWork()
 	close(l.drain)
 
-	// Bound any in-flight dead-letter retry or final drain flush by PublishTimeout and ctx alike.
-	drainTimer := time.AfterFunc(l.opts.PublishTimeout, l.ackCancel)
+	// Bound the acknowledger drain by ctx only so an in-flight bury() finishes if the broker
+	// recovers within ctx and unblocks immediately if ctx ends first.
 	stopAck := context.AfterFunc(ctx, l.ackCancel)
+
+	var drainErr error
 
 	select {
 	case <-l.acks.done:
+		if !l.acks.drained.Load() && ctx.Err() != nil {
+			drainErr = fmt.Errorf("isc: close: %w", ctx.Err())
+		}
 	case <-ctx.Done():
+		l.ackCancel()
+
+		drainErr = fmt.Errorf("isc: close: %w", ctx.Err())
 	}
 
-	drainTimer.Stop()
 	stopAck()
 
-	return l.stop(ctx)
+	if err := l.stop(ctx); err != nil {
+		return err
+	}
+
+	return drainErr
 }
 
 // stopWork prevents new publisher goroutines from starting and cancels the reader and publishers.

@@ -110,12 +110,13 @@ func TestOversizedDeadLetterDetailDoesNotFreezeInbox(t *testing.T) {
 	require.LessOrEqual(t, len(raw[0].Header.Get(intershard.HeaderDeadDetail)), 2048)
 }
 
-// TestCloseBoundsInFlightDeadLetterWhenBrokerDown verifies that Close does not hang indefinitely
-// when the broker is down while the acknowledger is retrying a dead-letter publish.
+// TestCloseBoundsInFlightDeadLetterWhenBrokerDown verifies that Close waits on an in-flight
+// dead-letter publish until ctx expires, unblocks promptly when ctx ends, and returns ctx.Err().
 func TestCloseBoundsInFlightDeadLetterWhenBrokerDown(t *testing.T) {
 	t.Parallel()
 
 	p := newPair(t, func(_, west *node) {
+		west.mail.deaf = true
 		west.tune = func(o *intershard.Options) {
 			o.PublishTimeout = 150 * time.Millisecond
 			o.RetryMin = 5 * time.Millisecond
@@ -123,16 +124,76 @@ func TestCloseBoundsInFlightDeadLetterWhenBrokerDown(t *testing.T) {
 		}
 	})
 
-	// Stop the broker, then Close with a generous context: Close must bound itself promptly.
+	p.arrive(t, 2, 100)
+	p.west.tick()
+	p.west.sync()
+
+	// Stop the broker before Durable hands the unhandled deliveries to the acknowledger so bury()
+	// is actively retrying against an unreachable broker when Close begins.
 	p.b.stop()
+	p.west.durable()
+
+	const closeTimeout = 350 * time.Millisecond
 
 	start := time.Now()
 
-	closeCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	closeCtx, cancel := context.WithTimeout(t.Context(), closeTimeout)
 	defer cancel()
 
-	require.NoError(t, p.west.link.Close(closeCtx))
-	require.Less(t, time.Since(start), time.Second)
+	err := p.west.link.Close(closeCtx)
+	took := time.Since(start)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.GreaterOrEqual(t, took, closeTimeout-50*time.Millisecond, "Close cut drain short before ctx expired")
+	require.Less(t, took, 2*time.Second, "Close did not unblock promptly after ctx expired")
+}
+
+// TestCloseDrainsDeadLettersWhenBrokerRecoversWithinCtx verifies that Close keeps draining
+// dead-letter publishes past PublishTimeout while ctx remains live, publishing them cleanly when
+// the broker recovers inside ctx.
+func TestCloseDrainsDeadLettersWhenBrokerRecoversWithinCtx(t *testing.T) {
+	t.Parallel()
+
+	p := newPair(t, func(_, west *node) {
+		west.mail.deaf = true
+		west.tune = func(o *intershard.Options) {
+			o.PublishTimeout = 150 * time.Millisecond
+			o.RetryMin = 5 * time.Millisecond
+			o.RetryMax = 20 * time.Millisecond
+		}
+	})
+
+	p.arrive(t, 2, 100)
+	p.west.tick()
+	p.west.sync()
+
+	p.b.stop()
+	p.west.durable()
+
+	back := make(chan struct{})
+
+	go func() {
+		defer close(back)
+
+		time.Sleep(450 * time.Millisecond)
+		p.b.run()
+	}()
+
+	closeCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	err := p.west.link.Close(closeCtx)
+	<-back
+
+	require.NoError(t, err)
+
+	p.west.stop()
+	p.west.start()
+
+	pump(t, func() bool { return p.inbox(t).Msgs == 0 }, "west's inbox to drain after restart", p.east, p.west)
+
+	require.Equal(t, []intershard.DeadReason{intershard.DeadUnhandled, intershard.DeadUnhandled},
+		deadLetters(t, p.js, p.west))
 }
 
 // TestFailedRecoveredDoesNotLeakMetricsRegistration verifies that a Link whose Recovered call

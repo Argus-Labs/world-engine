@@ -512,6 +512,8 @@ type acknowledger struct {
 	wake  chan struct{}
 	// done is closed when the acknowledger has stopped.
 	done chan struct{}
+	// drained is set when the acknowledger finished its final Close drain without cancellation.
+	drained atomic.Bool
 }
 
 // push hands over deliveries whose tick is durable.
@@ -560,11 +562,16 @@ func (l *Link) acknowledge(ctx context.Context) {
 		case <-l.drain:
 			// Close: one more look, for what the last Durable handed over, and the
 			// acknowledgements are pushed out before the link lets go of the connection.
-			last, cancel := context.WithTimeout(ctx, l.opts.PublishTimeout)
-			defer cancel()
+			if !l.acknowledgeReady(ctx, l.acks.take(ready)) {
+				return
+			}
 
-			if l.acknowledgeReady(last, l.acks.take(ready)) {
-				_ = l.opts.Conn.FlushWithContext(last)
+			flushCtx, cancel := context.WithTimeout(ctx, l.opts.PublishTimeout)
+			_ = l.opts.Conn.FlushWithContext(flushCtx)
+			cancel()
+
+			if ctx.Err() == nil {
+				l.acks.drained.Store(true)
 			}
 
 			return
