@@ -123,7 +123,7 @@ func TestReaderStartsOverWhenItsConsumerIsDeleted(t *testing.T) {
 	r := rand.New(rand.NewPCG(6, 6))
 	nonce := uint64(1)
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	ctx, cancel := context.WithTimeout(t.Context(), waitLimit)
 	defer cancel()
 
 	stream, err := p.js.Stream(ctx, inboxStream(p.west.addr))

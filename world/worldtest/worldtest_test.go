@@ -3,7 +3,9 @@ package worldtest_test
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"testing"
+	"weak"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -235,6 +237,8 @@ func TestSendSignalAndSignals(t *testing.T) {
 
 	// A whole tick takes only an External signal: the sender of any other runs in it.
 	msg := fatalMessage(t, func(tb testing.TB) {
+		tb.Helper()
+
 		whole := worldtest.New(tb, htModule())
 		worldtest.SendSignal(whole, htNote{})
 		whole.Tick()
@@ -243,11 +247,15 @@ func TestSendSignalAndSignals(t *testing.T) {
 
 	// What is not a signal at all cannot be queued as one.
 	msg = fatalMessage(t, func(tb testing.TB) {
+		tb.Helper()
+
 		worldtest.SendSignal(worldtest.New(tb, htModule()), htScore{})
 	})
 	assert.Contains(t, msg, "not a declared signal")
 
 	msg = fatalMessage(t, func(tb testing.TB) {
+		tb.Helper()
+
 		worldtest.New(tb, htModule()).Send("p:a", htNote{})
 	})
 	assert.NotEmpty(t, msg, "Send takes registered commands only")
@@ -260,6 +268,8 @@ func TestResultErrBeforeItsTick(t *testing.T) {
 	t.Parallel()
 
 	msg := fatalMessage(t, func(tb testing.TB) {
+		tb.Helper()
+
 		w := worldtest.New(tb, htModule())
 		res := w.Send("p:a", htAdd{Points: 1})
 
@@ -280,6 +290,8 @@ func TestResultErrBeforeItsTick(t *testing.T) {
 
 	// The next command's Result is its own: the tick above did not settle it.
 	msg = fatalMessage(t, func(tb testing.TB) {
+		tb.Helper()
+
 		later := worldtest.New(tb, htModule())
 		later.Tick()
 
@@ -367,6 +379,8 @@ func TestRunSystem(t *testing.T) {
 	assert.Equal(t, 2, tally.Ticks)
 
 	msg := fatalMessage(t, func(tb testing.TB) {
+		tb.Helper()
+
 		worldtest.RunSystem[htLeakySystem](worldtest.New(tb, htModule()))
 	})
 	assert.Contains(t, msg, "no such system")
@@ -430,12 +444,16 @@ func htLeakyModule() world.ModuleDef {
 // fails at that tick.
 func TestHarnessCatchesHiddenState(t *testing.T) {
 	msg := fatalMessage(t, func(tb testing.TB) {
+		tb.Helper()
+
 		worldtest.New(tb, htLeakyModule()).Tick()
 	})
 	assert.Contains(t, msg, "determinism check failed at tick 1")
 
 	// With the shadow off the same world runs.
 	msg = fatalMessage(t, func(tb testing.TB) {
+		tb.Helper()
+
 		w := worldtest.New(tb, htLeakyModule())
 		w.DisableShadow()
 		w.TickN(3)
@@ -444,6 +462,8 @@ func TestHarnessCatchesHiddenState(t *testing.T) {
 
 	// RequireDeterministic compares two whole runs, shadow or not.
 	leaky := func(tb testing.TB) func() *worldtest.Harness {
+		tb.Helper()
+
 		return func() *worldtest.Harness {
 			w := worldtest.New(tb, htLeakyModule())
 			w.DisableShadow()
@@ -453,6 +473,8 @@ func TestHarnessCatchesHiddenState(t *testing.T) {
 	}
 
 	msg = fatalMessage(t, func(tb testing.TB) {
+		tb.Helper()
+
 		worldtest.RequireDeterministic(tb, 3, leaky(tb), nil)
 	})
 	assert.Contains(t, msg, "RequireDeterministic")
@@ -669,4 +691,79 @@ func TestShadowDoesNotReportAnotherTick(t *testing.T) {
 	w := worldtest.NewWithOptions(t, world.Options{Observer: counter}, world.Module("test"))
 	w.Tick()
 	assert.Equal(t, 1, counter.ticks)
+}
+
+type cleanupResource struct {
+	invalidations *int
+}
+
+func (r *cleanupResource) Invalidate() { *r.invalidations++ }
+
+func (*cleanupResource) Built() bool { return true }
+
+func TestHarnessCleanupInvalidatesResources(t *testing.T) {
+	invalidations := 0
+
+	var keep *worldtest.Harness
+
+	t.Run("cleanup runs for primary and disabled shadow", func(t *testing.T) {
+		w := worldtest.New(t, world.Module("res",
+			world.Resource(func() *cleanupResource {
+				return &cleanupResource{invalidations: &invalidations}
+			}),
+		))
+		keep = w
+		w.DisableShadow()
+		assert.Equal(t, 1, invalidations, "DisableShadow must invalidate shadow immediately")
+	})
+
+	runtime.KeepAlive(keep)
+	assert.Equal(t, 2, invalidations, "t.Cleanup must invalidate primary without re-invalidating disabled shadow")
+}
+
+type pinComp struct{ A, B, C, D uint64 }
+
+func TestHarnessNotPinnedAcrossGC(t *testing.T) {
+	const count = 300
+
+	makeAndDiscard := func() weak.Pointer[worldtest.Harness] {
+		w := worldtest.New(t, world.Module("pin", world.Component[pinComp]()))
+		for range 2000 {
+			w.Spawn("p:a", pinComp{})
+		}
+
+		w.Tick()
+
+		return weak.Make(w)
+	}
+
+	var before, after runtime.MemStats
+
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
+	ptrs := make([]weak.Pointer[worldtest.Harness], 0, count)
+	for range count {
+		ptrs = append(ptrs, makeAndDiscard())
+	}
+
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+
+	alive := 0
+
+	for _, p := range ptrs {
+		if p.Value() != nil {
+			alive++
+		}
+	}
+
+	assert.Zero(t, alive, "discarded harnesses must not be pinned by t.Cleanup across GC")
+
+	// 300 pinned harnesses held ~149 MB; reclaimed harnesses should stay well under 32 MB above baseline.
+	if after.HeapAlloc > before.HeapAlloc {
+		assert.Less(t, after.HeapAlloc-before.HeapAlloc, uint64(32<<20),
+			"live heap grew by %d MB after 300 discarded harnesses", (after.HeapAlloc-before.HeapAlloc)>>20)
+	}
 }

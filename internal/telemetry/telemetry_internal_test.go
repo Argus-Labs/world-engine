@@ -1,7 +1,6 @@
 package telemetry
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	sentrygo "github.com/getsentry/sentry-go"
-	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,40 +19,6 @@ import (
 	colltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
 )
-
-// TestMaxCommandLinksResolvesFromEnv verifies the span link limit threaded out of provider setup
-// mirrors OTEL_SPAN_LINK_COUNT_LIMIT (default 128). World caps tick-span links at this value so
-// the cap and the tracer provider share one source of truth: no link is built only to be dropped
-// by the SDK. An empty exporter endpoint disables the real exporter but still resolves the limit
-// from the same env source, so a caller that later installs its own provider reading the same env
-// stays in sync — this is exactly the path the world trace tests take.
-func TestMaxCommandLinksResolvesFromEnv(t *testing.T) {
-	tests := []struct {
-		name     string
-		envValue string
-		want     int
-	}{
-		{name: "empty falls back to default 128", envValue: "", want: 128},
-		{name: "below default", envValue: "64", want: 64},
-		{name: "above default", envValue: "256", want: 256},
-		{name: "invalid value falls back to default", envValue: "not-an-int", want: 128},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("OTEL_SPAN_LINK_COUNT_LIMIT", tt.envValue)
-			// Disable the real exporter so setupOpenTelemetry takes the empty-endpoint path, which
-			// still resolves the link limit from the same env source.
-			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-			t.Setenv("LOG_LEVEL", "info")
-			t.Setenv("LOG_FORMAT", "json")
-
-			tel, err := New(Options{ServiceName: "test"})
-			require.NoError(t, err)
-			require.Equal(t, tt.want, tel.MaxCommandLinks())
-		})
-	}
-}
 
 // fakeCollector is an OTLP gRPC metrics service that records the metrics it receives.
 type fakeCollector struct {
@@ -122,39 +86,22 @@ func (stalledMetricsService) Export(
 	return nil, ctx.Err()
 }
 
-// startFakeCollector serves a fakeCollector and the given trace service on a loopback port, and
-// returns the fakeCollector with its host:port.
-func startFakeCollector(t *testing.T, traces colltracepb.TraceServiceServer) (*fakeCollector, string) {
+// startCollectorServer serves the given OTLP gRPC metrics and trace services on a loopback port
+// and returns its host:port.
+func startCollectorServer(
+	t *testing.T,
+	metrics collmetricpb.MetricsServiceServer,
+	traces colltracepb.TraceServiceServer,
+) string {
 	t.Helper()
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	collector := &fakeCollector{}
 	server := grpc.NewServer()
-	collmetricpb.RegisterMetricsServiceServer(server, collector)
-
+	collmetricpb.RegisterMetricsServiceServer(server, metrics)
 	colltracepb.RegisterTraceServiceServer(server, traces)
-	go func() { _ = server.Serve(lis) }()
 
-	t.Cleanup(server.Stop)
-
-	return collector, lis.Addr().String()
-}
-
-// startStalledMetricsServer serves a metrics service that never answers (and a no-op trace
-// service) on a loopback port, returning the host:port. Used to reproduce the pure-timeout
-// shutdown that must stay out of Sentry.
-func startStalledMetricsServer(t *testing.T) string {
-	t.Helper()
-
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-
-	server := grpc.NewServer()
-	collmetricpb.RegisterMetricsServiceServer(server, stalledMetricsService{})
-
-	colltracepb.RegisterTraceServiceServer(server, colltracepb.UnimplementedTraceServiceServer{})
 	go func() { _ = server.Serve(lis) }()
 
 	t.Cleanup(server.Stop)
@@ -182,7 +129,7 @@ func restoreGlobalProviders(t *testing.T) {
 
 // TestNewExportsMetricsOnlyToMetricsEndpoint checks that a metric recorded through the global meter
 // reaches the collector named by OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, and that a collector named only
-// by OTEL_EXPORTER_OTLP_ENDPOINT (the cardinal operator's traces-only receiver) never gets metrics.
+// by OTEL_EXPORTER_OTLP_ENDPOINT (the shard operator's traces-only receiver) never gets metrics.
 func TestNewExportsMetricsOnlyToMetricsEndpoint(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -206,7 +153,9 @@ func TestNewExportsMetricsOnlyToMetricsEndpoint(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			collector, addr := startFakeCollector(t, colltracepb.UnimplementedTraceServiceServer{})
+			collector := &fakeCollector{}
+			addr := startCollectorServer(t, collector, colltracepb.UnimplementedTraceServiceServer{})
+
 			for key, value := range tt.envFor(addr) {
 				t.Setenv(key, value)
 			}
@@ -219,8 +168,8 @@ func TestNewExportsMetricsOnlyToMetricsEndpoint(t *testing.T) {
 			require.NoError(t, err)
 			counter, err := otel.Meter("test").Int64Counter("test.requests")
 			require.NoError(t, err)
-			counter.Add(context.Background(), 1)
-			require.NoError(t, tel.Shutdown(context.Background())) // Flushes the final export.
+			counter.Add(t.Context(), 1)
+			require.NoError(t, tel.Shutdown(t.Context())) // Flushes the final export.
 
 			require.Equal(t, tt.wantMetric, collector.received())
 		})
@@ -230,7 +179,8 @@ func TestNewExportsMetricsOnlyToMetricsEndpoint(t *testing.T) {
 // TestShutdownFlushesMetricsPastStalledTraceCollector checks that a trace collector that never
 // answers cannot use up the shutdown deadline before the meter provider's final flush.
 func TestShutdownFlushesMetricsPastStalledTraceCollector(t *testing.T) {
-	collector, addr := startFakeCollector(t, stalledTraceService{})
+	collector := &fakeCollector{}
+	addr := startCollectorServer(t, collector, stalledTraceService{})
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", addr)
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", addr)
 	t.Setenv("LOG_LEVEL", "info")
@@ -240,19 +190,26 @@ func TestShutdownFlushesMetricsPastStalledTraceCollector(t *testing.T) {
 	tel, err := New(Options{ServiceName: "test"})
 	require.NoError(t, err)
 
-	_, span := otel.Tracer("test").Start(context.Background(), "stalls")
+	_, span := otel.Tracer("test").Start(t.Context(), "stalls")
 	span.End()
 
 	counter, err := otel.Meter("test").Int64Counter("test.requests")
 	require.NoError(t, err)
-	counter.Add(context.Background(), 1)
+	counter.Add(t.Context(), 1)
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 
 	require.ErrorIs(t, tel.Shutdown(ctx), context.DeadlineExceeded) // The span flush never completes.
 	require.Equal(t, []string{"test/test.requests"}, collector.received())
 }
+
+// nilUnwrapError is a leaf error implementing Unwrap() error that returns nil,
+// exercising the terminal-Unwrap guard in onlyContextSentinels.
+type nilUnwrapError string
+
+func (e nilUnwrapError) Error() string { return string(e) }
+func (nilUnwrapError) Unwrap() error   { return nil }
 
 // errShutdownReal is the canonical real export failure used across the shared shutdown
 // error-case table.
@@ -292,8 +249,12 @@ var shutdownErrorCases = []struct {
 
 	{name: "bare real", err: errShutdownReal, sentinel: false},
 	{name: "join(real)", err: errors.Join(errShutdownReal), sentinel: false},
-	{name: "bare eris real", err: eris.New("export failed"), sentinel: false},
-	{name: "join(Canceled, eris real)", err: errors.Join(context.Canceled, eris.New("export failed")), sentinel: false},
+	{name: "bare nil-unwrap real", err: nilUnwrapError("export failed"), sentinel: false},
+	{
+		name:     "join(Canceled, nil-unwrap real)",
+		err:      errors.Join(context.Canceled, nilUnwrapError("export failed")),
+		sentinel: false,
+	},
 
 	{name: "join(Canceled, real)", err: errors.Join(context.Canceled, errShutdownReal), sentinel: false},
 	{name: "join(real, Canceled)", err: errors.Join(errShutdownReal, context.Canceled), sentinel: false},
@@ -378,7 +339,7 @@ func TestShutdownSkipsSentryForStalledMetricsTimeout(t *testing.T) {
 	}))
 	t.Cleanup(func() { sentrygo.CurrentHub().BindClient(prev) })
 
-	addr := startStalledMetricsServer(t)
+	addr := startCollectorServer(t, stalledMetricsService{}, colltracepb.UnimplementedTraceServiceServer{})
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", addr)
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", addr)
 	t.Setenv("LOG_LEVEL", "info")
@@ -389,9 +350,9 @@ func TestShutdownSkipsSentryForStalledMetricsTimeout(t *testing.T) {
 	require.NoError(t, err)
 	counter, err := otel.Meter("test").Int64Counter("test.requests")
 	require.NoError(t, err)
-	counter.Add(context.Background(), 1)
+	counter.Add(t.Context(), 1)
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 
 	_ = tel.Shutdown(ctx)
@@ -436,21 +397,15 @@ func TestOnlyContextSentinels(t *testing.T) {
 	}
 }
 
-// fakeSentryTransport records events and flushes without touching the network.
+// fakeSentryTransport records flushes without touching the network.
 type fakeSentryTransport struct {
 	mu      sync.Mutex
-	events  []*sentrygo.Event
 	flushes int
 }
 
 func (f *fakeSentryTransport) Configure(sentrygo.ClientOptions) {}
 
-func (f *fakeSentryTransport) SendEvent(event *sentrygo.Event) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.events = append(f.events, event)
-}
+func (f *fakeSentryTransport) SendEvent(*sentrygo.Event) {}
 
 func (f *fakeSentryTransport) Flush(time.Duration) bool {
 	f.mu.Lock()
@@ -472,106 +427,26 @@ func (f *fakeSentryTransport) FlushWithContext(context.Context) bool {
 
 func (f *fakeSentryTransport) Close() {}
 
-func (f *fakeSentryTransport) snapshot() ([]*sentrygo.Event, int) {
+func (f *fakeSentryTransport) flushCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return slices.Clone(f.events), f.flushes
+	return f.flushes
 }
 
 func (f *fakeSentryTransport) reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.events = nil
 	f.flushes = 0
-}
-
-func TestRecoverAndFlush(t *testing.T) {
-	transport := &fakeSentryTransport{}
-	prev := sentrygo.CurrentHub().Client()
-
-	require.NoError(t, sentrygo.Init(sentrygo.ClientOptions{
-		DisableTelemetryBuffer: true,
-		Transport:              transport,
-	}))
-	t.Cleanup(func() { sentrygo.CurrentHub().BindClient(prev) })
-
-	tel := Telemetry{Logger: zerolog.Nop()}
-
-	t.Run("repanic=false catches panic and flushes Sentry", func(t *testing.T) {
-		transport.reset()
-
-		assert.NotPanics(t, func() {
-			defer tel.RecoverAndFlush(false)
-
-			panic("swallowed panic")
-		})
-
-		events, flushes := transport.snapshot()
-		require.Len(t, events, 1)
-		assert.Equal(t, "swallowed panic", events[0].Message)
-		assert.Equal(t, 1, flushes)
-	})
-
-	t.Run("repanic=true catches panic, flushes Sentry, and re-panics", func(t *testing.T) {
-		transport.reset()
-
-		assert.PanicsWithValue(t, "rethrown panic", func() {
-			defer tel.RecoverAndFlush(true)
-
-			panic("rethrown panic")
-		})
-
-		events, flushes := transport.snapshot()
-		require.Len(t, events, 1)
-		assert.Equal(t, "rethrown panic", events[0].Message)
-		assert.Equal(t, 1, flushes)
-	})
-
-	t.Run("normal return does not trigger Sentry flush", func(t *testing.T) {
-		transport.reset()
-
-		func() {
-			defer tel.RecoverAndFlush(true)
-		}()
-
-		func() {
-			defer tel.RecoverAndFlush(false)
-		}()
-
-		events, flushes := transport.snapshot()
-		assert.Empty(t, events)
-		assert.Zero(t, flushes)
-	})
-	t.Run("uninitialized Sentry still logs swallowed panic and re-panics when requested", func(t *testing.T) {
-		sentrygo.CurrentHub().BindClient(nil)
-
-		var logBuf bytes.Buffer
-
-		loggedTel := Telemetry{Logger: zerolog.New(&logBuf)}
-
-		assert.NotPanics(t, func() {
-			defer loggedTel.RecoverAndFlush(false)
-
-			panic("logged without sentry")
-		})
-		assert.Contains(t, logBuf.String(), "logged without sentry")
-
-		assert.PanicsWithValue(t, "repanic without sentry", func() {
-			defer loggedTel.RecoverAndFlush(true)
-
-			panic("repanic without sentry")
-		})
-	})
 }
 
 func TestZeroValueTelemetryDoesNotPanic(t *testing.T) {
 	tel := Telemetry{Logger: zerolog.Nop()}
 
 	assert.NotPanics(t, func() {
-		tel.CaptureEvent(context.Background(), "test-event", map[string]any{"k": "v"})
-		require.NoError(t, tel.Shutdown(context.Background()))
+		tel.CaptureException(t.Context(), errors.New("test"))
+		require.NoError(t, tel.Shutdown(t.Context()))
 	})
 }
 
@@ -591,6 +466,13 @@ func (d *deadlineRecordingTransport) FlushWithContext(ctx context.Context) bool 
 	return true
 }
 
+func (d *deadlineRecordingTransport) deadline() (time.Time, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.lastCtxDeadline, d.hadDeadline
+}
+
 func TestShutdownSentryRespectsContext(t *testing.T) {
 	transport := &deadlineRecordingTransport{}
 	prev := sentrygo.CurrentHub().Client()
@@ -604,25 +486,23 @@ func TestShutdownSentryRespectsContext(t *testing.T) {
 	t.Run("expired deadline skips flush", func(t *testing.T) {
 		transport.reset()
 
-		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 		defer cancel()
 
 		shutdownSentry(ctx)
 
-		_, flushes := transport.snapshot()
-		assert.Zero(t, flushes)
+		assert.Zero(t, transport.flushCount())
 	})
 
 	t.Run("canceled context skips flush", func(t *testing.T) {
 		transport.reset()
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
 		shutdownSentry(ctx)
 
-		_, flushes := transport.snapshot()
-		assert.Zero(t, flushes)
+		assert.Zero(t, transport.flushCount())
 	})
 
 	t.Run("live context bounds flush deadline", func(t *testing.T) {
@@ -630,16 +510,35 @@ func TestShutdownSentryRespectsContext(t *testing.T) {
 
 		wantDeadline := time.Now().Add(200 * time.Millisecond)
 
-		ctx, cancel := context.WithDeadline(context.Background(), wantDeadline)
+		ctx, cancel := context.WithDeadline(t.Context(), wantDeadline)
 		defer cancel()
 
 		shutdownSentry(ctx)
 
-		_, flushes := transport.snapshot()
-		assert.Equal(t, 1, flushes)
-		assert.True(t, transport.hadDeadline)
-		assert.False(t, transport.lastCtxDeadline.After(wantDeadline))
+		assert.Equal(t, 1, transport.flushCount())
+
+		gotDeadline, hadDeadline := transport.deadline()
+		assert.True(t, hadDeadline)
+		assert.False(t, gotDeadline.After(wantDeadline))
 	})
+}
+
+func TestRollbackShutdownBoundsDeadline(t *testing.T) {
+	var (
+		gotDeadline time.Time
+		hadDeadline bool
+	)
+
+	start := time.Now()
+	err := rollbackShutdown(20*time.Millisecond, func(ctx context.Context) error {
+		gotDeadline, hadDeadline = ctx.Deadline()
+		<-ctx.Done()
+
+		return ctx.Err()
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.True(t, hadDeadline)
+	assert.False(t, gotDeadline.Before(start))
 }
 
 func TestNewFailureDoesNotOverwriteGlobalOtelProviders(t *testing.T) {
@@ -663,7 +562,6 @@ func TestConcurrentShutdownIsRaceFree(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
 	t.Setenv("SENTRY_DSN", "")
-	t.Setenv("POSTHOG_API_KEY", "")
 
 	tel, err := New(Options{ServiceName: "concurrent-shutdown"})
 	require.NoError(t, err)
@@ -671,7 +569,7 @@ func TestConcurrentShutdownIsRaceFree(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			assert.NoError(t, tel.Shutdown(context.Background()))
+			assert.NoError(t, tel.Shutdown(t.Context()))
 		})
 	}
 

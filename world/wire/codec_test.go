@@ -341,3 +341,69 @@ func mapOf[K interface{ ~string }, V any](k K, v V) world.Map[K, V] {
 
 	return m
 }
+
+func TestReflectionArrayOverflowAndListEquality(t *testing.T) {
+	t.Parallel()
+
+	type row struct {
+		Arr    [2]string
+		Packed [2]int32
+		Tags   world.List[string]
+		Nums   world.List[int32]
+	}
+
+	b := bind(t, "ref", []world.SchemaEntry{{Name: "ref.Row", Kind: world.KindComponent, Type: typeOf[row]()}})
+	codec, err := wire.CodecFor[row](b.catalog)
+	require.NoError(t, err)
+
+	a := row{
+		Arr:    [2]string{"a", "b"},
+		Packed: [2]int32{10, 20},
+		Tags:   world.ListOf("alpha", "beta", "gamma"),
+		Nums:   world.ListOf[int32](1, 2, 3),
+	}
+	same := row{
+		Arr:    [2]string{"a", "b"},
+		Packed: [2]int32{10, 20},
+		Tags:   world.ListOf("alpha", "beta", "gamma"),
+		Nums:   world.ListOf[int32](1, 2, 3),
+	}
+	diff := row{
+		Arr:    [2]string{"a", "b"},
+		Packed: [2]int32{10, 20},
+		Tags:   world.ListOf("alpha", "beta", "gamma"),
+		Nums:   world.ListOf[int32](1, 2, 4),
+	}
+
+	assert.True(t, codec.Equal(&a, &same))
+	assert.False(t, codec.Equal(&a, &diff))
+
+	var decoded row
+	require.NoError(t, codec.Decode(codec.Append(nil, &a), &decoded))
+	assert.True(t, codec.Equal(&a, &decoded))
+
+	// Encode 4 elements into an unpacked [2]string field to exercise scratch reuse across tags.
+	arrField, ok := b.lock.Types[0].Field("Arr")
+	require.True(t, ok)
+
+	var oversizedUnpacked []byte
+	for _, s := range []string{"one", "two", "three", "four"} {
+		oversizedUnpacked = wire.PutString(oversizedUnpacked, arrField.Number, s)
+	}
+
+	require.ErrorIs(t, codec.Decode(oversizedUnpacked, &decoded), wire.ErrMalformed)
+
+	// Encode 4 elements into a packed [2]int32 field to exercise packed overflow scratch reuse.
+	packedField, ok := b.lock.Types[0].Field("Packed")
+	require.True(t, ok)
+
+	var packedBody []byte
+	for _, v := range []int32{1, 2, 3, 4} {
+		packedBody = protowire.AppendVarint(packedBody, protowire.EncodeZigZag(int64(v)))
+	}
+
+	oversizedPacked := protowire.AppendTag(nil, protowire.Number(packedField.Number), protowire.BytesType)
+	oversizedPacked = protowire.AppendBytes(oversizedPacked, packedBody)
+
+	require.ErrorIs(t, codec.Decode(oversizedPacked, &decoded), wire.ErrMalformed)
+}

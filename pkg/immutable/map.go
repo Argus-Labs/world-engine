@@ -3,6 +3,8 @@ package immutable
 import (
 	"bytes"
 	"cmp"
+	"errors"
+	"fmt"
 	"hash/maphash"
 	"iter"
 	"reflect"
@@ -11,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/goccy/go-json"
-	"github.com/rotisserie/eris"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
@@ -570,6 +571,10 @@ func MapEqual[K Key, V comparable](a, b Map[K, V]) bool {
 // MarshalJSON encodes the Map as a JSON object in key order. JSON keys are strings, so an integer key
 // is written in decimal, as encoding/json does for a Go map.
 func (m Map[K, V]) MarshalJSON() ([]byte, error) {
+	if m.n == 0 {
+		return []byte("{}"), nil
+	}
+
 	var buf bytes.Buffer
 	buf.WriteByte('{')
 
@@ -583,7 +588,7 @@ func (m Map[K, V]) MarshalJSON() ([]byte, error) {
 
 		key, err := json.Marshal(keyText(k))
 		if err != nil {
-			return nil, eris.Wrap(err, "failed to encode immutable map key")
+			return nil, fmt.Errorf("failed to encode immutable map key: %w", err)
 		}
 
 		buf.Write(key)
@@ -591,7 +596,7 @@ func (m Map[K, V]) MarshalJSON() ([]byte, error) {
 
 		val, err := json.Marshal(v)
 		if err != nil {
-			return nil, eris.Wrap(err, "failed to encode immutable map value")
+			return nil, fmt.Errorf("failed to encode immutable map value: %w", err)
 		}
 
 		buf.Write(val)
@@ -613,7 +618,7 @@ func (m *Map[K, V]) UnmarshalJSON(data []byte) error {
 
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return eris.New("immutable map: expected a JSON object")
+		return errors.New("immutable map: expected a JSON object")
 	}
 
 	var entries []entry[K, V]
@@ -621,12 +626,12 @@ func (m *Map[K, V]) UnmarshalJSON(data []byte) error {
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
-			return eris.Wrap(err, "failed to decode immutable map key")
+			return fmt.Errorf("failed to decode immutable map key: %w", err)
 		}
 
 		text, ok := tok.(string)
 		if !ok {
-			return eris.Errorf("immutable map: expected a string key, got %v", tok)
+			return fmt.Errorf("immutable map: expected a string key, got %v", tok)
 		}
 
 		k, err := parseKey[K](text)
@@ -636,12 +641,12 @@ func (m *Map[K, V]) UnmarshalJSON(data []byte) error {
 
 		entries = append(entries, entry[K, V]{k: k})
 		if err := dec.Decode(&entries[len(entries)-1].v); err != nil {
-			return eris.Wrapf(err, "failed to decode immutable map value for key %q", text)
+			return fmt.Errorf("failed to decode immutable map value for key %q: %w", text, err)
 		}
 	}
 
 	if _, err := dec.Token(); err != nil {
-		return eris.Wrap(err, "failed to decode immutable map end")
+		return fmt.Errorf("failed to decode immutable map end: %w", err)
 	}
 
 	decoded, err := sortedMap(entries)
@@ -657,7 +662,7 @@ func (m *Map[K, V]) UnmarshalJSON(data []byte) error {
 // EncodeMsgpack encodes the Map as a MessagePack map in key order.
 func (m Map[K, V]) EncodeMsgpack(enc *msgpack.Encoder) error {
 	if err := enc.EncodeMapLen(m.n); err != nil {
-		return eris.Wrap(err, "failed to encode immutable map length")
+		return fmt.Errorf("failed to encode immutable map length: %w", err)
 	}
 	// As in Slice.EncodeMsgpack: encode a reused copy by address, one allocation instead of two per
 	// entry, with the same bytes.
@@ -670,11 +675,11 @@ func (m Map[K, V]) EncodeMsgpack(enc *msgpack.Encoder) error {
 			e = c[i]
 
 			if err := enc.EncodeValue(key); err != nil {
-				return eris.Wrap(err, "failed to encode immutable map key")
+				return fmt.Errorf("failed to encode immutable map key: %w", err)
 			}
 
 			if err := enc.EncodeValue(val); err != nil {
-				return eris.Wrap(err, "failed to encode immutable map value")
+				return fmt.Errorf("failed to encode immutable map value: %w", err)
 			}
 		}
 	}
@@ -689,7 +694,7 @@ func (m Map[K, V]) EncodeMsgpack(enc *msgpack.Encoder) error {
 func (m *Map[K, V]) DecodeMsgpack(dec *msgpack.Decoder) error {
 	n, err := dec.DecodeMapLen()
 	if err != nil {
-		return eris.Wrap(err, "failed to decode immutable map length")
+		return fmt.Errorf("failed to decode immutable map length: %w", err)
 	}
 
 	entries := make([]entry[K, V], 0, min(max(n, 0), decodePrealloc))
@@ -698,14 +703,14 @@ func (m *Map[K, V]) DecodeMsgpack(dec *msgpack.Decoder) error {
 
 		e := &entries[len(entries)-1]
 		// DecodeValue, not Decode: Decode handles basic types such as *float32 and *uint8 itself and
-		// skips decoders registered with msgpack.Register, such as the first Cardinal's, which accepts a 64-bit
-		// float into a float32 and rejects out-of-range integers.
+		// skips decoders registered with msgpack.Register, such as custom numeric decoders that accept
+		// a 64-bit float into a float32 and reject out-of-range integers.
 		if err := dec.DecodeValue(reflect.ValueOf(&e.k).Elem()); err != nil {
-			return eris.Wrap(err, "failed to decode immutable map key")
+			return fmt.Errorf("failed to decode immutable map key: %w", err)
 		}
 
 		if err := dec.DecodeValue(reflect.ValueOf(&e.v).Elem()); err != nil {
-			return eris.Wrap(err, "failed to decode immutable map value")
+			return fmt.Errorf("failed to decode immutable map value: %w", err)
 		}
 	}
 
@@ -758,7 +763,7 @@ func sortedMap[K Key, V any](entries []entry[K, V]) (Map[K, V], error) {
 		// Only sorting can bring duplicates together; input that passed the strict < check has none.
 		for i := 1; i < len(entries); i++ {
 			if entries[i-1].k == entries[i].k {
-				return Map[K, V]{}, eris.Errorf("immutable map: duplicate key %v", entries[i].k)
+				return Map[K, V]{}, fmt.Errorf("immutable map: duplicate key %v", entries[i].k)
 			}
 		}
 	}
@@ -792,14 +797,14 @@ func parseKey[K Key](text string) (K, error) {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		n, err := strconv.ParseInt(text, 10, v.Type().Bits())
 		if err != nil || strconv.FormatInt(n, 10) != text {
-			return k, eris.Errorf("immutable map: key %q is not a %s", text, v.Type())
+			return k, fmt.Errorf("immutable map: key %q is not a %s", text, v.Type())
 		}
 
 		v.SetInt(n)
 	default:
 		n, err := strconv.ParseUint(text, 10, v.Type().Bits())
 		if err != nil || strconv.FormatUint(n, 10) != text {
-			return k, eris.Errorf("immutable map: key %q is not a %s", text, v.Type())
+			return k, fmt.Errorf("immutable map: key %q is not a %s", text, v.Type())
 		}
 
 		v.SetUint(n)

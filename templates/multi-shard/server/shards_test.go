@@ -341,7 +341,7 @@ func serve(t *testing.T, opts shardOptions) served {
 	h, err := server.New(hostOpts, opts.modules...)
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 
 	go func() { done <- h.Serve(ctx) }()

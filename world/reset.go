@@ -28,8 +28,11 @@ func (r Reset) Request() {
 	r.tx.reset = true
 }
 
-//nolint:unparam // Implements fieldBinder.
 func (Reset) bindField(b *systemBinder, field reflect.Value) error {
+	if err := b.checkNotInit("Reset"); err != nil {
+		return err
+	}
+
 	b.access.reset = true
 	field.Set(reflect.ValueOf(Reset{tx: b.world.tx}))
 

@@ -103,11 +103,11 @@ func TestReleasedChecksTheLineage(t *testing.T) {
 
 	err = check(collect, "v1", "bank")
 	require.ErrorIs(t, err, wire.ErrLineage)
-	assert.ErrorContains(t, err, "--released bank:game/world.lock")
+	require.ErrorContains(t, err, "--released bank:game/world.lock")
 
 	err = check(collect, "no-such-revision")
 	require.ErrorIs(t, err, wiregen.ErrRevision)
-	assert.ErrorContains(t, err, "--released no-such-revision")
+	require.ErrorContains(t, err, "--released no-such-revision")
 }
 
 func TestCSharpProjectProfiles(t *testing.T) {
@@ -170,4 +170,23 @@ id = "game"
 	require.NoError(t, err)
 	assert.Equal(t, "out.cs", override.CSharp)
 	assert.Equal(t, c.TypeScript, override.TypeScript)
+}
+
+func TestFormatBreakingErrorLeadsWithFindingsInCheckMode(t *testing.T) {
+	t.Parallel()
+
+	findings := []wire.Finding{{Change: wire.FieldRemoved, Type: "game.Health", Field: "HP", Breaking: true}}
+
+	err := formatBreakingError(findings, wiregen.ErrBreaking, true)
+	require.ErrorIs(t, err, wiregen.ErrBreaking)
+	require.ErrorIs(t, err, ErrDrift)
+	assert.True(t, strings.HasPrefix(err.Error(), findings[0].String()),
+		"check mode must lead with breaking findings, got: %q", err.Error())
+	assert.False(t, strings.HasPrefix(err.Error(), ErrDrift.Error()),
+		"check mode must not lead with 'run world gen' for breaking changes: %q", err.Error())
+
+	writeErr := formatBreakingError(findings, wiregen.ErrBreaking, false)
+	require.ErrorIs(t, writeErr, wiregen.ErrBreaking)
+	require.NotErrorIs(t, writeErr, ErrDrift)
+	assert.Contains(t, writeErr.Error(), "--allow-breaking")
 }

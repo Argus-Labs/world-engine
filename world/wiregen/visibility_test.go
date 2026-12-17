@@ -121,8 +121,10 @@ func TestGenerateFollowsVisibility(t *testing.T) {
 	flipped, err := e.generate(wiregen.Options{AllowBreaking: true})
 	require.NoError(t, err)
 
-	stale := []string{}
-	for _, path := range flipped.Stale() {
+	flippedStale := flipped.Stale()
+
+	stale := make([]string, 0, len(flippedStale))
+	for _, path := range flippedStale {
 		stale = append(stale, filepath.Base(path))
 	}
 
@@ -149,8 +151,10 @@ func TestGenerateFollowsVisibility(t *testing.T) {
 	private, err := e.generate(wiregen.Options{AllowBreaking: true})
 	require.NoError(t, err)
 
-	stale = []string{}
-	for _, path := range private.Stale() {
+	privateStale := private.Stale()
+
+	stale = make([]string, 0, len(privateStale))
+	for _, path := range privateStale {
 		stale = append(stale, filepath.Base(path))
 	}
 

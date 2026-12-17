@@ -78,9 +78,9 @@ A project is configured by the `world.toml` in its root. `internal/worldtoml` de
 The file holds:
 
 - `organization` and `project` - The project's identifier. `world setup` sets `project` to the project's directory name
-- `[[shards]]` - One table per shard: `id` (required; the shard's code is in `shards/<id>/` unless `path` says otherwise), `path`, `pool_size`, `tick_rate`, `log_level`, `enable_otel`, `mode` and `resources`
+- `[[shards]]` - One table per shard: `id` (required; the shard's code is in `shards/<id>/` unless `path` says otherwise), `path` (must be a local relative path inside the project directory — absolute paths and `..` traversal are rejected), `pool_size`, `tick_rate`, `log_level`, `enable_otel`, `mode` and `resources`
 - `[auth]` - Player authentication for `world dev` and `world start` using `mode` (`dev`, the default, or `argus`) and `url`
-- `[[services]]` - Other containers `world start` runs beside the shards, from an `image` or built from the project's Go source at `path`
+- `[[services]]` - Other containers `world start` runs beside the shards, from an `image` or built from the project's Go source at `path` (like shard paths, `path` must be a local relative path inside the project directory)
 
 ## Testing
 

@@ -2,10 +2,10 @@ package debug
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"connectrpc.com/connect"
-	"github.com/rotisserie/eris"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -17,6 +17,7 @@ import (
 // code a running shard returns.
 type fakeDebugClient struct {
 	cardinalv1connect.DebugServiceClient
+
 	calls            []string
 	stepErrors       []error
 	failWhileRunning bool
@@ -46,7 +47,7 @@ func (f *fakeDebugClient) Step(
 	}
 
 	if f.failWhileRunning && !f.paused {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, eris.New("world is not paused"))
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("world is not paused"))
 	}
 
 	return connect.NewResponse(&cardinalv1.StepResponse{TickHeight: 8}), nil
@@ -57,7 +58,7 @@ func (f *fakeDebugClient) Reset(
 ) (*connect.Response[cardinalv1.ResetResponse], error) {
 	f.calls = append(f.calls, "reset")
 	if f.failWhileRunning && !f.paused {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, eris.New("world is not paused"))
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("world is not paused"))
 	}
 
 	return connect.NewResponse(&cardinalv1.ResetResponse{}), nil
@@ -68,7 +69,7 @@ func TestStep_AutoPausesWhenRunning(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeDebugClient{failWhileRunning: true}
-	msg, err := Step(context.Background(), fake, "game")
+	msg, err := Step(t.Context(), fake, "game")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"step", "pause", "step"}, fake.calls)
@@ -83,7 +84,7 @@ func TestStep_AlreadyPaused_DoesNotPause(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeDebugClient{failWhileRunning: true, paused: true}
-	msg, err := Step(context.Background(), fake, "game")
+	msg, err := Step(t.Context(), fake, "game")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"step"}, fake.calls)
@@ -94,7 +95,7 @@ func TestReset_AutoPausesWhenRunning(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeDebugClient{failWhileRunning: true}
-	msg, err := Reset(context.Background(), fake, "game")
+	msg, err := Reset(t.Context(), fake, "game")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"reset", "pause", "reset"}, fake.calls)
@@ -105,7 +106,7 @@ func TestReset_AlreadyPaused_DoesNotPause(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeDebugClient{failWhileRunning: true, paused: true}
-	msg, err := Reset(context.Background(), fake, "game")
+	msg, err := Reset(t.Context(), fake, "game")
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"reset"}, fake.calls)
@@ -115,10 +116,10 @@ func TestReset_AlreadyPaused_DoesNotPause(t *testing.T) {
 func TestStep_DoesNotPauseForOtherErrors(t *testing.T) {
 	t.Parallel()
 
-	unavailable := connect.NewError(connect.CodeUnavailable, eris.New("unavailable"))
+	unavailable := connect.NewError(connect.CodeUnavailable, errors.New("unavailable"))
 	fake := &fakeDebugClient{stepErrors: []error{unavailable}}
 
-	_, err := Step(context.Background(), fake, "game")
+	_, err := Step(t.Context(), fake, "game")
 
 	require.Error(t, err)
 	assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
@@ -128,14 +129,14 @@ func TestStep_DoesNotPauseForOtherErrors(t *testing.T) {
 func TestStep_RetryFailureReportsAutoPause(t *testing.T) {
 	t.Parallel()
 
-	notPaused := connect.NewError(connect.CodeFailedPrecondition, eris.New("world is not paused"))
-	unavailable := connect.NewError(connect.CodeUnavailable, eris.New("unavailable"))
+	notPaused := connect.NewError(connect.CodeFailedPrecondition, errors.New("world is not paused"))
+	unavailable := connect.NewError(connect.CodeUnavailable, errors.New("unavailable"))
 	fake := &fakeDebugClient{stepErrors: []error{notPaused, unavailable}}
 
-	_, err := Step(context.Background(), fake, "game")
+	_, err := Step(t.Context(), fake, "game")
 
 	require.Error(t, err)
 	assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
-	assert.ErrorContains(t, err, `instance "game" was paused, but step failed`)
+	require.ErrorContains(t, err, `instance "game" was paused, but step failed`)
 	assert.Equal(t, []string{"step", "pause", "step"}, fake.calls)
 }

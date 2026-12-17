@@ -2,13 +2,15 @@ package docker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/goccy/go-json"
 	"github.com/moby/moby/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/rotisserie/eris"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
@@ -46,7 +48,9 @@ func (c *Client) PullImages(ctx context.Context, services []service.Service, pro
 	progress = synchronized(progress)
 
 	images := make(map[string]ocispec.Platform)
-	c.filterImages(ctx, images, services...)
+	if err := c.filterImages(ctx, images, services...); err != nil {
+		return err
+	}
 
 	if len(images) == 0 {
 		return nil
@@ -65,7 +69,7 @@ func (c *Client) PullImages(ctx context.Context, services []service.Service, pro
 			})
 			if err = c.cachedOrErr(gctx, imageName, err); err != nil {
 				notify(progress, Progress{Name: imageName, State: StatePulling, Err: itemErr(gctx, err)})
-				return eris.Wrapf(err, "error pulling image %s", imageName)
+				return fmt.Errorf("error pulling image %s: %w", imageName, err)
 			}
 
 			notify(progress, Progress{Name: imageName, State: StatePulled, Current: 100, Total: 100})
@@ -96,58 +100,101 @@ func (c *Client) cachedOrErr(ctx context.Context, ref string, pullErr error) err
 // ImagesToPull is PullImages' dry run: returns the image names it would
 // actually pull for services (cached/non-":latest" images excluded),
 // without pulling. Empty means callers can skip opening progress UI.
-func (c *Client) ImagesToPull(ctx context.Context, services []service.Service) []string {
+func (c *Client) ImagesToPull(ctx context.Context, services []service.Service) ([]string, error) {
 	images := make(map[string]ocispec.Platform)
-	c.filterImages(ctx, images, services...)
+	if err := c.filterImages(ctx, images, services...); err != nil {
+		return nil, err
+	}
 
 	names := make([]string, 0, len(images))
 	for name := range images {
 		names = append(names, name)
 	}
 
-	return names
+	return names, nil
 }
 
 // filterImages collects the unique images that need to be pulled (skipping
 // images that already exist locally unless tagged :latest, and skipping images
 // built from project source while still traversing their dependencies).
-func (c *Client) filterImages(ctx context.Context, images map[string]ocispec.Platform, services ...service.Service) {
+func (c *Client) filterImages(
+	ctx context.Context,
+	images map[string]ocispec.Platform,
+	services ...service.Service,
+) error {
 	for _, svc := range services {
-		alwaysPull := strings.HasSuffix(svc.Image, ":latest")
-
-		_, err := c.client.ImageInspect(ctx, svc.Image)
-		if err == nil && !alwaysPull {
-			c.logger.DebugContext(ctx, "image already exists, skipping pull", "image", svc.Image)
-
-			if svc.Dependencies != nil {
-				c.logger.DebugContext(ctx, "checking dependencies", "service", svc.Name)
-				c.filterImages(ctx, images, svc.Dependencies...)
-			}
-
-			continue
-		}
-
-		if alwaysPull {
-			c.logger.DebugContext(ctx, "force pulling latest image", "image", svc.Image)
-		}
-
-		if !IsWorldService(svc) {
-			if hasPlatform(svc.Platform) {
-				images[svc.Image] = svc.Platform
-				c.logger.DebugContext(ctx, "added image to pull list", "image", svc.Image, "platform", svc.Platform)
-			} else {
-				images[svc.Image] = ocispec.Platform{}
-				c.logger.DebugContext(ctx, "added image to pull list", "image", svc.Image)
-			}
-		} else {
-			c.logger.DebugContext(ctx, "image will be built, skipping pull", "image", svc.Image)
-		}
-
-		if svc.Dependencies != nil {
-			c.logger.DebugContext(ctx, "checking dependencies", "service", svc.Name)
-			c.filterImages(ctx, images, svc.Dependencies...)
+		if err := c.collectServiceImages(ctx, images, svc); err != nil {
+			return err
 		}
 	}
+
+	return nil
+}
+
+func (c *Client) collectServiceImages(
+	ctx context.Context,
+	images map[string]ocispec.Platform,
+	svc service.Service,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	needsPull, err := c.needsImagePull(ctx, svc)
+	if err != nil {
+		return err
+	}
+
+	if needsPull {
+		c.recordImageToPull(ctx, images, svc)
+	}
+
+	return c.filterImages(ctx, images, svc.Dependencies...)
+}
+
+func (c *Client) needsImagePull(ctx context.Context, svc service.Service) (bool, error) {
+	alwaysPull := strings.HasSuffix(svc.Image, ":latest")
+
+	_, err := c.client.ImageInspect(ctx, svc.Image)
+	if err != nil && !cerrdefs.IsNotFound(err) {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+
+		return false, fmt.Errorf("inspect image %s: %w", svc.Image, err)
+	}
+
+	if err == nil && !alwaysPull {
+		c.logger.DebugContext(ctx, "image already exists, skipping pull", "image", svc.Image)
+		return false, nil
+	}
+
+	if alwaysPull {
+		c.logger.DebugContext(ctx, "force pulling latest image", "image", svc.Image)
+	}
+
+	return true, nil
+}
+
+func (c *Client) recordImageToPull(
+	ctx context.Context,
+	images map[string]ocispec.Platform,
+	svc service.Service,
+) {
+	if IsWorldService(svc) {
+		c.logger.DebugContext(ctx, "image will be built, skipping pull", "image", svc.Image)
+		return
+	}
+
+	if hasPlatform(svc.Platform) {
+		images[svc.Image] = svc.Platform
+		c.logger.DebugContext(ctx, "added image to pull list", "image", svc.Image, "platform", svc.Platform)
+
+		return
+	}
+
+	images[svc.Image] = ocispec.Platform{}
+	c.logger.DebugContext(ctx, "added image to pull list", "image", svc.Image)
 }
 
 // pullSingleImage pulls a single Docker image and reports progress via onPercent.
@@ -161,7 +208,7 @@ func (c *Client) pullSingleImage(
 
 	responseBody, err := c.client.ImagePull(ctx, imageName, pullOptions(platform))
 	if err != nil {
-		return eris.Wrapf(err, "error pulling image %s", imageName)
+		return fmt.Errorf("error pulling image %s: %w", imageName, err)
 	}
 	defer responseBody.Close()
 
@@ -196,47 +243,51 @@ func (c *Client) processPullEvents(
 ) error {
 	decoder := json.NewDecoder(responseBody)
 
-	var (
-		current int64
-		event   pullEvent
-	)
+	var current int64
 
-	for decoder.More() {
-		select {
-		case <-ctx.Done():
+	for {
+		if err := ctx.Err(); err != nil {
 			c.logger.InfoContext(ctx, "image pull canceled", "image", imageName)
-			return ctx.Err()
-		default:
-			if err := decoder.Decode(&event); err != nil {
-				return eris.Errorf("error decoding event for %s: %v", imageName, err)
+			return err
+		}
+
+		var event pullEvent
+		if err := decoder.Decode(&event); err != nil {
+			if errors.Is(err, io.EOF) {
+				return ctx.Err()
 			}
 
-			if err := checkPullEventError(event, imageName); err != nil {
-				return err
+			if ctx.Err() != nil {
+				c.logger.InfoContext(ctx, "image pull canceled", "image", imageName)
+				return ctx.Err()
 			}
 
-			if percent, ok := extractPullPercent(event); ok && percent > current {
-				current = percent
-				if onPercent != nil {
-					onPercent(current)
-				}
+			return fmt.Errorf("error decoding event for %s: %w", imageName, err)
+		}
 
-				c.logger.DebugContext(ctx, "pull progress", "image", imageName, "percent", current)
+		if err := checkPullEventError(event, imageName); err != nil {
+			return err
+		}
+
+		if percent, ok := extractPullPercent(event); ok && percent > current {
+			current = percent
+			if onPercent != nil {
+				onPercent(current)
 			}
+
+			c.logger.DebugContext(ctx, "pull progress", "image", imageName, "percent", current)
 		}
 	}
-
-	return nil
 }
 
 // checkPullEventError checks for error fields in a Docker pull event.
 func checkPullEventError(event pullEvent, imageName string) error {
 	if event.ErrorDetail != nil && event.ErrorDetail.Message != "" {
-		return eris.Errorf("pull error for image %s: %s", imageName, event.ErrorDetail.Message)
+		return fmt.Errorf("pull error for image %s: %s", imageName, event.ErrorDetail.Message)
 	}
 
 	if event.Error != "" {
-		return eris.Errorf("pull error for image %s: %s", imageName, event.Error)
+		return fmt.Errorf("pull error for image %s: %s", imageName, event.Error)
 	}
 
 	return nil

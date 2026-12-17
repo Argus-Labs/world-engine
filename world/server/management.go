@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 	"time"
 
 	"connectrpc.com/authn"
@@ -44,7 +46,11 @@ func (o *Options) managed() bool {
 // the loopback interface and has no token: whoever reaches it could pause the shard, read all of
 // its state, or drop the messages its links hold.
 func (o *Options) normalizeManagement() error {
-	if o.DebugStateLimit <= 0 {
+	if o.DebugStateLimit < 0 {
+		return errors.New("host: Options.DebugStateLimit cannot be negative")
+	}
+
+	if o.DebugStateLimit == 0 {
 		o.DebugStateLimit = DefaultDebugStateLimit
 	}
 
@@ -78,16 +84,16 @@ func (o *Options) normalizeManagement() error {
 func isLoopback(address string) (bool, error) {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
-		return false, fmt.Errorf("host: the management listen address %q is not a host:port: %w", address, err)
+		return false, fmt.Errorf("host: listen address %q is not a host:port: %w", address, err)
 	}
 
-	if host == "localhost" {
+	if strings.EqualFold(host, "localhost") {
 		return true, nil
 	}
 
-	ip := net.ParseIP(host)
+	addr, err := netip.ParseAddr(host)
 
-	return ip != nil && ip.IsLoopback(), nil
+	return err == nil && addr.IsLoopback(), nil
 }
 
 // openManagement builds the management listener's server, with the operators' services the

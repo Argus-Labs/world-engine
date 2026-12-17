@@ -42,7 +42,14 @@ func lockFile(path string) (*os.File, error) {
 // the close: a child process forked at this moment holds a copy of the descriptor until it execs,
 // and the lock would last as long as the copy.
 func unlockFile(file *os.File) error {
-	err := syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	var err error
+
+	for {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
 
 	return errors.Join(err, file.Close())
 }

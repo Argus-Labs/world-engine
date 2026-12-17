@@ -36,8 +36,9 @@ func (e Entity) String() string {
 	return strconv.FormatUint(uint64(e.Index()), 10) + "v" + strconv.FormatUint(uint64(e.Generation()), 10)
 }
 
-func makeEntity(index, gen uint32) Entity {
-	return Entity(uint64(index)<<entityGenBits | uint64(gen))
+// EntityFromSlot combines a slot index and generation into an Entity.
+func EntityFromSlot(index, generation uint32) Entity {
+	return Entity(uint64(index)<<entityGenBits | uint64(generation))
 }
 
 // Entities spawns and destroys entities, and answers what is known of an entity apart from its

@@ -38,6 +38,7 @@ func (c *CheckCmd) Run(ctx context.Context) error {
 	}
 
 	c.Dir = dir
+	warnCheckUnknownKeys(dir)
 
 	var (
 		steps   []step
@@ -90,6 +91,12 @@ func (c *CheckCmd) Run(ctx context.Context) error {
 	}
 
 	return clierr.NewSilent(failure)
+}
+
+func warnCheckUnknownKeys(dir string) {
+	if cfg, err := worldtoml.LoadDir(dir); err == nil {
+		worldtoml.WarnUnknownKeys(os.Stderr, cfg.UnknownKeys)
+	}
 }
 
 func (c *CheckCmd) checkGeneration(ctx context.Context) (string, error) {

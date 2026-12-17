@@ -190,7 +190,7 @@ func FuzzRecoverFrames(f *testing.F) {
 	f.Add([]byte{3, 2, 1, 0})
 
 	f.Fuzz(func(t *testing.T, packed []byte) {
-		ctx := context.Background()
+		ctx := t.Context()
 		storage := journal.NewMemStorage()
 
 		require.NoError(t, storage.WriteSnapshot(ctx, 0, corpus.snapshot))
@@ -216,7 +216,7 @@ func FuzzRecoverBytes(f *testing.F) {
 	f.Add(corpus.header[:len(corpus.header)-1])
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		ctx := context.Background()
+		ctx := t.Context()
 
 		alone := journal.NewMemStorage()
 		require.NoError(t, alone.WriteSnapshot(ctx, 0, corpus.snapshot))
@@ -245,7 +245,7 @@ func FuzzRecoverSnapshot(f *testing.F) {
 	f.Add([]byte{})
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		ctx := context.Background()
+		ctx := t.Context()
 
 		// The snapshot alone, and the snapshot as the newest of two with a log beside it.
 		alone := journal.NewMemStorage()

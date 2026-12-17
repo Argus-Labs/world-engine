@@ -60,7 +60,7 @@ func TestCancelSilencedByGate(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 
 			err := tc.err(ctx)
@@ -76,8 +76,8 @@ func TestCancelSilencedByGate(t *testing.T) {
 func TestReloadShards_NonCancelErrorPrinted(t *testing.T) {
 	rt, dc, cfg := deadSocketSetup(t)
 
-	err := reloadShards(context.Background(), rt, dc, cfg, nil, false)
+	err := reloadShards(t.Context(), rt, dc, cfg, nil, false)
 	require.Error(t, err)
-	assert.NotErrorIs(t, err, context.Canceled, "dead socket must not produce context.Canceled")
+	require.NotErrorIs(t, err, context.Canceled, "dead socket must not produce context.Canceled")
 	assert.True(t, clierr.ShouldPrint(err), "a real Docker error must still be printed and Sentry-captured")
 }

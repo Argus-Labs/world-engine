@@ -42,6 +42,6 @@ func ProjectDBService(cfg *Config) Service {
 		// .../data path. A volume from 16 fails to start; `world purge` once clears it.
 		Binds: []string{ProjectDBVolumeName(project) + ":/var/lib/postgresql"},
 		// Platform pieces come back from a crash; an explicit stop still sticks.
-		RestartPolicy: container.RestartPolicy{Name: "unless-stopped"},
+		RestartPolicy: container.RestartPolicy{Name: restartPolicyUnlessStopped},
 	}
 }

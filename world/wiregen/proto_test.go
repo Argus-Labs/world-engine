@@ -62,15 +62,40 @@ component shop.Priced = 1 {
 retired 2 shop.Gone
 `
 
-	locks := map[string]string{"kitchen": kitchen.WireLock(), "combat": combat.WireLock(), "shop": priced}
+	const shadowedMaps = `version 1
+epoch 1
+
+struct shop.ItemsEntry {
+  Count sint32 = 1
+}
+
+event shop.Bag = 1 {
+  Items map<string,sint32> = 1
+  Extra shop.ItemsEntry = 2
+  Grid list<map<string,shop.ItemsEntry>> = 3
+  Nested map<string,map<string,shop.ItemsEntry>> = 4
+}
+`
+
+	locks := map[string]string{
+		"kitchen":  kitchen.WireLock(),
+		"combat":   combat.WireLock(),
+		"shop":     priced,
+		"shadowed": shadowedMaps,
+	}
 	for name, lockText := range locks {
+		pkg := name
+		if name == "shadowed" {
+			pkg = "shop"
+		}
+
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			lock, err := wire.ParseLock(lockText)
 			require.NoError(t, err)
 
-			file, err := wiregen.Proto(lock, name)
+			file, err := wiregen.Proto(lock, pkg)
 			require.NoError(t, err)
 
 			dir := t.TempDir()
@@ -136,5 +161,43 @@ func TestProtoScalars(t *testing.T) {
 
 	_, err = wiregen.Proto(clash, "shop")
 	require.ErrorIs(t, err, wiregen.ErrProto)
-	assert.ErrorContains(t, err, "JSON name")
+	require.ErrorContains(t, err, "JSON name")
+
+	mapClash, err := wire.ParseLock(`version 1
+epoch 1
+
+event shop.Bag = 1 {
+  Items map<string,sint32> = 1
+  ItemsEntry sint32 = 2
+}
+`)
+	require.NoError(t, err)
+
+	_, err = wiregen.Proto(mapClash, "shop")
+	require.ErrorIs(t, err, wiregen.ErrProto)
+	require.ErrorContains(t, err, "map entry")
+
+	shadowed, err := wire.ParseLock(`version 1
+epoch 1
+
+struct shop.ItemsEntry {
+  Count sint32 = 1
+}
+
+event shop.Bag = 1 {
+  Items map<string,sint32> = 1
+  Extra shop.ItemsEntry = 2
+  Grid list<map<string,shop.ItemsEntry>> = 3
+  Nested map<string,map<string,shop.ItemsEntry>> = 4
+}
+`)
+	require.NoError(t, err)
+
+	file, err = wiregen.Proto(shadowed, "shop")
+	require.NoError(t, err)
+
+	formatted := string(file.Format())
+	assert.Contains(t, formatted, "  .shop.ItemsEntry Extra = 2;\n")
+	assert.Contains(t, formatted, "    map<string, .shop.ItemsEntry> Items = 1;\n")
+	assert.Equal(t, 2, strings.Count(formatted, "    map<string, .shop.ItemsEntry> Items = 1;\n"))
 }

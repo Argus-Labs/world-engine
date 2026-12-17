@@ -2,8 +2,11 @@ package scaffold
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +41,7 @@ func (s *SetupCloneTestSuite) TestInstantiate_DirectoryExists() {
 	_, err := Instantiate(t.Context(), tmpl, Source{Ref: "v0.0.1"}, existingDir)
 
 	require.Error(t, err)
-	assert.Equal(t, "Project named '"+existingDir+"' already exists in this directory, "+
+	assert.Equal(t, "project named '"+existingDir+"' already exists in this directory, "+
 		"please change the directory or use another name", err.Error())
 }
 
@@ -61,7 +64,7 @@ func (s *SetupCloneTestSuite) TestCreate_DirectoryExists() {
 		URL:         "https://example.com/repo.git",
 		Subdir:      "",
 	}
-	err := Create(context.Background(), tmpl, existingDir)
+	err := Create(t.Context(), tmpl, existingDir)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already exists")
@@ -426,4 +429,132 @@ func TestRewriteImports_RejectsSymlinkOutsideProject(t *testing.T) {
 	data, err := os.ReadFile(outside)
 	require.NoError(t, err)
 	assert.Equal(t, source, string(data))
+}
+
+// Not parallel: redirects [os.Stderr] to assert cleanup failure warnings are
+// visible without -v.
+func TestRemoveAll_WarnsOnStderrWithoutVerbose(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX directory permission failure test requires non-root Unix")
+	}
+
+	parent := filepath.Join(t.TempDir(), "locked")
+	child := filepath.Join(parent, "partial")
+	require.NoError(t, os.MkdirAll(child, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(child, "file.txt"), []byte("x"), 0o600))
+	// Removing write+exec on parent prevents os.RemoveAll from unlinking child.
+	require.NoError(t, os.Chmod(parent, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+
+	orig := os.Stderr
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+
+	os.Stderr = w //nolint:reassign // capturing stderr in test
+
+	removeAll(child)
+
+	_ = w.Close()
+	os.Stderr = orig //nolint:reassign // restore stderr
+
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+
+	require.NoError(t, err)
+
+	assert.Contains(t, string(out), "warning: failed to clean up")
+	assert.Contains(t, string(out), child)
+}
+
+func TestTidy_RespectsContextCancellation(t *testing.T) {
+	t.Parallel()
+
+	newModDir := func(t *testing.T) string {
+		t.Helper()
+
+		dir := t.TempDir()
+		require.NoError(t, createGoModIn(dir, "example.com/game", "v0.18.0"))
+
+		return dir
+	}
+
+	t.Run("pre-canceled returns immediately without invoking go", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		called := false
+		err := tidyWith(ctx, newModDir(t), func(context.Context, string, ...string) ([]byte, error) {
+			called = true
+			return nil, nil
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		assert.False(t, called)
+
+		// Also verify public Tidy entry point with a pre-canceled context.
+		require.ErrorIs(t, Tidy(ctx, newModDir(t)), context.Canceled)
+	})
+
+	t.Run("canceled during initial go mod tidy", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		err := tidyWith(ctx, newModDir(t), func(context.Context, string, ...string) ([]byte, error) {
+			cancel()
+			return []byte("killed"), errors.New("signal: killed")
+		})
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("canceled during go get fallback", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		step := 0
+		err := tidyWith(ctx, newModDir(t), func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			step++
+			if step == 1 {
+				assert.Equal(t, []string{"mod", "tidy"}, args)
+				return []byte("no required module provides package " + worldPackage), errors.New("exit 1")
+			}
+
+			assert.Equal(t, "get", args[0])
+			cancel()
+
+			return []byte("killed"), errors.New("signal: killed")
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 2, step)
+	})
+
+	t.Run("canceled during retry go mod tidy", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		step := 0
+		err := tidyWith(ctx, newModDir(t), func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			step++
+			switch step {
+			case 1:
+				return []byte("no required module provides package " + worldPackage), errors.New("exit 1")
+			case 2:
+				assert.Equal(t, "get", args[0])
+				return nil, nil
+			default:
+				assert.Equal(t, []string{"mod", "tidy"}, args)
+				cancel()
+
+				return []byte("killed"), errors.New("signal: killed")
+			}
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 3, step)
+	})
 }

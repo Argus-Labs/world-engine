@@ -33,16 +33,19 @@ const (
 // A sort with a comparator is not accepted: a comparator that looks at part of the key leaves
 // ties in map order. A loop whose result does not depend on order (a sum, a lookup, a deletion of
 // every match) needs a //world:allow maprange comment that says so.
-func newMapRangeAnalyzer() *analysis.Analyzer {
+func newMapRangeAnalyzer(allow *analysis.Analyzer) *analysis.Analyzer {
 	return &analysis.Analyzer{
-		Name: RuleMapRange,
-		Doc:  "report iteration over a Go map in map order, unless the keys are sorted first",
-		Run:  runMapRange,
+		Name:     RuleMapRange,
+		Doc:      "report iteration over a Go map in map order, unless the keys are sorted first",
+		Requires: []*analysis.Analyzer{allow},
+		Run: func(pass *analysis.Pass) (any, error) {
+			return runMapRange(pass, allow)
+		},
 	}
 }
 
-func runMapRange(pass *analysis.Pass) (any, error) {
-	rep := newReporter(pass, RuleMapRange)
+func runMapRange(pass *analysis.Pass, allow *analysis.Analyzer) (any, error) {
+	rep := newReporter(pass, allow, RuleMapRange)
 
 	for _, file := range sourceFiles(pass) {
 		sorted := sortedShapes(pass.TypesInfo, file)

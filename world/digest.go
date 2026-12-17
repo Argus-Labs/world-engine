@@ -50,42 +50,25 @@ func finishDigest(tick TickNum, initPending bool, sum uint64) uint64 {
 // tests and fuzzers call it to check that the incremental digest has not drifted.
 func (s *World) RecomputeDigest() uint64 {
 	s.ready()
-	es := s.ents
-	saved := es.acc
-	es.acc = es.scratchAcc()
-	sum := es.digest()
-	es.acc = saved
+
+	sum := s.ents.digestWith(s.ents.scratchAcc())
 
 	for _, tbl := range s.tables {
 		base := tbl.base()
-		kept := base.acc
-		base.acc = base.scratchAcc()
-		sum += base.digest()
-		base.acc = kept
+		sum += base.digestWith(base.scratchAcc())
 	}
 
 	for _, cell := range s.singletons {
 		base := cell.base()
-		kept := base.hash
-		base.hash = base.scratchHash()
-		sum += base.digest()
-		base.hash = kept
+		sum += base.digestWith(base.scratchHash())
 	}
 
 	for _, q := range s.queues {
-		base := q.base()
-		keptHash, keptPow := base.hash, base.pow
-		base.hash, base.pow = q.scratch()
-		sum += base.digest()
-		base.hash, base.pow = keptHash, keptPow
+		sum += q.base().digestWith(q.scratch())
 	}
 
 	for _, box := range s.outboxes {
-		base := box.base()
-		kept := base.acc
-		base.acc = box.scratchAcc()
-		sum += base.digest()
-		base.acc = kept
+		sum += box.base().digestWith(box.scratchAcc())
 	}
 
 	return finishDigest(s.tickNum, s.initPending, sum)

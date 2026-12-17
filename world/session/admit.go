@@ -1,7 +1,6 @@
 package session
 
 import (
-	"fmt"
 	"reflect"
 	"sync/atomic"
 	"time"
@@ -134,7 +133,9 @@ type tickSide struct {
 	types    map[uint32]*commandType
 	// shared indexes public bodies by their last byte during Publish.
 	shared map[*byte][]byte
-	polls  uint64
+	// expired is reused by sweep to pre-filter idle identities before locking srv.mu.
+	expired []world.Identity
+	polls   uint64
 	// refill is how many commands an identity's budget regains per poll, or zero for no limit.
 	refill float64
 
@@ -650,16 +651,24 @@ func (t *tickSide) repeat(st *sender, slot *answer, a *arrival) {
 func (t *tickSide) sweep() {
 	keep := uint64(t.srv.opts.Retention.Seconds() * float64(t.srv.opts.TickRate))
 
+	t.expired = t.expired[:0]
+
+	for id, st := range t.mem.senders {
+		if st.idle != 0 && t.polls-st.idle > keep {
+			t.expired = append(t.expired, id)
+		}
+	}
+
+	if len(t.expired) == 0 {
+		return
+	}
+
 	t.srv.mu.Lock()
 	defer t.srv.mu.Unlock()
 
 	var opening map[world.Identity]struct{}
 
-	for id, st := range t.mem.senders {
-		if st.idle == 0 || t.polls-st.idle <= keep {
-			continue
-		}
-
+	for _, id := range t.expired {
 		if _, registered := t.srv.sessions[id]; registered {
 			continue
 		}
@@ -681,6 +690,9 @@ func (t *tickSide) sweep() {
 		delete(t.mem.senders, id)
 		delete(t.srv.spaces, id)
 	}
+
+	clear(t.expired)
+	t.expired = t.expired[:0]
 }
 
 // Inputs appends the inputs staged for the next tick to dst, in arrival order, and returns it:
@@ -740,7 +752,7 @@ func (s *Server) Committed(tick world.TickNum, replies []world.Reply) []world.Re
 				if slot.seq == seq {
 					*slot = answer{
 						seq: seq, state: answerShard, tick: tick,
-						code: replyCode(replies[i].Code), message: replies[i].Message,
+						code: sync.ReplyCode(replies[i].Code), message: replies[i].Message,
 					}
 				}
 			}
@@ -754,125 +766,4 @@ func (s *Server) Committed(tick world.TickNum, replies []world.Reply) []world.Re
 	t.settled, t.hasSettled = tick, true
 
 	return replies
-}
-
-// replyCode maps a core reply code to the wire's.
-func replyCode(code world.ReplyCode) worldv2.ReplyCode {
-	switch code {
-	case world.CodeOK:
-		return worldv2.ReplyCode_REPLY_CODE_OK
-	case world.CodeRejected:
-		return worldv2.ReplyCode_REPLY_CODE_REJECTED
-	case world.CodeInternal:
-		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
-	case world.CodeUnhandled:
-		return worldv2.ReplyCode_REPLY_CODE_UNHANDLED
-	case world.CodeForbidden:
-		return worldv2.ReplyCode_REPLY_CODE_FORBIDDEN
-	case world.CodeUnknown:
-		return worldv2.ReplyCode_REPLY_CODE_UNKNOWN
-	default:
-		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
-	}
-}
-
-// Publish queues the frames of a tick for their sessions. It never blocks, and it does not wait
-// for the journal. Each frame carries the replies for that session.
-//
-// The frames alias the builder's buffers, which its next Build overwrites, so they are copied
-// here: once for everything the sessions share, and once more for what is a session's own.
-//
-// Call Committed first so replies use the sequence numbers the client expects.
-func (s *Server) Publish(tick world.TickNum, frames []sync.Frame) {
-	t := &s.tick
-
-	if !t.hasSettled || t.settled != tick {
-		panic(fmt.Sprintf("transport: Publish of tick %d before Committed took its replies", tick))
-	}
-
-	if len(frames) == 0 {
-		return
-	}
-
-	now := time.Now()
-
-	arena := t.copyPublic(frames)
-
-	var sent uint64
-
-	for i := range frames {
-		sess := t.bySyncID[frames[i].Session]
-		if sess == nil || sess.ctx.Err() != nil {
-			continue
-		}
-
-		parts := frames[i].Parts()
-		shared := publicIndex(parts)
-
-		for j, part := range parts {
-			switch {
-			case len(part) == 0:
-				parts[j] = nil
-			case j == shared:
-				body := t.shared[&part[len(part)-1]]
-				parts[j] = body[len(body)-len(part):]
-			default:
-				n := copy(arena, part)
-				parts[j] = arena[:n:n]
-				arena = arena[n:]
-			}
-		}
-
-		msg := Message{Data: parts[0], rest: [3][]byte{parts[1], parts[2], parts[3]}}
-		sent += uint64(msg.size()) //nolint:gosec // a size
-
-		sess.enqueue(msg, now, queueFrame)
-	}
-
-	s.stats.frameBytes.Add(sent)
-	clear(t.shared)
-}
-
-// publicIndex selects the part shared by viewers of the same public data.
-// A complete frame fits in part 0. When split, part 0 is the session's
-// header and part 1 is the public body. Every other part is copied as is.
-func publicIndex(parts [4][]byte) int {
-	if len(parts[1]) == 0 {
-		return 0
-	}
-
-	return 1
-}
-
-// copyPublic takes one owned copy of all public frames and returns the
-// space for private headers and replies. A shared frame and its body end
-// at the same byte, so the longest such piece serves every reader.
-func (t *tickSide) copyPublic(frames []sync.Frame) []byte {
-	total := 0
-
-	for i := range frames {
-		parts := frames[i].Parts()
-		body := parts[publicIndex(parts)]
-		total += frames[i].Len() - len(body)
-
-		if len(body) == 0 {
-			continue
-		}
-
-		end := &body[len(body)-1]
-		if n := len(t.shared[end]); n < len(body) {
-			t.shared[end] = body
-			total += len(body) - n
-		}
-	}
-
-	arena := make([]byte, total)
-
-	for end, part := range t.shared {
-		n := copy(arena, part)
-		t.shared[end] = arena[:n:n]
-		arena = arena[n:]
-	}
-
-	return arena
 }

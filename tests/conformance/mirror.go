@@ -1,7 +1,6 @@
 package conformance
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"reflect"
@@ -18,26 +17,48 @@ import (
 // singleton. A client in another language that writes its state the same way can be compared
 // with a Go mirror of the same session byte for byte.
 func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *sync.Mirror) string {
+	tables := make(map[uint32]map[world.Entity]string)
+	singletons := make(map[uint32]string)
+
+	for _, entry := range cat.Entries() {
+		switch entry.Kind { //nolint:exhaustive // only components and singletons belong to mirror state
+		case wire.KindComponent:
+			rows := make(map[world.Entity]string)
+			for e, row := range m.Rows(entry.ID) {
+				rows[e] = valueJSON(lock, entry, reflect.NewAt(entry.Type, row).Elem())
+			}
+
+			if len(rows) > 0 {
+				tables[entry.ID] = rows
+			}
+		case wire.KindSingleton:
+			value := reflect.NewAt(entry.Type, m.Singleton(entry.ID)).Elem()
+			singletons[entry.ID] = valueJSON(lock, entry, value)
+		}
+	}
+
 	var b strings.Builder
+	writeStateJSON(&b, m.Ready(), uint64(m.Tick()), cat, tables, singletons)
 
-	fmt.Fprintf(&b, `{"ready":%t,"tick":"%d","tables":{`, m.Ready(), uint64(m.Tick()))
+	return b.String()
+}
 
-	entries := cat.Entries()
-	slices.SortFunc(entries, func(a, b wire.Entry) int { return cmp.Compare(a.ID, b.ID) })
+// writeStateJSON writes canonical state JSON: tables with rows in ascending type-ID and entity
+// order, followed by singletons in ascending type-ID order.
+func writeStateJSON(
+	b *strings.Builder,
+	ready bool,
+	tick uint64,
+	cat *wire.Catalog,
+	tables map[uint32]map[world.Entity]string,
+	singletons map[uint32]string,
+) {
+	fmt.Fprintf(b, `{"ready":%t,"tick":"%d","tables":{`, ready, tick)
 
 	first := true
 
-	for i := range entries {
-		entry := entries[i]
-		if entry.Kind != wire.KindComponent {
-			continue
-		}
-
-		rows := make(map[world.Entity]string)
-		for e, row := range m.Rows(entry.ID) {
-			rows[e] = valueJSON(lock, entry, reflect.NewAt(entry.Type, row).Elem())
-		}
-
+	for _, id := range slices.Sorted(maps.Keys(tables)) {
+		rows := tables[id]
 		if len(rows) == 0 {
 			continue
 		}
@@ -47,15 +68,15 @@ func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *sync.Mirror) string {
 		}
 
 		first = false
-
+		entry, _ := cat.ByID(id)
 		b.WriteString(quoted(entry.Name) + ":{")
 
-		for j, e := range slices.Sorted(maps.Keys(rows)) {
-			if j > 0 {
+		for i, e := range slices.Sorted(maps.Keys(rows)) {
+			if i > 0 {
 				b.WriteByte(',')
 			}
 
-			fmt.Fprintf(&b, `"%d":%s`, uint64(e), rows[e])
+			fmt.Fprintf(b, `"%d":%s`, uint64(e), rows[e])
 		}
 
 		b.WriteByte('}')
@@ -63,27 +84,16 @@ func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *sync.Mirror) string {
 
 	b.WriteString(`},"singletons":{`)
 
-	first = true
-
-	for i := range entries {
-		entry := entries[i]
-		if entry.Kind != wire.KindSingleton {
-			continue
-		}
-
-		if !first {
+	for i, id := range slices.Sorted(maps.Keys(singletons)) {
+		if i > 0 {
 			b.WriteByte(',')
 		}
 
-		first = false
-
-		value := reflect.NewAt(entry.Type, m.Singleton(entry.ID)).Elem()
-		b.WriteString(quoted(entry.Name) + ":" + valueJSON(lock, entry, value))
+		entry, _ := cat.ByID(id)
+		b.WriteString(quoted(entry.Name) + ":" + singletons[id])
 	}
 
 	b.WriteString("}}")
-
-	return b.String()
 }
 
 // valueJSON returns the canonical JSON of a value of a registered type.

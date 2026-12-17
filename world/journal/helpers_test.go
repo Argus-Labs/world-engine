@@ -315,7 +315,7 @@ func rebuild(tb testing.TB, events []tapeEvent, n, cut int) *journal.MemStorage 
 func replayOnto(tb testing.TB, storage *journal.MemStorage, events []tapeEvent, n, cut int) *journal.MemStorage {
 	tb.Helper()
 
-	ctx := context.Background()
+	ctx := tb.Context()
 
 	apply := func(e tapeEvent, data []byte) {
 		var err error

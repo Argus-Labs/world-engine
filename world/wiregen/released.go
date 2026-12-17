@@ -34,7 +34,7 @@ func ReleasedLock(ctx context.Context, dir, lockPath, spec string) (*wire.Lock, 
 			return nil, spec, err
 		}
 
-		dir, path = filepath.Dir(lockPath), strings.TrimSpace(prefix)+filepath.Base(lockPath)
+		dir, path = filepath.Dir(lockPath), strings.TrimRight(prefix, "\r\n")+filepath.Base(lockPath)
 	}
 
 	where := rev + ":" + path
@@ -52,7 +52,7 @@ func ReleasedLock(ctx context.Context, dir, lockPath, spec string) (*wire.Lock, 
 		return nil, where, err
 	}
 
-	text, err := git(ctx, dir, "cat-file", "blob", where)
+	text, err := git(ctx, dir, "cat-file", "--end-of-options", "blob", where)
 	if err != nil {
 		return nil, where, err
 	}
@@ -68,13 +68,11 @@ func ReleasedLock(ctx context.Context, dir, lockPath, spec string) (*wire.Lock, 
 // gitHas reports whether git, in dir, knows the object a revision or REV:PATH names.
 func gitHas(ctx context.Context, dir, object string) (bool, error) {
 	_, err := git(ctx, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", object)
-
-	var exit *exec.ExitError
-
-	switch {
-	case err == nil:
+	if err == nil {
 		return true, nil
-	case errors.As(err, &exit) && exit.ExitCode() == 1:
+	}
+
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
 		// What --verify --quiet says for a name that resolves to nothing.
 		return false, nil
 	}

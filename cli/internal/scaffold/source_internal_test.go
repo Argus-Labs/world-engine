@@ -1,7 +1,6 @@
 package scaffold
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,7 +77,7 @@ func TestInstantiate_ABranchIsPinnedToTheClonedCommit(t *testing.T) {
 
 	target := filepath.Join(t.TempDir(), "proj")
 	origin, err := Instantiate(
-		context.Background(),
+		t.Context(),
 		GameTemplate{URL: dir, Subdir: "tmpl"},
 		Source{Ref: "main"},
 		target,
@@ -100,7 +99,7 @@ func TestInstantiate_AReleaseTagIsRequiredAsItIs(t *testing.T) {
 
 	target := filepath.Join(t.TempDir(), "proj")
 	origin, err := Instantiate(
-		context.Background(),
+		t.Context(),
 		GameTemplate{URL: dir, Subdir: "tmpl"},
 		Source{Ref: "v0.0.1"},
 		target,
@@ -156,7 +155,7 @@ func TestInstantiate_ALocalTemplateBuildsAgainstItsCheckout(t *testing.T) {
 
 	for _, dir := range []string{checkout, filepath.Join(checkout, "templates")} {
 		target := filepath.Join(t.TempDir(), "mygame")
-		origin, err := Instantiate(context.Background(), basic, Source{Dir: dir, Ref: "main"}, target)
+		origin, err := Instantiate(t.Context(), basic, Source{Dir: dir, Ref: "main"}, target)
 		require.NoError(t, err, "from %s", dir)
 
 		goMod := readGoMod(t, target)
@@ -196,7 +195,7 @@ func TestInstantiate_ALocalTemplateNamesTheCheckoutsCommit(t *testing.T) {
 
 	target := filepath.Join(t.TempDir(), "mygame")
 	origin, err := Instantiate(
-		context.Background(),
+		t.Context(),
 		*bare,
 		Source{Dir: filepath.Join(repoRoot, "templates")},
 		target,
@@ -206,7 +205,7 @@ func TestInstantiate_ALocalTemplateNamesTheCheckoutsCommit(t *testing.T) {
 	assert.Equal(t, repoRoot, origin.Checkout)
 	assert.Equal(t, filepath.Join(repoRoot, "templates", "bare-bone"), origin.Template)
 
-	head, err := exec.CommandContext(context.Background(), "git", "-C", repoRoot, "rev-parse", "HEAD").Output()
+	head, err := exec.CommandContext(t.Context(), "git", "-C", repoRoot, "rev-parse", "HEAD").Output()
 	if err != nil {
 		t.Skipf("no git repository to compare with: %v", err)
 	}
@@ -226,7 +225,7 @@ func TestInstantiate_ALocalTemplateOutsideACheckoutIsRefused(t *testing.T) {
 	})
 
 	target := filepath.Join(t.TempDir(), "mygame")
-	_, err := Instantiate(context.Background(), GameTemplate{Subdir: "templates/basic"}, Source{Dir: root}, target)
+	_, err := Instantiate(t.Context(), GameTemplate{Subdir: "templates/basic"}, Source{Dir: root}, target)
 	require.ErrorContains(t, err, "is not inside a World Engine checkout")
 	assert.NoDirExists(t, target)
 }
@@ -236,7 +235,7 @@ func TestInstantiate_ALocalTemplateThatIsMissingIsNamed(t *testing.T) {
 	t.Parallel()
 
 	target := filepath.Join(t.TempDir(), "mygame")
-	_, err := Instantiate(context.Background(), GameTemplate{Subdir: "templates/multi-shard"},
+	_, err := Instantiate(t.Context(), GameTemplate{Subdir: "templates/multi-shard"},
 		Source{Dir: fakeCheckout(t)}, target)
 	require.ErrorContains(t, err, "no template 'multi-shard'")
 	assert.NoDirExists(t, target)

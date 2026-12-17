@@ -87,6 +87,8 @@ func TestZeroValueDefinitionPanics(t *testing.T) {
 			want: "box2d: BodyDef was not initialized by DefaultBodyDef " +
 				"(zero-value definition structs are not valid; see DefaultBodyDef)",
 			call: func(t *testing.T) {
+				t.Helper()
+
 				preconditionWorld(t).CreateBody(&box2d.BodyDef{})
 			},
 		},
@@ -96,6 +98,8 @@ func TestZeroValueDefinitionPanics(t *testing.T) {
 			want: "box2d: ShapeDef was not initialized by DefaultShapeDef " +
 				"(zero-value definition structs are not valid; see DefaultShapeDef)",
 			call: func(t *testing.T) {
+				t.Helper()
+
 				w := preconditionWorld(t)
 				circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.5}
 				w.CreateCircleShape(preconditionBody(t, w), &box2d.ShapeDef{}, &circle)
@@ -107,6 +111,8 @@ func TestZeroValueDefinitionPanics(t *testing.T) {
 			want: "box2d: ShapeDef was not initialized by DefaultShapeDef " +
 				"(zero-value definition structs are not valid; see DefaultShapeDef)",
 			call: func(t *testing.T) {
+				t.Helper()
+
 				w := preconditionWorld(t)
 				capsule := box2d.Capsule{
 					Center1: box2d.Vec2{X: -0.5, Y: 0.0},
@@ -122,6 +128,8 @@ func TestZeroValueDefinitionPanics(t *testing.T) {
 			want: "box2d: ShapeDef was not initialized by DefaultShapeDef " +
 				"(zero-value definition structs are not valid; see DefaultShapeDef)",
 			call: func(t *testing.T) {
+				t.Helper()
+
 				w := preconditionWorld(t)
 				box := box2d.MakeBox(0.5, 0.5)
 				w.CreatePolygonShape(preconditionBody(t, w), &box2d.ShapeDef{}, &box)
@@ -133,6 +141,8 @@ func TestZeroValueDefinitionPanics(t *testing.T) {
 			want: "box2d: ShapeDef was not initialized by DefaultShapeDef " +
 				"(zero-value definition structs are not valid; see DefaultShapeDef)",
 			call: func(t *testing.T) {
+				t.Helper()
+
 				w := preconditionWorld(t)
 				segment := box2d.Segment{
 					Point1: box2d.Vec2{X: -1.0, Y: 0.0},
@@ -147,6 +157,8 @@ func TestZeroValueDefinitionPanics(t *testing.T) {
 			want: "box2d: ChainDef was not initialized by DefaultChainDef " +
 				"(zero-value definition structs are not valid; see DefaultChainDef)",
 			call: func(t *testing.T) {
+				t.Helper()
+
 				w := preconditionWorld(t)
 				w.CreateChain(preconditionBody(t, w), &box2d.ChainDef{})
 			},

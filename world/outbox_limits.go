@@ -95,7 +95,7 @@ func newLimiter(limits OutboxLimits, schema []SchemaEntry) (*limiter, error) {
 func (l *limiter) admit(msg OutboxMessage) (int, error) {
 	size := 0
 	if l.size != nil {
-		size = l.size(msg)
+		size = max(l.size(msg), 0)
 	}
 
 	if most := l.limits.MessageBytes; most > 0 && size > most {
@@ -112,7 +112,7 @@ func (l *limiter) admit(msg OutboxMessage) (int, error) {
 		return 0, fmt.Errorf("%w: %s holds %d messages, of %d", ErrOutboxFull, msg.To, use.count, most)
 	}
 
-	if most := l.limits.Bytes; most > 0 && use.bytes+size > most {
+	if most := l.limits.Bytes; most > 0 && size > most-use.bytes {
 		return 0, fmt.Errorf("%w: %s holds %d bytes, and %d more would pass %d", ErrOutboxFull, msg.To, use.bytes,
 			size, most)
 	}
@@ -176,7 +176,7 @@ func (l *limiter) recount(boxes []anyOutbox) {
 
 			size := 0
 			if l.size != nil {
-				size = l.size(msg)
+				size = max(l.size(msg), 0)
 			}
 
 			box.setSize(i, size)

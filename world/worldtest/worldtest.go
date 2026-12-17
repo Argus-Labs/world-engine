@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"weak"
 
 	"github.com/argus-labs/world-engine/world"
 )
@@ -44,7 +45,9 @@ type outcome struct {
 }
 
 // New tests a single module or the same definition passed to world.New.
-// Each copy starts independently, without opening the server.
+// Each copy starts independently, without opening the server. Test-end invalidation of derived
+// resources is registered via a weak reference and is best-effort for harnesses already garbage
+// collected before test cleanup runs.
 func New(t testing.TB, def world.Manifest) *Harness {
 	t.Helper()
 
@@ -72,6 +75,7 @@ func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *
 
 	shadow, err := world.NewWithOptions(shadowOpts, mods...)
 	if err != nil {
+		primary.InvalidateResources()
 		t.Fatalf("worldtest.New: second world: %v", err)
 	}
 
@@ -80,13 +84,30 @@ func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *
 		w.schema[entry.Type] = entry
 	}
 
+	// Hold only a weak reference from t.Cleanup so short-lived harnesses created in loops can be
+	// reclaimed by GC before the test ends, while live harnesses release derived resources on exit.
+	hw := weak.Make(w)
+
+	t.Cleanup(func() {
+		if h := hw.Value(); h != nil {
+			h.primary.InvalidateResources()
+
+			if h.shadow != nil {
+				h.shadow.InvalidateResources()
+			}
+		}
+	})
+
 	return w
 }
 
 // DisableShadow turns off the second world. Use it when a system has effects outside the world,
 // such as a counter in the test, that must happen once per tick.
 func (w *Harness) DisableShadow() {
-	w.shadow = nil
+	if w.shadow != nil {
+		w.shadow.InvalidateResources()
+		w.shadow = nil
+	}
 }
 
 // Owner returns the entity's owner, or "" if it is not alive.
@@ -118,24 +139,38 @@ func (w *Harness) each(edit func(s *world.World)) {
 	}
 }
 
+// eachErr runs edit on the world and on its shadow, stopping on the first error.
+func (w *Harness) eachErr(edit func(s *world.World) error) error {
+	if err := edit(w.primary); err != nil {
+		return err
+	}
+
+	if w.shadow != nil {
+		return edit(w.shadow)
+	}
+
+	return nil
+}
+
 // Spawn creates an entity with the given components.
 func (w *Harness) Spawn(owner world.Identity, components ...any) world.Entity {
 	w.t.Helper()
 
-	var spawned world.Entity
+	spawned, err := w.primary.Spawn(owner, components...)
+	if err != nil {
+		w.t.Fatalf("worldtest.Spawn: %v", err)
+	}
 
-	w.each(func(s *world.World) {
-		e, err := s.Spawn(owner, components...)
+	if w.shadow != nil {
+		other, err := w.shadow.Spawn(owner, components...)
 		if err != nil {
 			w.t.Fatalf("worldtest.Spawn: %v", err)
 		}
 
-		if s != w.primary && e != spawned {
-			w.t.Fatalf("worldtest.Spawn: the two worlds disagree on the new entity: %s and %s", spawned, e)
+		if other != spawned {
+			w.t.Fatalf("worldtest.Spawn: the two worlds disagree on the new entity: %s and %s", spawned, other)
 		}
-
-		spawned = e
-	})
+	}
 
 	return spawned
 }
@@ -145,20 +180,21 @@ func (w *Harness) Spawn(owner world.Identity, components ...any) world.Entity {
 func (w *Harness) SpawnChild(parent world.Entity, components ...any) world.Entity {
 	w.t.Helper()
 
-	var spawned world.Entity
+	spawned, err := w.primary.SpawnChild(parent, components...)
+	if err != nil {
+		w.t.Fatalf("worldtest.SpawnChild: %v", err)
+	}
 
-	w.each(func(s *world.World) {
-		e, err := s.SpawnChild(parent, components...)
+	if w.shadow != nil {
+		other, err := w.shadow.SpawnChild(parent, components...)
 		if err != nil {
 			w.t.Fatalf("worldtest.SpawnChild: %v", err)
 		}
 
-		if s != w.primary && e != spawned {
-			w.t.Fatalf("worldtest.SpawnChild: the two worlds disagree on the new entity: %s and %s", spawned, e)
+		if other != spawned {
+			w.t.Fatalf("worldtest.SpawnChild: the two worlds disagree on the new entity: %s and %s", spawned, other)
 		}
-
-		spawned = e
-	})
+	}
 
 	return spawned
 }
@@ -466,6 +502,8 @@ func (w *Harness) settle(res world.TickResult, err error) {
 		}
 	}
 
+	clear(w.pending)
+	clear(w.results)
 	w.pending = w.pending[:0]
 	w.results = w.results[:0]
 	w.last = res
@@ -538,22 +576,18 @@ func Has[T any](w *Harness, e world.Entity) bool {
 func Set[T any](w *Harness, e world.Entity, v T) {
 	w.t.Helper()
 
-	w.each(func(s *world.World) {
-		if err := world.Set(s, e, v); err != nil {
-			w.t.Fatalf("worldtest.Set[%T]: %v", v, err)
-		}
-	})
+	if err := w.eachErr(func(s *world.World) error { return world.Set(s, e, v) }); err != nil {
+		w.t.Fatalf("worldtest.Set[%T]: %v", v, err)
+	}
 }
 
 // Delete removes component T from entity e outside a tick.
 func Delete[T any](w *Harness, e world.Entity) {
 	w.t.Helper()
 
-	w.each(func(s *world.World) {
-		if err := world.Delete[T](s, e); err != nil {
-			w.t.Fatalf("worldtest.Delete: %v", err)
-		}
-	})
+	if err := w.eachErr(func(s *world.World) error { return world.Delete[T](s, e) }); err != nil {
+		w.t.Fatalf("worldtest.Delete: %v", err)
+	}
 }
 
 // GetSingleton reads singleton T.
@@ -572,11 +606,9 @@ func GetSingleton[T any](w *Harness) T {
 func SetSingleton[T any](w *Harness, v T) {
 	w.t.Helper()
 
-	w.each(func(s *world.World) {
-		if err := world.SetSingleton(s, v); err != nil {
-			w.t.Fatalf("worldtest.SetSingleton[%T]: %v", v, err)
-		}
-	})
+	if err := w.eachErr(func(s *world.World) error { return world.SetSingleton(s, v) }); err != nil {
+		w.t.Fatalf("worldtest.SetSingleton[%T]: %v", v, err)
+	}
 }
 
 // PushQueue appends v at the back of queue T outside a tick, as a system holding Push[T] would inside
@@ -584,11 +616,9 @@ func SetSingleton[T any](w *Harness, v T) {
 func PushQueue[T any](w *Harness, v T) {
 	w.t.Helper()
 
-	w.each(func(s *world.World) {
-		if err := world.PushQueue(s, v); err != nil {
-			w.t.Fatalf("worldtest.PushQueue[%T]: %v", v, err)
-		}
-	})
+	if err := w.eachErr(func(s *world.World) error { return world.PushQueue(s, v) }); err != nil {
+		w.t.Fatalf("worldtest.PushQueue[%T]: %v", v, err)
+	}
 }
 
 // QueueItems returns what queue T holds, front first.
@@ -624,7 +654,7 @@ func Events[T any](w *Harness) []T {
 		return nil
 	}
 
-	return append([]T(nil), events...)
+	return slices.Clone(events)
 }
 
 // Ack queues, for the next tick, the host's acknowledgement of the posted message with this ID,

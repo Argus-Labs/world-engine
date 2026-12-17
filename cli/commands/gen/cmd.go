@@ -10,6 +10,7 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/generate"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // Cmd is the `world gen` command.
@@ -35,6 +36,8 @@ func (c *Cmd) Run(ctx context.Context) error {
 		ProtoPackage: c.ProtoPackage, Proto: c.Proto, Rename: c.Rename, AllowBreaking: c.AllowBreaking,
 		Released: c.Released, TypeScript: c.TypeScript, CSharp: c.CSharp, CSharpNS: c.CSharpNS,
 	})
+	worldtoml.WarnUnknownKeys(os.Stderr, report.UnknownKeys)
+
 	for _, line := range report.Notes {
 		fmt.Fprintln(os.Stderr, line)
 	}

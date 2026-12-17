@@ -12,8 +12,11 @@ import (
 // connection. Keep independently owned characters and items on separate roots.
 //
 // A positive grace keeps the entity in the simulation for that much game
-// time after disconnect. Reconnecting in time reclaims it. Pass zero for
-// immediate cleanup. A server restart always ends the previous sessions.
+// time after disconnect. Reconnecting in time reclaims it; reconnecting and
+// disconnecting again within the same tick during grace refreshes AwayUntil
+// to that tick plus grace, matching separate-tick reconnect and disconnect.
+// Pass zero for immediate cleanup. A server restart always ends the previous
+// sessions.
 func Players(grace time.Duration) world.ModuleDef {
 	return world.Module("players",
 		world.Singleton[Roster](world.PerWorld),
@@ -79,6 +82,9 @@ func (s resetPlayers) Run(world.Tick) {
 	})
 }
 
+// trackPlayers updates Roster from session lifecycle signals each tick. When
+// Grace is positive, a reconnect and disconnect arriving in the same tick
+// while the player is already in grace refreshes AwayUntil to t.Plus(Grace).
 type trackPlayers struct {
 	Grace   time.Duration
 	World   world.Entities
@@ -104,6 +110,13 @@ func (s trackPlayers) Run(t world.Tick) {
 		return
 	}
 
+	closed := s.applyDisconnected(&players, t)
+	s.applyConnected(&players, closed, t)
+
+	s.Roster.Set(players)
+}
+
+func (s trackPlayers) applyDisconnected(players *Roster, t world.Tick) map[world.Identity]int {
 	// Per identity the host alternates open and close. The two signals have
 	// separate streams. A close without a prior root consumes an open from
 	// this same tick. Only the last still-open connection needs an entity.
@@ -129,10 +142,22 @@ func (s trackPlayers) Run(t world.Tick) {
 		closed[id]++
 	}
 
+	return closed
+}
+
+func (s trackPlayers) applyConnected(players *Roster, closed map[world.Identity]int, t world.Tick) {
 	for joined := range s.Joined.All() {
 		id := joined.Identity
 		if closed[id] > 0 {
 			closed[id]--
+
+			// Reconnecting and disconnecting within one tick during grace refreshes the deadline.
+			if s.Grace > 0 {
+				if _, away := players.AwayUntil.Get(id); away {
+					players.AwayUntil.Set(id, t.Plus(s.Grace))
+				}
+			}
+
 			continue
 		}
 
@@ -142,8 +167,6 @@ func (s trackPlayers) Run(t world.Tick) {
 			players.Members.Set(id, s.World.Spawn(id))
 		}
 	}
-
-	s.Roster.Set(players)
 }
 
 // Iterate a snapshot so expiry can remove entries in deterministic order.

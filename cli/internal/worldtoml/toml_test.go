@@ -1,17 +1,46 @@
 package worldtoml_test
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
 
 	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
+
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+
+	orig := os.Stderr
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+
+	os.Stderr = w //nolint:reassign // capture stderr warning output
+
+	defer func() {
+		os.Stderr = orig //nolint:reassign // restore stderr
+		_ = r.Close()
+	}()
+
+	func() {
+		defer func() { _ = w.Close() }()
+
+		fn()
+	}()
+
+	buf, err := io.ReadAll(r)
+	require.NoError(t, err)
+
+	return string(buf)
+}
 
 func TestLoad_ParsesSampleConfig(t *testing.T) {
 	t.Parallel()
@@ -60,9 +89,9 @@ func TestLoad_ParsesSampleConfig(t *testing.T) {
 	require.Equal(t, "shards/example/", cfg.Shards[2].Path)
 }
 
+// Not parallel: captures [os.Stderr] to verify Load does not print directly and
+// instead returns UnknownKeys for command boundaries to emit once via WarnUnknownKeys.
 func TestLoad_UnknownKeys_Ignored(t *testing.T) {
-	t.Parallel()
-
 	const sampleWithUnknown = `
     organization = "argus"
     project = "example"
@@ -71,12 +100,43 @@ func TestLoad_UnknownKeys_Ignored(t *testing.T) {
     id = "s1"
     `
 
-	cfg, err := worldtoml.Load(strings.NewReader(sampleWithUnknown))
+	var (
+		cfg worldtoml.Config
+		err error
+	)
+
+	stderr := captureStderr(t, func() {
+		cfg, err = worldtoml.Load(strings.NewReader(sampleWithUnknown))
+	})
 	require.NoError(t, err)
 	require.Equal(t, "argus", cfg.Organization)
 	require.Equal(t, "example", cfg.Project)
 	require.Len(t, cfg.Shards, 1)
 	require.Equal(t, "s1", cfg.Shards[0].ID)
+	assert.Empty(t, stderr, "Load must not write warnings directly to stderr")
+	assert.Equal(t, []string{"unknown"}, cfg.UnknownKeys)
+
+	var warnBuf bytes.Buffer
+	worldtoml.WarnUnknownKeys(&warnBuf, cfg.UnknownKeys)
+	assert.Equal(t, "warning: world.toml ignored unknown keys: unknown\n", warnBuf.String())
+
+	const sampleClean = `
+    organization = "argus"
+    project = "example"
+    [[shards]]
+    id = "s1"
+    `
+
+	cleanStderr := captureStderr(t, func() {
+		cfg, err = worldtoml.Load(strings.NewReader(sampleClean))
+	})
+	require.NoError(t, err)
+	assert.Empty(t, cleanStderr)
+	assert.Empty(t, cfg.UnknownKeys)
+
+	warnBuf.Reset()
+	worldtoml.WarnUnknownKeys(&warnBuf, cfg.UnknownKeys)
+	assert.Empty(t, warnBuf.String())
 }
 
 func TestLoad_MissingOrganization_ReturnsError(t *testing.T) {
@@ -1382,5 +1442,43 @@ func TestLoad_PoolExpansionAtLabelLengthAccepted(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cfg.Shards, 2)
 	require.Equal(t, base+"-2", cfg.Shards[1].InstanceID)
-	require.Equal(t, 63, len(cfg.Shards[1].InstanceID))
+	require.Len(t, cfg.Shards[1].InstanceID, 63)
+}
+
+func TestLoad_ShardLogLevelNormalized(t *testing.T) {
+	t.Parallel()
+
+	const sample = `
+	organization = "argus"
+	project = "example"
+	[[shards]]
+	id = "game"
+	log_level = "  DEBUG  "
+	`
+
+	cfg, err := worldtoml.Load(strings.NewReader(sample))
+	require.NoError(t, err)
+	require.Equal(t, "debug", cfg.Shards[0].LogLevel)
+}
+
+func TestLoad_RejectsEscapingOrAbsoluteShardPath(t *testing.T) {
+	t.Parallel()
+
+	for _, bad := range []string{"../escape", "/etc/passwd", "shards/../../outside"} {
+		t.Run(bad, func(t *testing.T) {
+			t.Parallel()
+
+			sample := fmt.Sprintf(`
+			organization = "argus"
+			project = "example"
+			[[shards]]
+			id = "game"
+			path = %q
+			`, bad)
+
+			_, err := worldtoml.Load(strings.NewReader(sample))
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "relative path inside the project")
+		})
+	}
 }

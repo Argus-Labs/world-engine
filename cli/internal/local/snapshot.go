@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/rotisserie/eris"
 )
 
 const snapshotBucketSuffix = "_snapshot"
@@ -23,10 +23,10 @@ func snapshotBucket(project, instanceID string) string {
 // keeps a journal on disk instead and has no bucket. Callers stop the shard before wiping.
 func purgeSnapshot(ctx context.Context, natsURL, project, instanceID string) error {
 	if project == "" || instanceID == "" {
-		return eris.New("PurgeShard: project and instanceID are required")
+		return errors.New("PurgeShard: project and instanceID are required")
 	}
 
-	js, done, err := connectJetStream(natsURL)
+	js, done, err := connectJetStream(ctx, natsURL)
 	if err != nil {
 		return err
 	}
@@ -34,22 +34,39 @@ func purgeSnapshot(ctx context.Context, natsURL, project, instanceID string) err
 
 	bucket := snapshotBucket(project, instanceID)
 	if err := js.DeleteObjectStore(ctx, bucket); err != nil && !errors.Is(err, jetstream.ErrBucketNotFound) {
-		return eris.Wrapf(err, "delete snapshot bucket %s", bucket)
+		return fmt.Errorf("delete snapshot bucket %s: %w", bucket, err)
 	}
 
 	return nil
 }
 
-func connectJetStream(natsURL string) (jetstream.JetStream, func(), error) {
-	nc, err := nats.Connect(natsURL)
+func connectJetStream(ctx context.Context, natsURL string) (jetstream.JetStream, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	var opts []nats.Option
+
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, nil, context.DeadlineExceeded
+		}
+
+		if remaining < nats.DefaultTimeout {
+			opts = append(opts, nats.Timeout(remaining))
+		}
+	}
+
+	nc, err := nats.Connect(natsURL, opts...)
 	if err != nil {
-		return nil, nil, eris.Wrapf(err, "connect to NATS at %s", natsURL)
+		return nil, nil, fmt.Errorf("connect to NATS at %s: %w", natsURL, err)
 	}
 
 	js, err := jetstream.New(nc)
 	if err != nil {
 		nc.Close()
-		return nil, nil, eris.Wrap(err, "create jetstream context")
+		return nil, nil, fmt.Errorf("create jetstream context: %w", err)
 	}
 
 	return js, nc.Close, nil

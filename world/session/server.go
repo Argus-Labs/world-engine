@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -14,238 +13,13 @@ import (
 
 	"connectrpc.com/connect"
 	"connectrpc.com/validate"
-	"github.com/rs/zerolog"
 	"google.golang.org/protobuf/proto"
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 	"github.com/argus-labs/world-engine/world"
-	worldsync "github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
-
-// Defaults for the zero Options.
-const (
-	// DefaultQueueBytes bounds the unwritten messages one session may hold, in encoded bytes plus
-	// a fixed charge each. It is a memory guard, not the lag signal: a reader that stopped
-	// normally ends by DefaultLagLimit first.
-	DefaultQueueBytes = 4 << 20
-	// DefaultLagLimit is how long a message may wait, queued or mid-write, before its session
-	// ends as lagged.
-	DefaultLagLimit = 5 * time.Second
-	// DefaultTeardownGrace is how long a cancelled session may stay blocked in one write, and how
-	// long a handler that has returned or refused its client may take to finish its stream, before
-	// the response is forced closed.
-	DefaultTeardownGrace = time.Second
-	// DefaultCommandRate and DefaultCommandBurst are the per-identity command rate limit: a
-	// sustained rate per second, and how many commands may arrive at once.
-	DefaultCommandRate  = 120
-	DefaultCommandBurst = 240
-	// DefaultMaxPending is how many commands of one session may wait for a tick before the
-	// session is ended as flooding.
-	DefaultMaxPending = 1024
-	// MinDedupeWindow is the fewest numbers of an identity a server may remember: the window of
-	// the protocol, how far a client's sequence numbers may run ahead of its oldest command
-	// without a reply (FRAME.md, "Stay inside the window"). A shard that remembered fewer could
-	// answer EXPIRED to a client that keeps that rule, for a command it sends again on a new
-	// session, so a server configured with fewer is refused.
-	MinDedupeWindow = 128
-	// DefaultDedupeWindow is how many of an identity's most recent command sequence numbers, and
-	// their replies, the shard remembers.
-	DefaultDedupeWindow = MinDedupeWindow
-	// DefaultRetention is how long the shard remembers the sequence numbers of an identity that
-	// has no session.
-	DefaultRetention = 10 * time.Minute
-	// DefaultMaxMessageBytes is the largest message a client may send: a ClientMessage of Open, a
-	// SubscribeRequest, a SendRequest. It bounds the message as it arrives and again once it is
-	// inflated, so a small compressed body cannot make the shard hold more.
-	//
-	// It is the flow-control window net/http gives a stream of a server such as NewHTTPServer's,
-	// 1 MiB: what a client may have on its way before the shard has read any of it. A message is
-	// held whole to be decoded, and the limit keeps that to what the connection could already make
-	// the shard buffer for the stream. The protocol has no cap of its own on a command's payload,
-	// whose type the game decides, so this is that cap, and the most room the window leaves.
-	DefaultMaxMessageBytes = 1 << 20
-	// compressMinBytes is the size below which a message is sent uncompressed even to a client
-	// that accepts compression: most tick frames are small, and compressing each one costs more
-	// than it saves.
-	compressMinBytes = 1024
-	// readHeaderTimeout bounds how long a connection may take to send its request headers.
-	readHeaderTimeout = 10 * time.Second
-	// connectionProbe is how long an HTTP/2 connection may be silent before it is pinged, how
-	// long the ping may go unanswered, and how long a write to it may make no progress, before
-	// the connection is closed.
-	connectionProbe = 15 * time.Second
-)
-
-// Options configures a Server.
-type Options struct {
-	// Catalog is the shard's bound wire catalog: command bodies are decoded with its codecs, and
-	// a client's hello is checked against it (wire.Catalog.AcceptsClient): the client's protocol
-	// epoch must be the shard's, and its schema hash that of the shard's lock or of an ancestor
-	// of it at that epoch. A client generated from a sibling of the shard's lock, or from a newer
-	// revision of it, is refused. The catalog's schema hash is sent to the client, which may
-	// compare it with its own.
-	Catalog *wire.Catalog
-	// Builder builds the baselines and frames the sessions are sent. The server calls it only
-	// from the methods the tick loop calls.
-	Builder *worldsync.Builder
-	// Authenticator names the sender of every request.
-	Authenticator Authenticator
-	// StreamEpoch is the stream epoch sessions are told in the ServerHello.
-	StreamEpoch uint64
-	// History names the journal the shard's sequence spaces are numbered in: the number a host
-	// draws when it starts a journal from nothing. It is part of every reconnect token, so that
-	// the token of a journal that was wiped and started again names no space of the new one.
-	// Zero is for a shard with no journal: the server then draws a number of its own, so that no
-	// token of one process means anything to the next, which remembers nothing.
-	History uint64
-	// Memory is what the server remembers of its clients' commands. A host whose journal has
-	// recovered the shard passes the memory it rebuilt meanwhile, and the server takes it over.
-	// Nil means an empty one.
-	Memory *Memory
-	// ReserveSpaces returns a block of sequence space numbers, first to first+count-1, that no
-	// earlier call has returned, in this process or in any before it on the same journal: a host
-	// records the end of the block durably before it returns. The block starts at from or above
-	// it: from is one more than the highest number Memory held when the server was made, which a
-	// host whose record of the numbers is older than its journal would otherwise hand out again.
-	// The server calls ReserveSpaces when it starts and whenever a block is used up, from the
-	// handler of the session that needs a number, never from the tick loop. Nil means the numbers
-	// are counted in memory, from above the highest Memory holds, which is right for a shard
-	// whose memory does not outlive the process.
-	ReserveSpaces func(from uint32) (first, count uint32, err error)
-	// TickRate is the shard's tick rate, which sessions are told and the rate limit is counted in.
-	TickRate int
-	// Notices makes the server feed the shard the session signals of [Module]. Set it when the
-	// shard's manifest includes the module: see HasModule.
-	Notices bool
-	// Interest returns the interest of an identity's sessions. Nil means every session sees the
-	// whole shard.
-	Interest func(id world.Identity) worldsync.Interest
-
-	// MaxSessions caps distinct connected identities. Zero leaves the shard
-	// uncapped. A new stream for a connected identity replaces its old one
-	// even at capacity. Other arrivals receive CodeResourceExhausted.
-	MaxSessions int
-
-	// QueueBytes, LagLimit and TeardownGrace are the lag policy. Zero means the default.
-	QueueBytes    int
-	LagLimit      time.Duration
-	TeardownGrace time.Duration
-	// GoodbyeWait is how long the shard waits, after it has told a client that its session is
-	// over, for the client to close its half of the stream: until then the shard ends nothing, so
-	// that the client reads the reason on a stream that is whole (see farewell). A client that
-	// answers closes its half at once; one that does not holds a stream, and no session, for this
-	// long, or for TeardownGrace if that is shorter and the session ended with frames it had not
-	// written or because the shard is stopping. Zero means the default, and a negative value that
-	// the shard does not wait.
-	GoodbyeWait time.Duration
-	// GoodbyeWaiters is how many streams may wait for their clients after a goodbye at once. A
-	// stream that finds no room is ended at once. Zero means the default.
-	GoodbyeWaiters int
-	// RefusalWait is how long a request whose caller the authenticator did not name may take to
-	// arrive before it is refused all the same: a refusal is written once the client has sent
-	// what it sends unasked, so that it reaches the client as a refusal and not as a broken
-	// stream. A caller the shard cannot name holds a stream for at most this long and
-	// TeardownGrace together. Zero means the default.
-	RefusalWait time.Duration
-	// CommandRate is how many commands per second an identity may send, sustained, and
-	// CommandBurst how many it may send at once. Zero means the default; a negative rate turns
-	// the limit off.
-	CommandRate  float64
-	CommandBurst int
-	// MaxPending is how many commands of one session may wait for a tick. Zero means the default.
-	MaxPending int
-	// DedupeWindow is how many recent sequence numbers per identity are remembered with their
-	// replies. Zero means the default. A window below MinDedupeWindow is refused.
-	DedupeWindow int
-	// Retention is how long an identity with no session is remembered. Zero means the default.
-	Retention time.Duration
-	// MaxMessageBytes is the largest message a client may send, encoded and once inflated: see
-	// DefaultMaxMessageBytes. A game whose commands are larger raises it. Zero means the default.
-	MaxMessageBytes int
-
-	// Interceptors are added to the session handlers before the validating interceptor.
-	Interceptors []connect.Interceptor
-	// Log receives the server's own log lines. The zero value discards them.
-	Log zerolog.Logger
-}
-
-func (o *Options) normalize() error {
-	switch {
-	case o.MaxSessions < 0:
-		return errors.New("transport: MaxSessions cannot be negative")
-	case o.Catalog == nil:
-		return errors.New("transport: no catalog")
-	case o.Builder == nil:
-		return errors.New("transport: no builder")
-	case o.Authenticator == nil:
-		return errors.New("transport: no authenticator")
-	case o.TickRate <= 0:
-		return errors.New("transport: no tick rate")
-	}
-
-	o.QueueBytes = orDefault(o.QueueBytes, DefaultQueueBytes)
-	o.LagLimit = orDefault(o.LagLimit, DefaultLagLimit)
-	o.TeardownGrace = orDefault(o.TeardownGrace, DefaultTeardownGrace)
-	o.RefusalWait = orDefault(o.RefusalWait, DefaultRefusalWait)
-	o.GoodbyeWaiters = orDefault(o.GoodbyeWaiters, DefaultGoodbyeWaiters)
-	o.CommandBurst = orDefault(o.CommandBurst, DefaultCommandBurst)
-	o.MaxPending = orDefault(o.MaxPending, DefaultMaxPending)
-	o.DedupeWindow = orDefault(o.DedupeWindow, DefaultDedupeWindow)
-	o.Retention = orDefault(o.Retention, DefaultRetention)
-	o.MaxMessageBytes = orDefault(o.MaxMessageBytes, DefaultMaxMessageBytes)
-
-	if o.DedupeWindow < MinDedupeWindow {
-		return fmt.Errorf("transport: the dedupe window is %d numbers, and clients may have %d commands without "+
-			"a reply (FRAME.md): a window below %d could answer EXPIRED to a client that keeps the protocol",
-			o.DedupeWindow, MinDedupeWindow, MinDedupeWindow)
-	}
-
-	if o.Memory == nil {
-		o.Memory = NewMemory(o.DedupeWindow)
-	}
-
-	// A server that was given no history has no journal behind it, and what it remembers ends
-	// with the process. Its tokens must end with it too: a number that started at 1 again in the
-	// next process would name a space there to a client that kept it from this one.
-	journaled := o.History != 0
-
-	if !journaled {
-		o.History = processHistory()
-	}
-
-	if o.Memory.window != uint64(o.DedupeWindow) {
-		return fmt.Errorf("transport: the memory keeps %d numbers of an identity, and the server is configured for %d",
-			o.Memory.window, o.DedupeWindow)
-	}
-
-	// A history is a journal, and a journal's sequence spaces outlive the process: a number that
-	// was counted again from the memory's highest could be one a client of the process before
-	// still holds the token of, for a space no command of which got into the journal.
-	if journaled && o.ReserveSpaces == nil {
-		return errors.New("transport: Options.History names a journal, whose sequence space numbers " +
-			"Options.ReserveSpaces must reserve")
-	}
-
-	if o.CommandRate == 0 {
-		o.CommandRate = DefaultCommandRate
-	}
-
-	if o.GoodbyeWait == 0 {
-		o.GoodbyeWait = DefaultGoodbyeWait
-	}
-
-	return nil
-}
-
-func orDefault[T int | time.Duration](v, def T) T {
-	if v <= 0 {
-		return def
-	}
-
-	return v
-}
 
 // Server is the session service of one shard: the streams of its connected clients on one side,
 // and on the other the methods through which the tick loop takes their commands and hands back
@@ -270,11 +44,15 @@ type Server struct {
 	lowestSpace uint64
 	// nextSpace is the next sequence space number to hand out and endSpace the one after the last
 	// of the block it is in.
-	nextSpace uint64    // Guarded by mu.
-	endSpace  uint64    // Guarded by mu.
-	inbox     []arrival // Guarded by mu.
-	spare     []arrival // Guarded by mu.
-	closing   bool      // Guarded by mu.
+	nextSpace uint64                            // Guarded by mu.
+	endSpace  uint64                            // Guarded by mu.
+	inbox     []arrival                         // Guarded by mu.
+	spare     []arrival                         // Guarded by mu.
+	closing   bool                              // Guarded by mu.
+	deadlines map[*streamWriteDeadline]struct{} // Guarded by mu.
+	// shutdownGrace is installed by ShutdownWithGrace to clamp teardown during shutdown without
+	// shortening normal-operation Options.TeardownGrace. Zero means use opts.TeardownGrace.
+	shutdownGrace atomic.Int64
 	// reserving serializes the calls of Options.ReserveSpaces.
 	reserving sync.Mutex
 
@@ -294,9 +72,10 @@ func New(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
-		opts:     opts,
-		sessions: make(map[world.Identity]*session),
-		spaces:   make(map[world.Identity]uint32),
+		opts:      opts,
+		sessions:  make(map[world.Identity]*session),
+		spaces:    make(map[world.Identity]uint32),
+		deadlines: make(map[*streamWriteDeadline]struct{}),
 	}
 
 	// A hello that cannot be encoded is found here, not by the first client.
@@ -370,80 +149,6 @@ func (s *Server) reserve() error {
 	return nil
 }
 
-// hello returns the encoded ServerHello of a session that counts its commands in a sequence space.
-func (s *Server) hello(space uint32) ([]byte, error) {
-	hash := s.opts.Catalog.SchemaHash()
-
-	data, err := proto.Marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
-		Hello: &worldv2.ServerHello{
-			ProtocolEpoch:  s.opts.Catalog.Epoch(),
-			SchemaHash:     hash[:],
-			StreamEpoch:    s.opts.StreamEpoch,
-			Status:         worldv2.HelloStatus_HELLO_STATUS_OK,
-			TickRate:       uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
-			ReconnectToken: s.token(space),
-		},
-	}})
-	if err != nil {
-		return nil, fmt.Errorf("transport: encode the hello: %w", err)
-	}
-
-	return data, nil
-}
-
-// processHistory draws the history of a server with no journal: 64 random bits, and never zero.
-func processHistory() uint64 {
-	var raw [8]byte
-
-	for {
-		// crypto/rand.Read does not fail.
-		_, _ = rand.Read(raw[:])
-
-		if history := binary.BigEndian.Uint64(raw[:]); history != 0 {
-			return history
-		}
-	}
-}
-
-// tokenLen is the length of a reconnect token: the journal's history and the number of the
-// sequence space.
-const tokenLen = 8 + 4
-
-// token returns the reconnect token that names a sequence space. A space's number is never handed
-// out twice in one history of a journal, and the history is in the token, so a token names one
-// space for ever: after a restart too, which is what lets a client that kept it go on.
-func (s *Server) token(space uint32) []byte {
-	token := make([]byte, 0, tokenLen)
-	token = binary.BigEndian.AppendUint64(token, s.opts.History)
-
-	return binary.BigEndian.AppendUint32(token, space)
-}
-
-// tokenIs reports whether a client's reconnect token names the sequence space.
-func (s *Server) tokenIs(token []byte, space uint32) bool {
-	return len(token) == tokenLen &&
-		binary.BigEndian.Uint64(token) == s.opts.History && binary.BigEndian.Uint32(token[8:]) == space
-}
-
-// NewHTTPServer returns an HTTP server for handler that speaks HTTP/1.1 and unencrypted HTTP/2,
-// which the session streams need.
-//
-// A connection whose peer is gone without saying so, a phone that left its network, is found by
-// HTTP/2 pings and closed, which ends its sessions. The lag policy alone would not: it ends the
-// session, and the connection under it would stay.
-func NewHTTPServer(handler http.Handler) *http.Server {
-	return &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: readHeaderTimeout,
-		Protocols:         h2cProtocols(),
-		HTTP2: &http.HTTP2Config{
-			SendPingTimeout:  connectionProbe,
-			PingTimeout:      connectionProbe,
-			WriteByteTimeout: connectionProbe,
-		},
-	}
-}
-
 // Handler returns the path the session service is served under and its handler, with
 // authentication in front of it: see identified. A Connect handler also serves gRPC and gRPC-Web.
 func (s *Server) Handler() (string, http.Handler) {
@@ -506,7 +211,9 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.Cl
 		reading = make(chan struct{})
 
 		// From the session's end on, what the client sends is read and dropped, up to a bound.
-		context.AfterFunc(sess.ctx, func() { body.stopAfter(s.dropBytes()) })
+		if body != nil {
+			context.AfterFunc(sess.ctx, func() { body.stopAfter(s.dropBytes()) })
+		}
 
 		s.handlers.Go(func() {
 			defer close(reading)
@@ -518,11 +225,19 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.Cl
 	})
 
 	// The reader must be gone before the handler returns: Connect allows no Receive beside the end
-	// of a stream. Unless the client has closed its half of the stream, it is waiting for the
-	// client's next message, which the request's read deadline releases it from.
+	// of a stream. Unless the client has already closed its half of the stream, it is waiting for
+	// the client's next message, which the request's read deadline releases it from.
 	if reading != nil {
-		if deadline := streamWriteDeadlineFromContext(ctx); deadline != nil && deadline.expireRead() {
-			<-reading
+		select {
+		case <-reading:
+		default:
+			if deadline := streamWriteDeadlineFromContext(ctx); deadline != nil && deadline.expireRead() {
+				<-reading
+			} else if body != nil {
+				_ = body.Close()
+
+				<-reading
+			}
 		}
 	}
 
@@ -581,11 +296,21 @@ func (s *Server) subscribe(
 	return s.serve(ctx, req.Msg.GetHello(), stream.Send, func(*session) <-chan struct{} { return nil })
 }
 
+// teardownGrace returns the active write-teardown grace: the shutdown override once Shutdown
+// installs a shorter one, otherwise Options.TeardownGrace.
+func (s *Server) teardownGrace() time.Duration {
+	if g := time.Duration(s.shutdownGrace.Load()); g > 0 {
+		return g
+	}
+
+	return s.opts.TeardownGrace
+}
+
 // leave tells the stream's deadline that its handler is returning: Connect writes the stream's end
 // next, and a client that does not read must not be able to hold the handler in that write.
 func (s *Server) leave(ctx context.Context) {
 	if deadline := streamWriteDeadlineFromContext(ctx); deadline != nil {
-		deadline.leave(s.opts.TeardownGrace)
+		deadline.leave(s.teardownGrace())
 	}
 }
 
@@ -661,8 +386,18 @@ func (s *Server) serve(
 	// itself, however long that takes a busy machine: forcing it would cost its client the status
 	// that says why it ended. The write of that status is watched from the handler's return.
 	if deadline := streamWriteDeadlineFromContext(ctx); deadline != nil {
+		s.mu.Lock()
+		s.deadlines[deadline] = struct{}{}
+		s.mu.Unlock()
+
+		defer func() {
+			s.mu.Lock()
+			delete(s.deadlines, deadline)
+			s.mu.Unlock()
+		}()
+
 		stop := context.AfterFunc(sess.ctx, func() {
-			deadline.expireWrites(s.opts.TeardownGrace, sess.blockedSince)
+			deadline.expireWrites(s.teardownGrace(), sess.blockedSince)
 		})
 		defer stop()
 	}
@@ -684,9 +419,50 @@ func (s *Server) serve(
 	// loop now, and not when the handler returns, which may be a while. A client that answers a
 	// goodbye is told why first, and its half of the stream is waited for.
 	s.retire(sess)
-	s.farewell(sess, send, clientDone)
+	s.farewell(ctx, sess, send, clientDone)
 
 	return err
+}
+
+// tokenLen is the length of a reconnect token: the journal's history and the number of the
+// sequence space.
+const tokenLen = 8 + 4
+
+// hello returns the encoded ServerHello of a session that counts its commands in a sequence space.
+func (s *Server) hello(space uint32) ([]byte, error) {
+	hash := s.opts.Catalog.SchemaHash()
+
+	data, err := proto.Marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
+		Hello: &worldv2.ServerHello{
+			ProtocolEpoch:  s.opts.Catalog.Epoch(),
+			SchemaHash:     hash[:],
+			StreamEpoch:    s.opts.StreamEpoch,
+			Status:         worldv2.HelloStatus_HELLO_STATUS_OK,
+			TickRate:       uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
+			ReconnectToken: s.token(space),
+		},
+	}})
+	if err != nil {
+		return nil, fmt.Errorf("transport: encode the hello: %w", err)
+	}
+
+	return data, nil
+}
+
+// token returns the reconnect token that names a sequence space. A space's number is never handed
+// out twice in one history of a journal, and the history is in the token, so a token names one
+// space for ever: after a restart too, which is what lets a client that kept it go on.
+func (s *Server) token(space uint32) []byte {
+	token := make([]byte, 0, tokenLen)
+	token = binary.BigEndian.AppendUint64(token, s.opts.History)
+
+	return binary.BigEndian.AppendUint32(token, space)
+}
+
+// tokenIs reports whether a client's reconnect token names the sequence space.
+func (s *Server) tokenIs(token []byte, space uint32) bool {
+	return len(token) == tokenLen &&
+		binary.BigEndian.Uint64(token) == s.opts.History && binary.BigEndian.Uint32(token[8:]) == space
 }
 
 // refuse answers a client the shard cannot serve: an UPDATE_REQUIRED hello that says why, and the
@@ -759,6 +535,12 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 
 	s.mu.Lock()
 
+	var (
+		previous *session
+		space    uint32
+		isNew    bool
+	)
+
 	for {
 		if s.closing {
 			s.mu.Unlock()
@@ -774,7 +556,7 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 			return connect.NewError(connect.CodeCanceled, err)
 		}
 
-		previous := s.sessions[sess.identity]
+		previous = s.sessions[sess.identity]
 		if previous != nil && sess.attempt != 0 && sess.attempt <= previous.attempt &&
 			sess.retryToken == previous.retryToken {
 			s.mu.Unlock()
@@ -789,9 +571,8 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 			return connect.NewError(connect.CodeResourceExhausted, errors.New("shard is at player capacity"))
 		}
 
-		if space, ok := s.spaceFor(sess.identity, hello); ok {
-			sess.space = space
-
+		var ok bool
+		if space, isNew, ok = s.peekSpace(sess.identity, hello); ok {
 			break
 		}
 
@@ -806,16 +587,30 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 		s.mu.Lock()
 	}
 
-	defer s.mu.Unlock()
-
-	data, err := s.hello(sess.space)
+	data, err := s.hello(space)
 	if err != nil {
+		s.mu.Unlock()
+
 		return connect.NewError(connect.CodeInternal, err)
 	}
 
-	sess.enqueue(Message{Data: data}, time.Now(), queueOpening)
+	sess.space = space
 
-	if previous, ok := s.sessions[sess.identity]; ok {
+	if isNew {
+		s.nextSpace++
+		s.spaces[sess.identity] = space
+	}
+
+	// sess is not visible to any other goroutine until inserted into s.sessions and s.inbox below,
+	// so seeding its hello directly avoids nesting sess.mu inside s.mu.
+	sess.queue = append(sess.queue, outbound{msg: Message{Data: data}, at: time.Now()})
+	sess.ready <- struct{}{}
+
+	// Cancel the superseded session under s.mu before publishing sess into s.sessions and s.inbox.
+	// That establishes a happens-before edge between previous.ctx cancellation and the tick loop's
+	// Poll/attach of sess, so the old session cannot publish frames alongside its replacement.
+	// session.end acquires neither s.mu nor sess.mu.
+	if previous != nil {
 		previous.end(errSuperseded)
 	}
 
@@ -823,13 +618,15 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 	s.inbox = append(s.inbox, arrival{kind: arrivalOpen, sess: sess})
 	s.handlers.Add(1)
 	s.stats.opened.Add(1)
+	s.mu.Unlock()
 
 	return nil
 }
 
-// spaceFor returns the sequence space a session of id that opened with hello counts its commands
-// in. It reports false when the session needs a new space and there is no number left to give it:
-// the caller reserves more and asks again. The caller holds s.mu.
+// peekSpace returns the sequence space a session of id that opened with hello counts its commands
+// in, and whether it allocates a new number from the reserved block. It reports ok == false when
+// the session needs a new space and there is no number left to give it: the caller reserves more
+// and asks again. The caller holds s.mu.
 //
 //   - A client that names the space its identity has goes on in it, whichever stream epoch it
 //     names: the shard still remembers its recent numbers, in this process or, brought back by the
@@ -842,20 +639,16 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 // No two client instances of an identity ever count in one space. A number is handed out once,
 // under this lock here and by ReserveSpaces across restarts, and it is told to the session it was
 // handed out for and from then on only to a client that names it: the instance that was told it.
-func (s *Server) spaceFor(id world.Identity, hello *worldv2.ClientHello) (uint32, bool) {
+func (s *Server) peekSpace(id world.Identity, hello *worldv2.ClientHello) (uint32, bool, bool) {
 	if current, known := s.spaces[id]; known && s.tokenIs(hello.GetReconnectToken(), current) {
-		return current, true
+		return current, false, true
 	}
 
 	if s.nextSpace >= s.endSpace {
-		return 0, false
+		return 0, false, false
 	}
 
-	made := uint32(s.nextSpace) //nolint:gosec // below endSpace, which is at most MaxSpace+1
-	s.nextSpace++
-	s.spaces[id] = made
-
-	return made, true
+	return uint32(s.nextSpace), true, true //nolint:gosec // below endSpace, which is at most MaxSpace+1
 }
 
 // retire ends sess, removes it from the registry unless a newer session has already replaced it,
@@ -923,11 +716,25 @@ func (s *Server) Sessions() int {
 // call on. What each session's queue holds is written first, so a client receives every frame of
 // every tick the shard ran, in order, before its stream ends with CodeUnavailable; a session
 // still writing when ctx ends is cut off. Shutdown returns at the latest Options.TeardownGrace
-// and a second after ctx ends: a cut-off session's blocked write is forced to fail after the
-// grace.
+// plus a bounded cushion (up to a second) after ctx ends: a cut-off session's blocked write is
+// forced to fail after the grace.
 //
 // Call it when the tick loop has stopped, and shut the HTTP server down after it.
 func (s *Server) Shutdown(ctx context.Context) error {
+	return s.ShutdownWithGrace(ctx, s.opts.TeardownGrace)
+}
+
+// ShutdownWithGrace is [Server.Shutdown] with a shutdown-only teardown grace. When grace is
+// positive and shorter than Options.TeardownGrace, cut-off sessions and final stream writes use
+// grace while normal-operation teardowns (such as supersede and lag) keep Options.TeardownGrace
+// for the entire lifetime of the server.
+func (s *Server) ShutdownWithGrace(ctx context.Context, grace time.Duration) error {
+	if grace <= 0 || grace > s.opts.TeardownGrace {
+		grace = s.opts.TeardownGrace
+	}
+
+	s.shutdownGrace.Store(int64(grace))
+
 	s.mu.Lock()
 	s.closing = true
 
@@ -956,19 +763,38 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 
 	// Out of time: cut the sessions off, which the write deadline enforces on blocked writers,
-	// and the streams that wait for their clients after a goodbye.
+	// and the streams that wait for their clients after a goodbye. Also tighten any deadline
+	// already armed with a longer normal-operation TeardownGrace.
 	s.mu.Lock()
 	for _, sess := range s.sessions {
 		sess.end(errClosing)
 	}
+
+	deadlines := make([]*streamWriteDeadline, 0, len(s.deadlines))
+	for d := range s.deadlines {
+		deadlines = append(deadlines, d)
+	}
 	s.mu.Unlock()
 
+	for _, d := range deadlines {
+		d.shorten(grace)
+	}
+
 	s.byes.cutOff()
+
+	// Keep at least a small scheduling cushion so tiny graces (e.g. 1 ms) leave room for HTTP/2
+	// stream reset and handler unwind without reporting false shutdown timeouts.
+	const minShutdownCushion = 100 * time.Millisecond
+
+	cushion := min(max(grace, minShutdownCushion), time.Second)
+
+	timer := time.NewTimer(grace + cushion)
+	defer timer.Stop()
 
 	select {
 	case <-done:
 		return nil
-	case <-time.After(s.opts.TeardownGrace + time.Second):
+	case <-timer.C:
 		return fmt.Errorf("transport: sessions are still open after the shutdown deadline: %w", ctx.Err())
 	}
 }

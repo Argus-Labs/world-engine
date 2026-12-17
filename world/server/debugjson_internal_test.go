@@ -1,6 +1,7 @@
 package server
 
 import (
+	stdjson "encoding/json"
 	"math"
 	"reflect"
 	"testing"
@@ -96,4 +97,29 @@ func TestAppendJSONRefusesWhatStateCannotHold(t *testing.T) {
 	got, err := appendJSON(nil, reflect.ValueOf(struct{ Nothing *int }{}))
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"Nothing":null}`, string(got))
+}
+
+// TestAppendStringMatchesStdlibEscaping verifies our zero-alloc JSON string escaper matches
+// encoding/json on ASCII, control bytes, HTML characters, line separators, Unicode and invalid UTF-8.
+func TestAppendStringMatchesStdlibEscaping(t *testing.T) {
+	t.Parallel()
+
+	inputs := []string{
+		"",
+		"plain ascii 123",
+		`quote " and backslash \`,
+		"line\nfeed\rcarriage\ttab\bback\fform\x00nul\x1fus",
+		"<script>&</script>",
+		"unicode: 日本語 🚀",
+		"separators:\u2028and\u2029end",
+		"invalid utf8: \xff\xfe\x80",
+	}
+
+	for _, in := range inputs {
+		want, err := stdjson.Marshal(in)
+		require.NoError(t, err)
+
+		got := appendString(nil, in)
+		assert.Equal(t, string(want), string(got), "input %q", in)
+	}
 }

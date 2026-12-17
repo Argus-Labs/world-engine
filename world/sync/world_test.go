@@ -305,22 +305,22 @@ type testWorld struct {
 	seq map[world.Identity]uint64
 }
 
-func newWorld(t testing.TB, opts ...sync.Option) *testWorld {
-	t.Helper()
+func newWorld(tb testing.TB, opts ...sync.Option) *testWorld {
+	tb.Helper()
 
 	shard, err := world.New(testModule())
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	builder, err := sync.NewBuilder(shard, catalog, opts...)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
-	return &testWorld{t: t, shard: shard, catalog: catalog, builder: builder, seq: make(map[world.Identity]uint64)}
+	return &testWorld{t: tb, shard: shard, catalog: catalog, builder: builder, seq: make(map[world.Identity]uint64)}
 }
 
 // typeID returns the type ID of the registered type T.

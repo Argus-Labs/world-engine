@@ -5,9 +5,16 @@ toolchains:
   default: 'system'
 
 tasks:
+  vet-integration:
+    description: 'Vet integration-tagged World CLI tests so build-tagged code cannot rot'
+    command: 'go vet -tags integration ./...'
+    inputs: ['**/*.go', '/go.mod', '/go.sum', '/.prototools', 'moon.yml']
+    options:
+      runInCI: true
   lint:
     description: 'Lint the World CLI'
     command: 'golangci-lint run --timeout 10m ./...'
+    deps: ['vet-integration']
     inputs: ['**/*.go', '/go.mod', '/go.sum', '/.prototools', '.golangci.yaml', 'moon.yml']
     options:
       runInCI: true

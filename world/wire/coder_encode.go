@@ -157,6 +157,7 @@ func (c *coder) appendList(b []byte, num uint32, p unsafe.Pointer) []byte {
 	at := list.MethodByName(methodAt)
 	tmp := c.elem.scratch()
 	index := reflect.New(reflect.TypeFor[int]()).Elem()
+	args := []reflect.Value{index}
 
 	start := 0
 	if c.elem.packable() {
@@ -165,7 +166,7 @@ func (c *coder) appendList(b []byte, num uint32, p unsafe.Pointer) []byte {
 
 	for i := range n {
 		index.SetInt(int64(i))
-		tmp.Elem().Set(at.Call([]reflect.Value{index})[0])
+		tmp.Elem().Set(at.Call(args)[0])
 
 		if c.elem.packable() {
 			b = c.elem.pack(b, tmp.UnsafePointer())

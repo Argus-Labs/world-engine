@@ -15,6 +15,8 @@ const (
 	gameServiceHealthInterval = 2 * time.Second
 	gameServiceHealthTimeout  = 3 * time.Second
 	gameServiceHealthRetries  = 15
+
+	restartPolicyUnlessStopped = container.RestartPolicyMode("unless-stopped")
 )
 
 // GameServiceContainerName returns the container name for a [[services]] entry.
@@ -84,7 +86,7 @@ func buildBaseGameService(cfg *Config, svc worldtoml.GameService) Service {
 		Labels:      Labels(cfg.WorldToml.Project, RoleService, "", svc.ID),
 		NetworkMode: container.NetworkMode(NetworkName(cfg.WorldToml.Project)),
 		// Platform pieces come back from a crash; an explicit stop still sticks.
-		RestartPolicy: container.RestartPolicy{Name: "unless-stopped"},
+		RestartPolicy: container.RestartPolicy{Name: restartPolicyUnlessStopped},
 	}
 
 	if len(svc.Ports) > 0 {
@@ -143,15 +145,8 @@ func buildGameServiceEnv(cfg *Config, svc worldtoml.GameService) []string {
 		merged["POSTGRES_DB"] = cfg.WorldToml.Project
 	}
 
-	keys := make([]string, 0, len(merged))
-	for k := range merged {
-		keys = append(keys, k)
-	}
-
-	slices.Sort(keys)
-
 	env := make([]string, 0, len(merged))
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(merged)) {
 		env = append(env, fmt.Sprintf("%s=%s", k, merged[k]))
 	}
 

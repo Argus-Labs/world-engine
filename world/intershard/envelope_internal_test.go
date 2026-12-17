@@ -3,7 +3,9 @@ package intershard
 import (
 	"bytes"
 	"reflect"
+	"strings"
 	"testing"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/stretchr/testify/require"
@@ -187,4 +189,122 @@ func TestMarkKeys(t *testing.T) {
 		_, found := parseMarkKey(bad)
 		require.False(t, found, bad)
 	}
+}
+
+func TestDeadFromAndTruncateHeader(t *testing.T) {
+	t.Parallel()
+
+	to, err := parseAddress("example.west")
+	require.NoError(t, err)
+
+	require.Equal(t, "example.east", deadFrom(to, "example.west.inbox.example.east"))
+	require.Equal(t, "unknown", deadFrom(to, "example.west.inbox."))
+	require.Equal(t, "unknown", deadFrom(to, "example.other.inbox.example.east"))
+	require.Equal(t, "unknown", deadFrom(to, "example.west.inbox.bad..sender"))
+	require.Equal(t, "unknown", deadFrom(to, "example.west.inbox.bad.*"))
+	require.Equal(t, "unknown", deadFrom(to, "example.west.inbox.bad.>"))
+	require.Equal(t, "unknown", deadFrom(to, "example.west.inbox.bad sender"))
+
+	// Multi-byte UTF-8 truncation must land on a rune boundary.
+	text := strings.Repeat("é", 20) // 40 bytes (2 bytes per rune)
+	trimmed := truncateHeader(text, 7)
+	require.Len(t, trimmed, 6)
+	require.True(t, utf8.ValidString(trimmed))
+	require.Equal(t, "abc", truncateHeader("abc", 10))
+}
+
+func TestCarryResetAndGiveBackRestoresVerdict(t *testing.T) {
+	t.Parallel()
+
+	l := &Link{
+		pending: make(map[markKey]world.OutboxID),
+		queue:   make(chan *delivery, 4),
+	}
+
+	d1 := &delivery{verdict: verdictTake, inputs: 2}
+	d2 := &delivery{verdict: verdictRepeat, priorVerdict: verdictTake, owed: true, dead: DeadAborted, detail: "owed"}
+	d3 := &delivery{verdict: verdictMark}
+
+	l.batch.items = []*delivery{d1, d2}
+	l.carry = []*delivery{d3}
+	l.giveBack()
+
+	require.Equal(t, 0, l.carryHead)
+	require.Equal(t, []*delivery{d1, d2, d3}, l.carry)
+	require.Equal(t, 0, d1.inputs)
+	require.Equal(t, verdictTake, d2.verdict)
+	require.Equal(t, verdict(0), d2.priorVerdict)
+	require.False(t, d2.owed)
+	require.Empty(t, d2.dead)
+	require.Empty(t, d2.detail)
+
+	// Popping all items resets carry to len 0 while preserving its backing capacity.
+	capBefore := cap(l.carry)
+	require.Same(t, d1, l.next())
+	require.Same(t, d2, l.next())
+	require.Same(t, d3, l.next())
+	require.Nil(t, l.next())
+	require.Equal(t, 0, l.carryHead)
+	require.Empty(t, l.carry)
+	require.Equal(t, capBefore, cap(l.carry))
+}
+
+func TestGiveBackDoesNotUnburyReturnedDelivery(t *testing.T) {
+	t.Parallel()
+
+	l := &Link{
+		pending: map[markKey]world.OutboxID{},
+		marks:   map[markKey]world.OutboxID{},
+		owed:    map[owedID]Debt{},
+		queue:   make(chan *delivery, 4),
+	}
+	l.opts.MaxInboundPerTick = 8
+
+	key := markKey{sender: "world.east", history: 7}
+	id := world.OutboxID{Tick: 5, Seq: 1}
+
+	// An earlier aborted tick raised the mark and recorded the dead letter as owed.
+	l.marks[key] = id
+	l.owed[owedID{key: key, id: id}] = Debt{Tick: 9, Reason: string(DeadAborted)}
+
+	// A repeat copy arrives with verdictTake (examined before the mark committed).
+	d := &delivery{verdict: verdictTake, key: key, id: id, signal: &Arrived{}, body: &struct{}{}}
+	l.queue <- d
+
+	require.Empty(t, l.admitDeliveries(nil))
+	require.Equal(t, verdictRepeat, d.verdict)
+	require.True(t, d.owed)
+
+	// That tick commits, Durable hands d to the acknowledger, and after publishing the owed dead
+	// letter the acknowledger returns d as verdictBuried.
+	l.settle(10, nil)
+	l.returned.push(d)
+	l.carry = l.returned.take(l.carry)
+
+	require.Len(t, l.admitDeliveries(nil), 1, "Buried signal should be admitted")
+	require.Equal(t, verdictBuried, d.verdict)
+
+	// If the tick carrying the Buried signal halts, giveBack must keep verdictBuried rather than
+	// restoring the stale priorVerdict from the earlier committed tick.
+	l.giveBack()
+	require.Equal(t, verdictBuried, d.verdict)
+
+	again := l.admitDeliveries(nil)
+
+	require.Equal(t, verdictBuried, d.verdict)
+	require.Len(t, again, 1, "Buried signal must be offered again on retry")
+
+	// Also verify direct returned.push clears any stale priorVerdict even if settle was bypassed.
+	d2 := &delivery{
+		verdict: verdictRepeat, priorVerdict: verdictTake, owed: true,
+		key: key, id: id, signal: &Arrived{}, body: &struct{}{},
+	}
+	l.returned.push(d2)
+	l.carry = l.returned.take(l.carry)
+	l.batch = admitted{}
+
+	require.Len(t, l.admitDeliveries(nil), 1)
+	l.giveBack()
+	require.Equal(t, verdictBuried, d2.verdict)
+	require.Len(t, l.admitDeliveries(nil), 1)
 }

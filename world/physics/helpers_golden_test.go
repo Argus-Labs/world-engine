@@ -231,8 +231,8 @@ func goldenWhere(want, got []string, i int) string {
 
 // requireSameTrace fails the test, naming the first differing tick, unless got is the trace want.
 // what says which two traces are compared, and hint, if any, what to do about a difference.
-func requireSameTrace(t testing.TB, want, got []string, what, hint string) {
-	t.Helper()
+func requireSameTrace(tb testing.TB, want, got []string, what, hint string) {
+	tb.Helper()
 
 	diff := goldenDiff(want, got)
 	if diff == "" {
@@ -243,5 +243,5 @@ func requireSameTrace(t testing.TB, want, got []string, what, hint string) {
 		diff += "\n" + hint
 	}
 
-	require.Fail(t, what+": "+diff)
+	require.Fail(tb, what+": "+diff)
 }

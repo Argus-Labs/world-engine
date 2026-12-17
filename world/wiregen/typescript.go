@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/goccy/go-json"
 	"google.golang.org/protobuf/proto"
@@ -53,16 +54,21 @@ export type Payloads = {`)
 		tsMessage(&b, pkg, m)
 	}
 
+	projectExpr, err := tsProject(project)
+	if err != nil {
+		return err
+	}
+
 	fmt.Fprintf(&b, `};
 
-export const project = { shardId: %q, gameId: %q, authUrl: %q };
+export const project = %s;
 
 export function connect(options: ConnectOptions) {
   return openShard(options, {
     protocolEpoch: %d,
     schemaHash: %q,
     descriptor: %q,
-`, project.ShardID, project.GameID, project.AuthURL, r.Lock.Epoch,
+`, projectExpr, r.Lock.Epoch,
 		base64.StdEncoding.EncodeToString(hash[:]), base64.StdEncoding.EncodeToString(raw))
 
 	if err := tsFieldLimits(&b, schema, r.Lock); err != nil {
@@ -113,6 +119,40 @@ export function connect(options: ConnectOptions) {
 	}
 
 	return r.addClient(file)
+}
+
+// tsProject formats a ClientProject object literal using valid JSON/TypeScript string literals.
+func tsProject(project ClientProject) (string, error) {
+	shardID, err := tsString(project.ShardID)
+	if err != nil {
+		return "", fmt.Errorf("encode shardId: %w", err)
+	}
+
+	gameID, err := tsString(project.GameID)
+	if err != nil {
+		return "", fmt.Errorf("encode gameId: %w", err)
+	}
+
+	authURL, err := tsString(project.AuthURL)
+	if err != nil {
+		return "", fmt.Errorf("encode authUrl: %w", err)
+	}
+
+	return fmt.Sprintf("{ shardId: %s, gameId: %s, authUrl: %s }", shardID, gameID, authURL), nil
+}
+
+// tsString encodes s as a valid JSON/TypeScript double-quoted string literal without HTML escaping.
+func tsString(s string) (string, error) {
+	var buf bytes.Buffer
+
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(s); err != nil {
+		return "", err
+	}
+
+	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
 // Names include their complete path so a nested wrapper cannot shadow another type.

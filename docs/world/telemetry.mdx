@@ -14,19 +14,20 @@ The host reads the variables of package `internal/telemetry`:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | none | Where metrics go. Metrics are exported only when it is set, and never to the traces endpoint. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Trace collector. Leave both trace endpoints unset to disable export. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Trace collector (`http://`, `https://`, or bare `host:port`). Leave both trace endpoints unset to disable export. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | none | A non-empty value overrides the generic trace endpoint. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | | Headers for the collector, such as an ingestion key |
 | `OTEL_TRACE_SAMPLE_RATE` | `1.0` | The share of ticks traced, from `0.0` to `1.0` |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error` (unset or empty uses `info`; unsupported levels such as `fatal`, `panic` or `disabled` abort startup) |
 | `LOG_FORMAT` | `json` | `json`, or `pretty` for a terminal |
 
 If you previously relied on the default in-cluster collector, set the trace
 endpoint explicitly before upgrading. Metrics still need their own endpoint.
 
-An endpoint is a `host:port`, sent in plaintext, or a URL. `https://` turns on TLS.
+An endpoint is a bare `host:port`, sent in plaintext, or an `http://` or `https://` URL with a
+host (`https://` turns on TLS; unsupported schemes such as `grpc://` abort startup).
 `OTEL_EXPORTER_OTLP_INSECURE`, and its `_TRACES_` and `_METRICS_` forms, choose plaintext or TLS for
-a `host:port`. `world start` turns tracing off and logs in the `pretty` format.
+a `host:port` and are ignored for URLs. `world start` turns tracing off and logs in the `pretty` format.
 `world dev` sends traces only if you supply a collector. With `world dev --json`,
 the ready event goes to stdout and logs go to stderr.
 

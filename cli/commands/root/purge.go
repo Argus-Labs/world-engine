@@ -2,8 +2,7 @@ package root
 
 import (
 	"context"
-
-	"github.com/rotisserie/eris"
+	"fmt"
 
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
@@ -36,7 +35,7 @@ func (c *PurgeCmd) Run(ctx context.Context) error {
 		)
 	})
 	if err != nil {
-		return eris.Wrap(err, "purge world")
+		return fmt.Errorf("purge world: %w", err)
 	}
 
 	printer.Notificationln("(all state wiped)")

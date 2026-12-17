@@ -1,91 +1,13 @@
 package journal
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"slices"
+	"time"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/wire"
 )
-
-var (
-	// ErrNoSnapshot reports a storage that holds snapshots none of which can be loaded, or a log
-	// with records and no snapshot to replay them from. A journal writes a snapshot before its
-	// first record, so this is damaged storage, and starting the shard afresh would drop its
-	// history.
-	ErrNoSnapshot = errors.New("journal: no usable snapshot")
-	// ErrConfigMismatch reports a log or snapshot written under another tick rate or genesis
-	// time than the shard's. It is another shard's storage, or the shard's options changed.
-	ErrConfigMismatch = errors.New("journal: written under another tick rate or genesis time")
-	// ErrBuildMismatch reports, under Options.Strict or during versioned recovery, a record from a build
-	// whose schema hash, config hash or simulation version differs from this one.
-	ErrBuildMismatch = errors.New("journal: written by another build")
-	// ErrDigest reports a snapshot that loaded into a state with another digest than the one it
-	// was written at: the snapshot does not hold the state its shard had.
-	ErrDigest = errors.New("journal: a snapshot does not load to the state it was written at")
-	// ErrPruned reports a Replay of ticks the storage no longer holds the snapshot or the records
-	// for: retention dropped them. See Options.KeepSnapshots.
-	ErrPruned = errors.New("journal: the ticks asked for are no longer in storage")
-	// ErrPastEnd reports a Replay asked to go beyond the last tick the log holds.
-	ErrPastEnd = errors.New("journal: the log ends before the tick asked for")
-	// ErrSimVersion reports a Recover, by a build that knows its simulation version
-	// (Options.SimVersion), of a log whose unapplied history another version wrote: records after
-	// the snapshot the recovery starts from, which this build would run in place of the build
-	// that wrote them. The error is a *SimVersionError, whose message says what to do.
-	ErrSimVersion = errors.New("journal: the log holds history another simulation version has to replay")
-	// ErrLockRevision reports a stored snapshot written under a world.lock revision that is
-	// not in the history of this build's lock: the lock that wrote it was generated separately
-	// from this build's (a sibling, which may give one type ID to another type of the same
-	// shape), or descends from it. Nothing in the state tells such a snapshot apart, so it is
-	// not loaded, and the recovery or replay stops.
-	ErrLockRevision = errors.New("journal: a snapshot was written under a lock this build's lock does not descend from")
-	// ErrOpenTail reports a Replay that reached the log's last record, found no outcome of its
-	// tick after it (neither the tick's commit record nor the markers of a halt), and saw the tick
-	// abort. A record is logged before its tick runs and the marker of an abort after, so this is
-	// what a process leaves that stopped in between, and the log of a shard that is running such
-	// a tick. It is not a divergence: the log says nothing the replay contradicts. Every tick
-	// before that one was reproduced, the tick itself is counted in none of the Checks, and a
-	// recovery of the storage runs the tick again and logs how it ends. The error wraps the
-	// abort.
-	ErrOpenTail = errors.New("journal: the log's last tick aborts, and the log ends before saying how the tick ended")
-	// ErrLoggedReply marks a reply restored from a legacy commit record when replaying
-	// another build's tick. The record carries the code and message but no Go error.
-	ErrLoggedReply = errors.New("journal: reply restored from a legacy commit record")
-)
-
-// SimVersionError is the error Recover returns when the history it would replay was written by
-// another simulation version. It matches ErrSimVersion. Recover has replayed and written nothing.
-//
-// The way through is the one an upgrade takes: start the build that wrote the history on the same
-// storage, let it recover and stop it cleanly. Its stop writes a snapshot, after which the log
-// holds nothing to replay, and a build of any version may start from a snapshot.
-type SimVersionError struct {
-	// Tick is the first tick after the snapshot whose record another version wrote, and Snapshot
-	// the tick of the snapshot the recovery would start from.
-	Tick     world.TickNum
-	Snapshot world.TickNum
-	// Logged is the version that wrote the record, and Running this build's. A zero Logged is a
-	// build that did not know its version.
-	Logged  [32]byte
-	Running [32]byte
-}
-
-// Error implements error.
-func (e *SimVersionError) Error() string {
-	return fmt.Sprintf(
-		"journal: tick %d, after the snapshot of tick %d, was logged by simulation version %x and this "+
-			"build is version %x: a build replays only the history it wrote. Start the build that wrote "+
-			"the log on this storage, let it recover and stop it cleanly, which writes a snapshot that "+
-			"leaves nothing to replay; then start this build",
-		e.Tick, e.Snapshot, e.Logged[:8], e.Running[:8],
-	)
-}
-
-// Is makes [errors.Is] match ErrSimVersion.
-func (e *SimVersionError) Is(target error) bool {
-	return target == ErrSimVersion
-}
 
 // Recovery is what Recover found and did.
 type Recovery struct {
@@ -119,29 +41,6 @@ type Recovery struct {
 	Halt *Halt
 }
 
-// Checks counts the ticks a recovery or a replay ran by how each was checked against the log.
-// Every tick it ran is in exactly one of them; a tick that diverged is in none, since the run
-// stops there.
-type Checks struct {
-	// Verified ticks were run by the build that wrote them, and reached the digest the log records
-	// for the state after them. Any replies saved in a legacy commit record matched too.
-	Verified int
-	// Reconstructed ticks were run by the build that wrote them, and the log holds no outcome to
-	// check them against: the log's last record when the process that wrote it stopped before
-	// its commit record. A recovery runs such a tick again as a live tick (Recovery.Rerun).
-	Reconstructed int
-	// Unverified ticks were written by another build, one with another schema hash, config hash or
-	// simulation version, and were run without checking their digests or their replies: another
-	// build's outcomes are not this build's to compare. Legacy replies replace the computed
-	// replies (ErrLoggedReply). Options.Strict refuses these ticks instead.
-	Unverified int
-}
-
-// Ticks returns how many ticks were run: the three counts together.
-func (c Checks) Ticks() int {
-	return c.Verified + c.Reconstructed + c.Unverified
-}
-
 // SkippedSnapshot is a stored snapshot that could not be loaded.
 type SkippedSnapshot struct {
 	Tick world.TickNum
@@ -154,67 +53,11 @@ type Halt struct {
 	Inputs []world.Input
 }
 
-// hooks lets tests reach into a recovery: see export_test.go.
-type hooks struct {
-	// source wraps the decoded snapshot before the shard loads it.
-	source func(world.StateSource) world.StateSource
-	// skip turns off invalidations a replay owes history.
-	skip skipInvalidation
-	// trustSnapshot turns off the check of a loaded snapshot against its recorded digest.
-	trustSnapshot bool
-	// trustLog turns off the checks of replayed ticks against the log's digests.
-	trustLog bool
-}
-
-// replayer runs logged ticks through the engine and checks them against the log.
-type replayer struct {
-	j     *Journal
-	eng   engine
-	hooks hooks
-	// schema and config are the hashes of this build, and simVersion its simulation version or
-	// zero: a record written under others cannot be checked.
-	schema     [32]byte
-	config     [32]byte
-	simVersion [32]byte
-	inputs     []world.Input
-
-	// checks counts the ticks run from countFrom on.
-	checks    Checks
-	countFrom world.TickNum
-	skipped   []SkippedSnapshot
-	// lastRecord is the highest tick of the records a recovery read, committed or not.
-	lastRecord uint64
-}
-
-func (j *Journal) replayer(sim *world.World, types *inputTable) *replayer {
-	return &replayer{
-		j:     j,
-		eng:   engine{shard: sim, types: types, skip: j.hooks.skip},
-		hooks: j.hooks, schema: j.catalog.SchemaHash(), config: ConfigHash(sim, j.opts.ModuleConfig),
-		simVersion: j.opts.SimVersion,
-	}
-}
-
-func (j *Journal) genesis() int64 {
-	if j.opts.World.Genesis.IsZero() {
-		return 0
-	}
-
-	return j.opts.World.Genesis.UnixNano()
-}
-
-// sameBuild reports whether a segment was written by a build that computes what this one does:
-// the same schema and config hashes, and the same simulation version when this build knows its
-// own.
-func (p *replayer) sameBuild(h *segmentHeader) bool {
-	return h.schema == p.schema && h.config == p.config && (p.simVersion == [32]byte{} || h.simVersion == p.simVersion)
-}
-
 // fence refuses a recovery from the snapshot of tick snapshot when a record after it, which the
 // recovery would run, was written by another simulation version. It reads the log and changes
 // nothing. A tick that halted the shard is not run, only reported, and is let through: the build
 // that fixes what made it abort is the build an operator starts next.
-func (p *replayer) fence(view *logView, snapshot uint64) error {
+func (p *replayer) fence(ctx context.Context, view *logView, snapshot uint64) error {
 	if p.simVersion == [32]byte{} {
 		return nil
 	}
@@ -222,7 +65,7 @@ func (p *replayer) fence(view *logView, snapshot uint64) error {
 	torn := view.torn
 	defer func() { view.torn = torn }()
 
-	from, err := view.start(snapshot)
+	from, err := view.start(ctx, snapshot)
 	if err != nil {
 		return err
 	}
@@ -230,7 +73,7 @@ func (p *replayer) fence(view *logView, snapshot uint64) error {
 	groups := view.groups(from)
 
 	for {
-		g, err := groups.read()
+		g, err := groups.read(ctx)
 		if err != nil || g == nil {
 			return err
 		}
@@ -253,255 +96,14 @@ func (p *replayer) fence(view *logView, snapshot uint64) error {
 	}
 }
 
-// loadSnapshot loads the newest stored snapshot that can be loaded, looking only at ticks up to
-// limit when limited is set. It reports false when there is none.
-func (p *replayer) loadSnapshot(limit uint64, limited bool) (envelope, bool, bool, error) {
-	ctx, cancel := p.j.ioContext()
-	defer cancel()
-
-	ticks, err := p.j.storage.Snapshots(ctx)
-	if err != nil {
-		return envelope{}, false, false, fmt.Errorf("journal: list snapshots: %w", err)
-	}
-
-	for _, tick := range slices.Backward(ticks) {
-		if limited && tick > limit {
-			continue
-		}
-
-		env, migrated, err := p.tryLoad(tick)
-		if err == nil {
-			return env, migrated, true, nil
-		}
-
-		if errors.Is(err, ErrConfigMismatch) || errors.Is(err, wire.ErrSchemaMismatch) ||
-			errors.Is(err, ErrLockRevision) {
-			return envelope{}, false, false, fmt.Errorf("journal: snapshot %d: %w", tick, err)
-		}
-
-		p.skipped = append(p.skipped, SkippedSnapshot{Tick: world.TickNum(tick), Err: err})
-	}
-
-	return envelope{}, false, false, nil
-}
-
-// tryLoad loads one stored snapshot into the shard. A snapshot that loads to another digest than
-// the one it was written at is left loaded: the next one tried replaces the whole state, and a
-// recovery that finds none it can use refuses to start (see begin). Any other failure leaves the
-// shard as some earlier load or the caller left it.
-func (p *replayer) tryLoad(tick uint64) (envelope, bool, error) {
-	ctx, cancel := p.j.ioContext()
-	defer cancel()
-
-	data, err := p.j.storage.ReadSnapshot(ctx, tick)
-	if err != nil {
-		return envelope{}, false, err
-	}
-
-	env, err := decodeEnvelope(data)
-	if err != nil {
-		return env, false, err
-	}
-
-	if env.tick != tick {
-		return env, false, fmt.Errorf("%w: the snapshot stored for tick %d is of tick %d", ErrCorrupt, tick, env.tick)
-	}
-
-	if int(env.tickRate) != p.j.opts.World.TickRate || env.genesis != p.j.genesis() {
-		return env, false, ErrConfigMismatch
-	}
-
-	if !slices.Contains(p.j.history, env.revision) {
-		return env, false, fmt.Errorf(
-			"%w: it was written under lock revision %x, which is not in the history of this build's "+
-				"world.lock (revision %x): the two locks were generated separately, or the snapshot's "+
-				"descends from this build's. Start a build whose world.lock was generated from the one "+
-				"that wrote the snapshot",
-			ErrLockRevision, env.revision[:6], p.j.revision[:6],
-		)
-	}
-
-	var (
-		state    *wire.Snapshot
-		migrated bool
-	)
-
-	if env.schema == p.schema {
-		state, err = wire.DecodeState(p.j.catalog, env.state)
-	} else {
-		migrated = true
-
-		var lock *wire.Lock
-
-		lock, err = wire.ParseLock(env.lock)
-		if err == nil {
-			state, err = wire.DecodeStateFrom(p.j.catalog, env.state, lock)
-		}
-	}
-
-	if err != nil {
-		return env, migrated, err
-	}
-
-	var source world.StateSource = state
-	if p.hooks.source != nil {
-		source = p.hooks.source(source)
-	}
-
-	shard := p.eng.shard
-	if err := shard.Load(source); err != nil {
-		return env, migrated, err
-	}
-
-	// The digest of a migrated state is not the one its writer computed: the types differ.
-	if !migrated && !p.hooks.trustSnapshot && shard.Digest() != env.digest {
-		return env, migrated, fmt.Errorf(
-			"%w: snapshot %d loads to digest %016x, and was written at %016x",
-			ErrDigest, tick, shard.Digest(), env.digest,
-		)
-	}
-
-	return env, migrated, nil
-}
-
-// check refuses a group this build must not replay.
-func (p *replayer) check(g *group) error {
-	if int(g.header.tickRate) != p.j.opts.World.TickRate || g.header.genesis != p.j.genesis() {
-		return fmt.Errorf("tick %d: %w", g.tick, ErrConfigMismatch)
-	}
-
-	if p.j.opts.Strict && !p.sameBuild(g.header) {
-		return fmt.Errorf("tick %d: %w", g.tick, ErrBuildMismatch)
-	}
-
-	return nil
-}
-
-// prepare checks that a group is the next tick of the shard and that the shard is in the state
-// the record was written at, and decodes the record's inputs.
-func (p *replayer) prepare(g *group) ([]world.Input, error) {
-	if err := p.check(g); err != nil {
-		return nil, err
-	}
-
-	shard := p.eng.shard
-
-	if want := uint64(shard.TickNum()) + 1; g.tick != want {
-		return nil, fmt.Errorf("%w: the log goes from tick %d to tick %d", ErrCorrupt, want-1, g.tick)
-	}
-
-	if p.verifies(g.header) && g.prevDigest != shard.Digest() {
-		return nil, &DivergenceError{
-			Tick: shard.TickNum(), Want: g.prevDigest, Got: shard.Digest(),
-			Reason: "the state after the tick is not the state the next record was written at",
-		}
-	}
-
-	inputs, err := p.eng.types.decode(p.inputs[:0], g.inputs)
-	p.inputs = inputs
-
-	if err != nil {
-		return nil, fmt.Errorf("tick %d: %w", g.tick, err)
-	}
-
-	return inputs, nil
-}
-
-func (p *replayer) verifies(h *segmentHeader) bool {
-	return !p.hooks.trustLog && p.sameBuild(h)
-}
-
-// step replays one group whose outcome the log holds. It reports whether the tick committed. An
-// error that comes with a committed tick is a divergence found after the tick ran.
-func (p *replayer) step(g *group) (world.TickResult, bool, error) {
-	inputs, err := p.prepare(g)
-	if err != nil {
-		return world.TickResult{}, false, err
-	}
-
-	res, committed, err := p.eng.run(inputs, known{
-		aborts: g.aborts, reset: g.reset, marks: g.marks, closed: true, every: g.header.every,
-		// Nothing follows the record that says how the tick ended: neither its commit record nor
-		// the markers of a halt.
-		open: g.last() && g.unfinished(),
-	})
-	if err != nil || !committed {
-		return res, committed, err
-	}
-
-	checked := g.hasPost && p.verifies(g.header) && p.verifies(g.postHeader)
-
-	if checked && res.Digest != g.post {
-		return res, true, &DivergenceError{
-			Tick: res.Tick, Want: g.post, Got: res.Digest, Reason: "the state after the tick differs",
-		}
-	}
-
-	if err := p.answers(g, &res); err != nil {
-		return res, true, err
-	}
-
-	if res.Tick >= p.countFrom {
-		p.count(g, checked)
-	}
-
-	return res, true, nil
-}
-
-// answers checks saved replies from older version 3 logs. On a different build, restore
-// the recorded answer so a repeated command gets the same reply after recovery.
-func (p *replayer) answers(g *group, res *world.TickResult) error {
-	if len(g.replies) == 0 {
-		return nil
-	}
-
-	checked := p.verifies(g.header) && p.verifies(g.postHeader)
-
-	for i := range g.replies {
-		logged := &g.replies[i]
-
-		if logged.input >= len(res.Replies) {
-			return fmt.Errorf("%w: the commit record of tick %d answers input %d of a tick of %d inputs",
-				ErrCorrupt, res.Tick, logged.input, len(res.Replies))
-		}
-
-		r := &res.Replies[logged.input]
-		if string(r.Code) == string(logged.code) && r.Message == string(logged.message) {
-			continue
-		}
-
-		if checked {
-			return &DivergenceError{
-				Tick: res.Tick,
-				Reason: fmt.Sprintf("the command of input %d, number %d of %s, is answered %s %q, "+
-					"and the log has %s %q", logged.input, r.Seq, r.Sender, r.Code, r.Message, logged.code, logged.message),
-			}
-		}
-
-		r.Code, r.Message, r.Err = world.ReplyCode(logged.code), string(logged.message), nil
-		if r.Code != world.CodeOK {
-			r.Err = ErrLoggedReply
-		}
-	}
-
-	return nil
-}
-
-// count counts a tick that ran from a group: checked says whether its outcome was compared with
-// the log's.
-func (p *replayer) count(g *group, checked bool) {
-	switch {
-	case !p.sameBuild(g.header):
-		p.checks.Unverified++
-	case checked:
-		p.checks.Verified++
-	default:
-		p.checks.Reconstructed++
-	}
-}
-
 // Recover restores sim to the latest recorded state and makes the journal ready to
-// be appended to. It runs once, before anything else is done with the journal.
+// be appended to. Once a recovery succeeds, Recover runs once (later calls return ErrRecovered).
+// If Recover fails, any partially started writer is canceled and awaited for up to
+// Options.IOTimeout, and per-run state is rolled back so the journal remains unrecovered. When
+// that writer stops within the timeout, the journal may be retried, audited, or closed cleanly.
+// If a blocked Storage call keeps the aborted writer running past Options.IOTimeout, Recover
+// refuses subsequent attempts with ErrFailed until that writer finishes, and Close waits for it
+// under ctx before closing Storage.
 //
 // It loads the newest snapshot that can be loaded and replays the log from there to its end,
 // checking every tick against the outcome the log records: its commit record, with the digest and
@@ -530,28 +132,60 @@ func (p *replayer) count(g *group, checked bool) {
 func (j *Journal) Recover(sim *world.World) (Recovery, error) {
 	var rec Recovery
 
-	if j.shard != nil {
+	j.mu.Lock()
+	closed := j.closing
+	stale := j.hasStaleWriter()
+	j.mu.Unlock()
+
+	if closed {
+		return rec, ErrClosed
+	}
+
+	if stale {
+		return rec, fmt.Errorf("%w: previous recovery writer is still running", ErrFailed)
+	}
+
+	if !j.shard.CompareAndSwap(nil, sim) {
 		return rec, ErrRecovered
+	}
+
+	// Re-check under j.mu after binding j.shard so a concurrent Close or a rollbackRecover
+	// finishing right before our CAS cannot be missed.
+	j.mu.Lock()
+	closed = j.closing
+	stale = j.hasStaleWriter()
+	j.mu.Unlock()
+
+	if closed {
+		j.shard.Store(nil)
+		return rec, ErrClosed
+	}
+
+	if stale {
+		j.shard.Store(nil)
+		return rec, fmt.Errorf("%w: previous recovery writer is still running", ErrFailed)
 	}
 
 	types, err := newInputTable(sim.Schema(), j.catalog, j.unbounded)
 	if err != nil {
+		j.shard.Store(nil)
 		return rec, err
 	}
 
 	writerTypes, err := newInputTable(sim.Schema(), j.catalog, j.unbounded)
 	if err != nil {
+		j.shard.Store(nil)
 		return rec, err
 	}
 
-	j.shard, j.types = sim, types
-	j.header = segmentHeader{
+	header := segmentHeader{
 		every:    j.opts.SnapshotEvery,
-		tickRate: uint32(j.opts.World.TickRate), //nolint:gosec // a tick rate
+		tickRate: uint32(j.opts.World.TickRate), //nolint:gosec // validated by world.TickInterval <= MaxTickRate
 		epoch:    j.catalog.Epoch(), genesis: j.genesis(),
 		schema: j.catalog.SchemaHash(), config: ConfigHash(sim, j.opts.ModuleConfig),
 		simVersion: j.opts.SimVersion,
 	}
+	run := newJournalRun(types, header)
 
 	muted := sim.Replaying()
 
@@ -561,19 +195,86 @@ func (j *Journal) Recover(sim *world.World) (Recovery, error) {
 	p := j.replayer(sim, types)
 	p.eng.j = j
 
-	w := &writer{j: j, types: writerTypes}
+	w := &writer{j: j, run: run, types: writerTypes}
 
-	err = j.recover(p, w, &rec)
+	err = j.recover(context.Background(), p, w, &rec)
 	rec.Tick = sim.TickNum()
 	rec.Checks, rec.Replayed, rec.SkippedSnapshots = p.checks, p.checks.Ticks(), p.skipped
+
+	if err != nil {
+		j.rollbackRecover()
+	}
 
 	return rec, err
 }
 
-func (j *Journal) recover(p *replayer, w *writer, rec *Recovery) error {
+// rollbackRecover cancels any writer started during a failed Recover, waits up to
+// Options.IOTimeout for it to exit, and clears per-run state. If a blocked Storage call keeps the
+// writer running past the timeout, its done channel is retained in j.staleDone so Recover refuses
+// concurrent writers and Close waits for it before closing Storage.
+func (j *Journal) rollbackRecover() {
+	var (
+		done   chan struct{}
+		cancel context.CancelFunc
+	)
+
+	j.mu.Lock()
+	if r := j.run; r != nil {
+		r.aborted = true
+		r.pending = nil
+		r.cuts = nil
+		r.checks = nil
+		r.wake = false
+		r.snap = snapshotJob{}
+
+		cancel = r.writerCancel
+		r.writerCancel = nil
+		done = r.done
+
+		j.work.Signal()
+		j.change.Broadcast()
+	}
+	j.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+
+	var staleDone <-chan struct{}
+
+	if done != nil {
+		timer := time.NewTimer(j.opts.IOTimeout)
+
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+			select {
+			case <-done:
+			default:
+				staleDone = done
+			}
+		}
+	}
+
+	j.mu.Lock()
+	j.run = nil
+
+	if staleDone != nil {
+		j.staleDone = staleDone
+	}
+
+	j.started.Store(false)
+	j.change.Broadcast()
+	j.mu.Unlock()
+
+	j.shard.Store(nil)
+}
+
+func (j *Journal) recover(ctx context.Context, p *replayer, w *writer, rec *Recovery) error {
 	shard := p.eng.shard
 
-	view, err := j.view()
+	view, err := j.view(ctx)
 	if err != nil {
 		return err
 	}
@@ -584,13 +285,13 @@ func (j *Journal) recover(p *replayer, w *writer, rec *Recovery) error {
 	}
 
 	if !found {
-		return j.begin(p, w, view, rec)
+		return j.begin(ctx, p, w, view, rec)
 	}
 
 	rec.Snapshot, rec.SnapshotVersion, rec.Migrated = world.TickNum(env.tick), env.simVersion, migrated
 
 	// Before anything is written or replayed: a refused recovery leaves the storage as it was.
-	if err := p.fence(view, env.tick); err != nil {
+	if err := p.fence(ctx, view, env.tick); err != nil {
 		return err
 	}
 
@@ -600,7 +301,7 @@ func (j *Journal) recover(p *replayer, w *writer, rec *Recovery) error {
 
 	j.dropCorruptSnapshots(p.skipped)
 
-	tail, err := p.replayLog(view, env.tick, rec)
+	tail, err := p.replayLog(ctx, view, env.tick, rec)
 	rec.TornBytes = view.torn
 
 	if err != nil {
@@ -613,12 +314,12 @@ func (j *Journal) recover(p *replayer, w *writer, rec *Recovery) error {
 	// be sent to the segment it is in.
 	base := max(uint64(shard.TickNum()), p.lastRecord)
 
-	if err := j.start(w, view, env.tick, base); err != nil {
+	if err := j.start(ctx, w, view, env.tick, base); err != nil {
 		return err
 	}
 
 	// A snapshot of the state the shard was loaded at is in storage already.
-	j.snapTick, j.hasSnap = env.tick, true
+	w.run.snapTick, w.run.hasSnap = env.tick, true
 
 	if tail != nil {
 		if err := j.rerun(p, tail, rec); err != nil {
@@ -626,14 +327,14 @@ func (j *Journal) recover(p *replayer, w *writer, rec *Recovery) error {
 		}
 	}
 
-	ctx, cancel := j.ioContext()
+	syncCtx, cancel := j.ioContext()
 	defer cancel()
 
-	if err := j.Sync(ctx); err != nil {
+	if err := j.Sync(syncCtx); err != nil {
 		return err
 	}
 
-	j.durable = shard.TickNum()
+	w.run.durable = shard.TickNum()
 
 	return nil
 }
@@ -645,7 +346,7 @@ func (j *Journal) recover(p *replayer, w *writer, rec *Recovery) error {
 // A storage with a snapshot in it held something, even when the log after the snapshot is gone:
 // when none loaded, begin refuses before it writes anything. The shard may hold the state of the
 // last one tried by then.
-func (j *Journal) begin(p *replayer, w *writer, view *logView, rec *Recovery) error {
+func (j *Journal) begin(ctx context.Context, p *replayer, w *writer, view *logView, rec *Recovery) error {
 	if n := len(p.skipped); n > 0 {
 		newest := p.skipped[0]
 
@@ -653,7 +354,7 @@ func (j *Journal) begin(p *replayer, w *writer, view *logView, rec *Recovery) er
 			ErrNoSnapshot, n, newest.Tick, newest.Err)
 	}
 
-	first, err := view.groups(0).read()
+	first, err := view.groups(0).read(ctx)
 	if err != nil {
 		return err
 	}
@@ -666,7 +367,7 @@ func (j *Journal) begin(p *replayer, w *writer, view *logView, rec *Recovery) er
 	shard := p.eng.shard
 	tick := uint64(shard.TickNum())
 
-	if err := j.start(w, view, tick, tick); err != nil {
+	if err := j.start(ctx, w, view, tick, tick); err != nil {
 		return err
 	}
 
@@ -676,15 +377,15 @@ func (j *Journal) begin(p *replayer, w *writer, view *logView, rec *Recovery) er
 
 	shard.InvalidateResources()
 
-	ctx, cancel := j.ioContext()
+	syncCtx, cancel := j.ioContext()
 	defer cancel()
 
-	if err := j.Sync(ctx); err != nil {
+	if err := j.Sync(syncCtx); err != nil {
 		return err
 	}
 
 	j.mu.Lock()
-	err = j.snapErr
+	err = w.run.snapErr
 	j.mu.Unlock()
 
 	return err
@@ -693,16 +394,16 @@ func (j *Journal) begin(p *replayer, w *writer, view *logView, rec *Recovery) er
 // start opens the segment this run writes to, above the ones the storage holds, and starts the
 // writer. snapshot is the tick the shard was loaded at, and base the tick of the last record the
 // log holds.
-func (j *Journal) start(w *writer, view *logView, snapshot, base uint64) error {
-	metas, stubs, err := view.metas()
+func (j *Journal) start(ctx context.Context, w *writer, view *logView, snapshot, base uint64) error {
+	metas, stubs, err := view.metas(ctx)
 	if err != nil {
 		return err
 	}
 
-	ctx, cancel := j.ioContext()
+	ioCtx, cancel := j.ioContext()
 	defer cancel()
 
-	ticks, err := j.storage.Snapshots(ctx)
+	ticks, err := j.storage.Snapshots(ioCtx)
 	if err != nil {
 		return fmt.Errorf("journal: list snapshots: %w", err)
 	}
@@ -720,7 +421,7 @@ func (j *Journal) start(w *writer, view *logView, snapshot, base uint64) error {
 	// A stub never held a record, and retention, which goes by what segments hold, would never
 	// get to it.
 	for _, id := range stubs {
-		err := guard(func() error { return j.storage.RemoveSegment(ctx, id) })
+		err := guard(func() error { return j.storage.RemoveSegment(ioCtx, id) })
 		if err != nil {
 			j.report(fmt.Errorf("journal: segment %d was not removed: %w", id, err))
 		}
@@ -732,7 +433,7 @@ func (j *Journal) start(w *writer, view *logView, snapshot, base uint64) error {
 	// and leave a log with a hole. Every earlier segment was synced when the one after it was
 	// started.
 	if last, ok := lastKept(view.ids, stubs); ok {
-		err := guard(func() error { return j.storage.SyncSegment(ctx, last) })
+		err := guard(func() error { return j.storage.SyncSegment(ioCtx, last) })
 		if err != nil {
 			return fmt.Errorf("journal: sync segment %d: %w", last, err)
 		}
@@ -743,15 +444,30 @@ func (j *Journal) start(w *writer, view *logView, snapshot, base uint64) error {
 		id = view.ids[n-1] + 1
 	}
 
-	if err := w.open(id, base); err != nil {
+	if err := w.open(ctx, id, base); err != nil {
 		return err
 	}
 
-	tick := j.shard.TickNum()
-	j.committed, j.durable, j.lastRecord = tick, tick, base
-	j.started.Store(true)
+	tick := j.shard.Load().TickNum()
+	r := w.run
+	r.committed, r.durable, r.lastRecord = tick, tick, base
 
-	go w.loop()
+	writerCtx, writerCancel := context.WithCancel(context.Background())
+
+	j.mu.Lock()
+	if j.closing {
+		j.mu.Unlock()
+		writerCancel()
+
+		return ErrClosed
+	}
+
+	r.writerCancel = writerCancel
+	j.run = r
+	j.started.Store(true)
+	j.mu.Unlock()
+
+	go w.loop(writerCtx)
 
 	return nil
 }
@@ -776,8 +492,8 @@ func (j *Journal) dropCorruptSnapshots(skipped []SkippedSnapshot) {
 // replayLog replays the log from the state after tick to its end. It returns the last group
 // without running it when that group's outcome is missing from the log: its record is there, and
 // neither its commit record nor the markers of a halt.
-func (p *replayer) replayLog(view *logView, tick uint64, rec *Recovery) (*group, error) {
-	from, err := view.start(tick)
+func (p *replayer) replayLog(ctx context.Context, view *logView, tick uint64, rec *Recovery) (*group, error) {
+	from, err := view.start(ctx, tick)
 	if err != nil {
 		return nil, err
 	}
@@ -785,7 +501,7 @@ func (p *replayer) replayLog(view *logView, tick uint64, rec *Recovery) (*group,
 	groups := view.groups(from)
 
 	for {
-		g, err := groups.read()
+		g, err := groups.read(ctx)
 		if err != nil || g == nil {
 			return nil, err
 		}
@@ -885,161 +601,4 @@ func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 	}
 
 	return err
-}
-
-// Replay runs ticks from through to in sim, starting from the latest snapshot before from.
-// It calls onTick with each result. Use a separate world built from the same modules as the
-// original because Replay replaces its state.
-// Its Log handles are muted meanwhile.
-//
-// Replay checks the recorded digest and any legacy replies. On a mismatch it returns a
-// *DivergenceError naming it: the first tick whose outcome is not the logged one. onTick has then
-// been called for that tick and for none after it. A result is valid until onTick returns.
-//
-// A nil error does not say that every tick was checked: Audit does. Replay is Audit without the
-// report.
-//
-// Replay only reads the storage, and so needs the journal open: Close closes the storage, and a
-// [FileStorage] that is closed reads nothing. It returns ErrPruned when the storage no longer
-// holds what the range needs, and ErrPastEnd when the log ends before to. [Journal.Range] returns
-// the lowest from and the highest to for which it returns neither.
-//
-// The log's last record can be of a tick whose outcome was never logged: the process stopped in
-// it, or is running it. Replay runs that tick like any other, and when the tick aborts it returns
-// ErrOpenTail and not a divergence. onTick has then been called for every tick before it.
-func (j *Journal) Replay(
-	sim *world.World, from, to world.TickNum, onTick func(world.TickResult),
-) error {
-	_, err := j.Audit(sim, from, to, onTick)
-
-	return err
-}
-
-// Audit is what a Replay found: how each tick it ran was checked, and whether it ran the log's
-// open tail.
-type Audit struct {
-	// Checks counts the ticks from from on by how each was checked. A replay that verified every
-	// tick has Reconstructed and Unverified zero.
-	Checks
-
-	// OpenTail is the log's last tick when the replay ran it and the log does not say how it
-	// ended: its record is the last thing in the log, with no commit record after it, because the
-	// process that wrote it stopped before it got there, or is still running it. The replay could
-	// not check it. When the tick committed it is counted as reconstructed; when it aborted,
-	// Audit returns ErrOpenTail and the tick is counted in none of the Checks. Zero otherwise.
-	OpenTail world.TickNum
-}
-
-// Audit replays as Replay does, and reports how each tick was checked against the log: verified
-// against the outcome the log records; reconstructed, when the log ends before the outcome of its
-// last tick; or unverified, when another build wrote the tick's record (see Checks). The report
-// counts the ticks from from on, the one that diverged and an open tail that aborted excluded, and
-// is valid with any error.
-func (j *Journal) Audit(
-	sim *world.World, from, to world.TickNum, onTick func(world.TickResult),
-) (Audit, error) {
-	from = max(from, 1)
-	if to < from {
-		return Audit{}, fmt.Errorf("%w: replay from tick %d to tick %d", ErrOptions, from, to)
-	}
-
-	if sim == j.shard {
-		return Audit{}, fmt.Errorf("%w: Replay needs a shard of its own, not the one the journal drives", ErrOptions)
-	}
-
-	types, err := newInputTable(sim.Schema(), j.catalog, j.unbounded)
-	if err != nil {
-		return Audit{}, err
-	}
-
-	muted := sim.Replaying()
-
-	sim.SetReplaying(true)
-	defer sim.SetReplaying(muted)
-
-	p := j.replayer(sim, types)
-	p.countFrom = from
-
-	view, err := j.view()
-	if err != nil {
-		return Audit{}, err
-	}
-
-	env, _, found, err := p.loadSnapshot(uint64(from)-1, true)
-	if err != nil {
-		return Audit{}, err
-	}
-
-	if !found {
-		return Audit{}, fmt.Errorf("%w: no snapshot at or before tick %d", ErrPruned, from-1)
-	}
-
-	var audit Audit
-
-	err = p.replayRange(view, env.tick, from, to, &audit, onTick)
-	audit.Checks = p.checks
-
-	return audit, err
-}
-
-// ran hands a tick a replay ran to onTick, and notes it when it was the log's open tail.
-func (a *Audit) ran(g *group, res world.TickResult, onTick func(world.TickResult)) {
-	if g.last() && g.unfinished() {
-		a.OpenTail = res.Tick
-	}
-
-	if onTick != nil {
-		onTick(res)
-	}
-}
-
-func (p *replayer) replayRange(
-	view *logView, snapshot uint64, from, to world.TickNum, audit *Audit, onTick func(world.TickResult),
-) error {
-	start, err := view.start(snapshot)
-	if err != nil {
-		return err
-	}
-
-	groups := view.groups(start)
-	first := true
-
-	for {
-		g, err := groups.read()
-		if err != nil {
-			return err
-		}
-
-		if g == nil {
-			return fmt.Errorf("%w: it ends at tick %d", ErrPastEnd, p.eng.shard.TickNum())
-		}
-
-		if g.tick <= snapshot || g.superseded() {
-			continue
-		}
-
-		if first && g.tick > snapshot+1 {
-			return fmt.Errorf("%w: the log starts at tick %d, after snapshot %d", ErrPruned, g.tick, snapshot)
-		}
-
-		first = false
-
-		res, committed, err := p.step(g)
-
-		switch {
-		case committed && res.Tick >= from:
-			audit.ran(g, res, onTick)
-		case errors.Is(err, ErrOpenTail):
-			// The log's open tail, which aborted: it is counted in none of the checks.
-			audit.OpenTail = world.TickNum(g.tick)
-		}
-
-		if err != nil {
-			return err
-		}
-
-		if committed && res.Tick == to {
-			return nil
-		}
-	}
 }

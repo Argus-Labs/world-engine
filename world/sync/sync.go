@@ -39,11 +39,19 @@ type syncState struct {
 	pending []uint32
 }
 
-// inlineMax is the longest encoded row a syncState keeps in its one block of memory.
-const inlineMax = 64
+const (
+	// inlineMax is the longest encoded row a syncState keeps in its one block of memory.
+	inlineMax = 64
+	// maxRetainedLongBuf is the largest per-row long buffer kept across a shrink to <= inlineMax
+	// so rows oscillating around inlineMax reuse their backing slice without reallocating, while
+	// temporarily oversized buffers are still released.
+	maxRetainedLongBuf = 4 << 10
+)
 
 func (s *syncState) clear() {
 	clear(s.flags)
+	clear(s.size)
+	clear(s.long)
 	s.pending = s.pending[:0]
 }
 
@@ -81,6 +89,10 @@ func (s *syncState) keep(idx uint32, value []byte) {
 		s.long[idx] = append(s.long[idx][:0], value...)
 
 		return
+	}
+
+	if int(idx) < len(s.long) && cap(s.long[idx]) > maxRetainedLongBuf {
+		s.long[idx] = nil
 	}
 
 	if n > s.stride {
@@ -148,7 +160,13 @@ func (s *syncState) mark(e world.Entity) bool {
 // remove forgets e's row.
 func (s *syncState) remove(e world.Entity) {
 	if s.holds(e) {
-		s.flags[e.Index()] = 0
+		idx := e.Index()
+		s.flags[idx] = 0
+		s.size[idx] = 0
+
+		if int(idx) < len(s.long) {
+			s.long[idx] = nil
+		}
 	}
 }
 
@@ -198,7 +216,7 @@ func (b *Builder) stageSync(t *table, ch *world.TableChange, tick world.TickNum)
 
 	for _, idx := range st.pending {
 		if st.flags[idx]&rowPending != 0 {
-			b.stageLatest(t, entityOf(idx, st.gens[idx]))
+			b.stageLatest(t, world.EntityFromSlot(idx, st.gens[idx]))
 		}
 	}
 
@@ -234,8 +252,4 @@ func (b *Builder) stageIfChanged(t *table, row world.Row) {
 		dst.drop(start)
 		st.settle(row.Entity)
 	}
-}
-
-func entityOf(index, generation uint32) world.Entity {
-	return world.Entity(uint64(index)<<32 | uint64(generation))
 }

@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/rotisserie/eris"
-
 	"github.com/argus-labs/world-engine/world/wire"
 	"github.com/argus-labs/world-engine/world/wiregen"
 
@@ -39,10 +37,11 @@ type Options struct {
 
 // Report lists the files that need updating in check mode, or were written in write mode.
 type Report struct {
-	Files     int      `json:"files"`
-	Changed   []string `json:"changed"`
-	Summaries []string `json:"-"`
-	Notes     []string `json:"-"`
+	Files       int      `json:"files"`
+	Changed     []string `json:"changed"`
+	Summaries   []string `json:"-"`
+	Notes       []string `json:"-"`
+	UnknownKeys []string `json:"-"`
 }
 
 // Run validates all locks before writing any of them. An explicit package
@@ -58,9 +57,14 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		return Report{}, err
 	}
 
+	renames, err := parseRenames(c.Rename)
+	if err != nil {
+		return Report{}, err
+	}
+
 	var files wiregen.Files
 
-	report := Report{Changed: []string{}}
+	report := Report{Changed: []string{}, UnknownKeys: c.config.UnknownKeys}
 	outputs := map[string]bool{}
 
 	for _, group := range groups {
@@ -68,7 +72,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 			return Report{}, err
 		}
 
-		result, err := c.prepare(ctx, group, &report)
+		result, err := c.prepare(ctx, group, renames, &report)
 		if err != nil {
 			return Report{}, err
 		}
@@ -101,7 +105,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	}
 
 	if err := files.Write(); err != nil {
-		return Report{}, eris.Wrap(err, "write generated files")
+		return Report{}, fmt.Errorf("write generated files: %w", err)
 	}
 
 	return report, nil
@@ -128,7 +132,7 @@ func loadProject(c Options) (project, error) {
 	}
 
 	if err != nil {
-		return project{}, eris.Wrap(err, "read generation settings")
+		return project{}, fmt.Errorf("read generation settings: %w", err)
 	}
 
 	// Explicit package patterns are relative to the caller. The paths in
@@ -180,12 +184,9 @@ func (c project) groups() ([][]string, error) {
 	return groups, nil
 }
 
-func (c project) prepare(ctx context.Context, packages []string, report *Report) (*wiregen.Result, error) {
-	renames, err := parseRenames(c.Rename)
-	if err != nil {
-		return nil, err
-	}
-
+func (c project) prepare(
+	ctx context.Context, packages []string, renames []wire.Rename, report *Report,
+) (*wiregen.Result, error) {
 	result, err := wiregen.Generate(wiregen.Options{
 		Dir:           c.Dir,
 		Patterns:      packages,
@@ -196,22 +197,11 @@ func (c project) prepare(ctx context.Context, packages []string, report *Report)
 		AllowBreaking: c.AllowBreaking && !c.Check,
 	})
 	if errors.Is(err, wiregen.ErrBreaking) && result != nil {
-		var details []string
-		for _, f := range result.Findings {
-			details = append(details, f.String())
-		}
-
-		err = eris.Wrap(err, strings.Join(details, "\n"))
-
-		if c.Check {
-			return nil, eris.Wrap(ErrDrift, err.Error())
-		}
-
-		return nil, eris.Wrap(err, "pass --rename FROM=TO for a rename, or --allow-breaking to accept the change")
+		return nil, formatBreakingError(result.Findings, err, c.Check)
 	}
 
 	if err != nil {
-		return nil, eris.Wrap(err, "world gen")
+		return nil, fmt.Errorf("world gen: %w", err)
 	}
 
 	if err := c.addClients(result); err != nil {
@@ -225,13 +215,33 @@ func (c project) prepare(ctx context.Context, packages []string, report *Report)
 	return result, nil
 }
 
+// formatBreakingError formats a breaking schema error so findings always come before drift
+// guidance (avoiding a misleading leading "run `world gen`" on breaking changes).
+func formatBreakingError(findings []wire.Finding, err error, check bool) error {
+	details := make([]string, 0, len(findings))
+	for _, f := range findings {
+		details = append(details, f.String())
+	}
+
+	breaking := fmt.Errorf("%s: %w", strings.Join(details, "\n"), err)
+
+	if check {
+		return fmt.Errorf("%w: %w", breaking, ErrDrift)
+	}
+
+	return fmt.Errorf(
+		"pass --rename FROM=TO for a rename, or --allow-breaking to accept the change: %w",
+		breaking,
+	)
+}
+
 // A revision alone permits a newly introduced shard. An explicit old path
 // asks for a particular lock, so a typo must not silently skip the comparison.
 func (c Options) checkReleased(ctx context.Context, result *wiregen.Result, report *Report) error {
 	for _, spec := range c.Released {
 		released, where, err := wiregen.ReleasedLock(ctx, c.Dir, result.LockPath, spec)
 		if err != nil {
-			return eris.Wrapf(err, "--released %s", spec)
+			return fmt.Errorf("--released %s: %w", spec, err)
 		}
 
 		if released == nil {
@@ -248,7 +258,7 @@ func (c Options) checkReleased(ctx context.Context, result *wiregen.Result, repo
 		}
 
 		if err := result.Lock.CheckLineage(released); err != nil {
-			return eris.Wrapf(err, "--released %s", where)
+			return fmt.Errorf("--released %s: %w", where, err)
 		}
 
 		report.Notes = append(report.Notes, fmt.Sprintf("descends from %s (revision %s)", where, released.Revision()))
@@ -270,13 +280,13 @@ func (c project) addClients(result *wiregen.Result) error {
 			Path: c.CSharp, ProtoPackage: c.ProtoPackage, Namespace: c.CSharpNS,
 			GameID: opts.GameID, ShardID: opts.ShardID, AuthURL: opts.AuthURL,
 		}); err != nil {
-			return eris.Wrap(err, "generate C# client")
+			return fmt.Errorf("generate C# client: %w", err)
 		}
 	}
 
 	if c.TypeScript != "" {
 		if err := result.AddTypeScript(c.TypeScript, c.ProtoPackage, opts); err != nil {
-			return eris.Wrap(err, "generate TypeScript client")
+			return fmt.Errorf("generate TypeScript client: %w", err)
 		}
 	}
 
@@ -289,11 +299,13 @@ func parseRenames(notes []string) ([]wire.Rename, error) {
 
 	for _, note := range notes {
 		from, to, ok := strings.Cut(note, "=")
+		from, to = strings.TrimSpace(from), strings.TrimSpace(to)
+
 		if !ok || from == "" || to == "" {
-			return nil, eris.Errorf("--rename %q: want FROM=TO, such as combat.Health.HP=Current", note)
+			return nil, fmt.Errorf("--rename %q: want FROM=TO, such as combat.Health.HP=Current", note)
 		}
 
-		renames = append(renames, wire.Rename{From: strings.TrimSpace(from), To: strings.TrimSpace(to)})
+		renames = append(renames, wire.Rename{From: from, To: to})
 	}
 
 	return renames, nil

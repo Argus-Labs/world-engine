@@ -7,10 +7,10 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/rotisserie/eris"
 	"golang.org/x/term"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
@@ -78,12 +78,16 @@ func (c *StartCmd) run(
 	err = bringUp(ctx, dash, rt, dockerClient, cfg, dockerServices, func() error {
 		// Instances that never answered are not a reason to stop: the picker below is
 		// where their crash is read, and stopping would take `world logs` down with it.
-		if err := deployShardImages(dash, rt, targets, false); err != nil && !errors.As(err, &notReady) {
-			return eris.Wrap(err, "initial shard deploy")
+		if deployErr := deployShardImages(dash, rt, targets, false); deployErr != nil {
+			if nr, ok := errors.AsType[*shardsNotReadyError](deployErr); ok {
+				notReady = nr
+			} else {
+				return fmt.Errorf("initial shard deploy: %w", deployErr)
+			}
 		}
 
 		if err := deployServices(dash, rt, dockerClient, cfg); err != nil {
-			return eris.Wrap(err, "initial service deploy")
+			return fmt.Errorf("initial service deploy: %w", err)
 		}
 
 		// The edge is the only entry point; it dies with this process. Binding first
@@ -92,7 +96,7 @@ func (c *StartCmd) run(
 
 		edgeErr, err = rt.StartEdge(ctx)
 		if err != nil {
-			return eris.Wrap(err, "start edge")
+			return fmt.Errorf("start edge: %w", err)
 		}
 
 		return nil
@@ -111,24 +115,86 @@ func (c *StartCmd) run(
 		printer.Errorf("%v\n", notReady)
 	}
 
-	if progressForTerminal() == phasebox.TTY {
-		err = runLogSelectionEntry(ctx, rt, cfg, dockerClient)
+	err = attachUntilExit(ctx, edgeErr, func(pickCtx context.Context) error {
+		return runLogSelectionEntry(pickCtx, rt, cfg, dockerClient)
+	})
 
+	return stopOnExit(ctx, rt, cfg, err)
+}
+
+func attachUntilExit(
+	ctx context.Context,
+	edgeErr <-chan error,
+	runPicker func(context.Context) error,
+) error {
+	if progressForTerminal() == phasebox.TTY {
+		return runLogSelectionWithEdge(ctx, edgeErr, runPicker)
+	}
+
+	// No input device: keep the proxy alive until shutdown or a listener failure.
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-edgeErr:
+		return err
+	}
+}
+
+// runLogSelectionWithEdge runs the interactive picker and cancels it immediately if the
+// background edge proxy exits unexpectedly so the user is not stuck in a dead world.
+func runLogSelectionWithEdge(
+	ctx context.Context,
+	edgeErr <-chan error,
+	runPicker func(context.Context) error,
+) error {
+	pickCtx, cancelPicker := context.WithCancel(ctx)
+	defer cancelPicker()
+
+	pickerDone := make(chan struct{})
+	edgeFailureCh := make(chan error, 1)
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() {
 		select {
-		case edgeFailure := <-edgeErr:
-			if edgeFailure != nil {
-				err = clierr.JoinFailures(err, eris.Wrap(edgeFailure, "edge proxy stopped"))
-			}
-		default:
+		case failure := <-edgeErr:
+			edgeFailureCh <- failure
+
+			cancelPicker()
+		case <-pickerDone:
 		}
-	} else {
-		// No input device: keep the proxy alive until shutdown or a listener failure.
+	})
+
+	err := runPicker(pickCtx)
+
+	close(pickerDone)
+	wg.Wait()
+
+	var (
+		edgeFailure error
+		received    bool
+	)
+
+	select {
+	case edgeFailure, received = <-edgeFailureCh:
+	default:
+	}
+
+	if !received {
 		select {
-		case <-ctx.Done():
-		case err = <-edgeErr:
+		case edgeFailure = <-edgeErr:
+		default:
 		}
 	}
 
+	if edgeFailure != nil {
+		err = clierr.JoinFailures(err, fmt.Errorf("edge proxy stopped: %w", edgeFailure))
+	}
+
+	return err
+}
+
+func stopOnExit(ctx context.Context, rt *local.Runtime, cfg *service.Config, err error) error {
 	if ctx.Err() != nil {
 		err = clierr.JoinFailures(ctx.Err(), err)
 	}
@@ -140,7 +206,7 @@ func (c *StartCmd) run(
 	rt.StopEdge()
 
 	if stopErr := stopWorld(stopCtx, rt, cfg); stopErr != nil {
-		return clierr.JoinFailures(err, eris.Wrap(stopErr, "stop world"))
+		return clierr.JoinFailures(err, fmt.Errorf("stop world: %w", stopErr))
 	}
 
 	return err
@@ -171,7 +237,7 @@ func bringUp(
 ) (err error) {
 	wasRunning, err := rt.IsRunning(ctx)
 	if err != nil {
-		return eris.Wrap(err, "check world status")
+		return fmt.Errorf("check world status: %w", err)
 	}
 
 	started := false // the platform was asked to start, and may have come up in part
@@ -225,7 +291,7 @@ func buildAndStartPlatform(
 
 	buildErr := <-buildDone
 	if buildErr != nil {
-		buildErr = eris.Wrap(buildErr, "initial shard build")
+		buildErr = fmt.Errorf("initial shard build: %w", buildErr)
 	}
 
 	if platformErr != nil || buildErr != nil {
@@ -254,7 +320,7 @@ func startPlatform(dash *phasebox.Dashboard, rt platformRuntime, cfg *service.Co
 			return fmt.Sprintf("ready — %s (%s)", cfg.WorldToml.Project, elapsed.Round(time.Second))
 		},
 	); err != nil {
-		return eris.Wrap(err, "start platform")
+		return fmt.Errorf("start platform: %w", err)
 	}
 
 	return nil
@@ -275,7 +341,7 @@ func deployServices(
 	return dash.Run("Services",
 		func(ctx context.Context, sess phasebox.Session) error {
 			if err := dockerClient.PullImages(ctx, pathKind, phasebox.PullProgress(sess)); err != nil {
-				return eris.Wrap(err, "pull service build dependencies")
+				return fmt.Errorf("pull service build dependencies: %w", err)
 			}
 
 			imageNames := docker.WorldBuildImageNames(pathKind)
@@ -284,13 +350,13 @@ func deployServices(
 				pathKind,
 				phasebox.BuildProgress(sess, imageNames),
 			); err != nil {
-				return eris.Wrap(err, "build service images")
+				return fmt.Errorf("build service images: %w", err)
 			}
 
 			sess.UpsertRow("deploy", "Starting containers", "", phasebox.Active)
 
 			if err := rt.DeployServices(ctx); err != nil {
-				return eris.Wrap(err, "deploy services")
+				return fmt.Errorf("deploy services: %w", err)
 			}
 
 			sess.UpsertRow("deploy", "Starting containers", "", phasebox.Done)
@@ -314,7 +380,7 @@ func endpointList(cfg *service.Config) []endpoint {
 	}
 	if service.NeedsAutoProjectDB(cfg.WorldToml) {
 		eps = append(eps, endpoint{
-			"Project DB", fmt.Sprintf("postgres://postgres:postgres@%s/%s", local.DBEndpoint, cfg.WorldToml.Project),
+			"Project DB", service.ProjectDBHostDSN(local.DBEndpoint, cfg.WorldToml.Project),
 		})
 	}
 

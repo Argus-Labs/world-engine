@@ -311,6 +311,16 @@ func TestPackagesAndPatternsShareDistinctShardRoots(t *testing.T) {
 	assert.Equal(t, []string{"./shards/chat/...", "./server/game/..."}, shardbin.Patterns(cfg))
 }
 
+func TestPackageOf(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "./shards/game", shardbin.PackageOf(worldtoml.Shard{ID: "game"}))
+	assert.Equal(t, "./server", shardbin.PackageOf(worldtoml.Shard{ID: "game", Path: "server/"}))
+	assert.Equal(t, "./server/game", shardbin.PackageOf(worldtoml.Shard{ID: "game", Path: "./server/game/"}))
+	assert.Equal(t, ".", shardbin.PackageOf(worldtoml.Shard{ID: "game", Path: "."}))
+	assert.Equal(t, ".", shardbin.PackageOf(worldtoml.Shard{ID: "game", Path: "./"}))
+}
+
 func TestDevFromGamePackage(t *testing.T) {
 	t.Setenv("WORLD_ARGUS_AUTH_GAME_ID", "")
 	require.NoError(t, os.Unsetenv("WORLD_ARGUS_AUTH_GAME_ID"))

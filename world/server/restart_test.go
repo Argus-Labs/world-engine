@@ -234,7 +234,7 @@ func startChild(t *testing.T, dir, stallFile string) (*child, started) {
 
 	c := &child{t: t, out: &childLog{serving: make(chan started, 1)}, exited: make(chan struct{})}
 
-	c.cmd = exec.CommandContext(context.Background(), exe)
+	c.cmd = exec.CommandContext(t.Context(), exe)
 	c.cmd.Env = []string{
 		childEnv + "=1",
 		stallEnv + "=" + stallFile,

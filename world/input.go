@@ -150,13 +150,10 @@ func refuse(r *Reply, code ReplyCode, message string, err error) {
 
 // replyError turns the error a command's system returned into the command's reply: a rejection is
 // shown to the client, anything else is reported as an internal error with its text kept back.
-func (s *World) replyError(r *Reply, err error) {
-	// The target lives in the world so that errors.As does not allocate one per rejection.
+func (*World) replyError(r *Reply, err error) {
 	// A nil *RejectionError returned as an error is not a rejection: there is no message to show.
-	if errors.As(err, &s.rejection) && s.rejection != nil {
-		refuse(r, CodeRejected, s.rejection.Message, err)
-		s.rejection = nil
-
+	if rej, ok := errors.AsType[*RejectionError](err); ok && rej != nil {
+		refuse(r, CodeRejected, rej.Message, err)
 		return
 	}
 

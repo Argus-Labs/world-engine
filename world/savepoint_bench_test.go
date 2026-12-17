@@ -182,9 +182,8 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 		st := newUndoStore(benchEntities, benchHealth{HP: 100, MaxHP: 100})
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for i := range b.N {
+		for i := 0; b.Loop(); i++ {
 			st.log = st.log[:0]
 			_ = st.begin()
 			idx := i % benchEntities
@@ -197,9 +196,8 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 		st := newOverlayStore(benchEntities, benchHealth{HP: 100, MaxHP: 100})
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for i := range b.N {
+		for i := 0; b.Loop(); i++ {
 			st.begin()
 
 			idx := i % benchEntities
@@ -214,9 +212,8 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 		st := newUndoStore(benchEntities, benchHealth{HP: 100, MaxHP: 100})
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for i := range b.N {
+		for i := 0; b.Loop(); i++ {
 			mark := st.begin()
 			idx := i % benchEntities
 			p := st.mut(idx)
@@ -230,9 +227,8 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 		st := newOverlayStore(benchEntities, benchHealth{HP: 100, MaxHP: 100})
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for i := range b.N {
+		for i := 0; b.Loop(); i++ {
 			st.begin()
 
 			idx := i % benchEntities
@@ -249,9 +245,8 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 		var sink int32
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for i := range b.N {
+		for i := 0; b.Loop(); i++ {
 			st.log = st.log[:0]
 			_ = st.begin()
 			base := i % (benchEntities - 10)
@@ -279,9 +274,8 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 		var sink int32
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for i := range b.N {
+		for i := 0; b.Loop(); i++ {
 			st.begin()
 
 			base := i % (benchEntities - 10)
@@ -311,9 +305,8 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 		st := newUndoStore(benchEntities, benchHealth{HP: 100, MaxHP: 100})
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for i := range b.N {
+		for i := 0; b.Loop(); i++ {
 			mark := st.begin()
 			base := i % (benchEntities - 5)
 
@@ -330,9 +323,8 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 		st := newOverlayStore(benchEntities, benchHealth{HP: 100, MaxHP: 100})
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for i := range b.N {
+		for i := 0; b.Loop(); i++ {
 			st.begin()
 
 			base := i % (benchEntities - 5)
@@ -372,11 +364,10 @@ func cmdBenchShard(b *testing.B, mod world.ModuleDef, targets []world.Entity) *w
 func runCmdBench(b *testing.B, shard *world.World, inputs []world.Input, wantOK bool) {
 	b.Helper()
 	b.ReportAllocs()
-	b.ResetTimer()
 
 	in := inputs
 
-	for range b.N {
+	for b.Loop() {
 		res, err := shard.Tick(in...)
 		if err != nil {
 			b.Fatal(err)

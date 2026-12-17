@@ -91,16 +91,16 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
-	shard := p.startShard(ctx, t, "game", "WORLD_DEBUG=true")
+	shard := p.startShard(ctx, t, "WORLD_DEBUG=true")
 	client := shardclient.New(shard.url, shardclient.Management{URL: shard.management})
 
 	p.env = p.envWith("WORLD_LISTEN="+shard.ready.Address, "WORLD_MANAGEMENT_LISTEN="+shard.ready.Management)
 	world := func(args ...string) string {
 		t.Helper()
-		out, status := p.world(t, append(args, "--json")...)
-		require.Zero(t, status, "world %s:\n%s", strings.Join(args, " "), out)
+		cmdOut, cmdStatus := p.world(t, append(args, "--json")...)
+		require.Zero(t, cmdStatus, "world %s:\n%s", strings.Join(args, " "), cmdOut)
 
-		return out
+		return cmdOut
 	}
 
 	assert.JSONEq(t, `{"type":"object","properties":{},"additionalProperties":false,"x-field-order":[]}`,

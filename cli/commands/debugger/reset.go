@@ -13,7 +13,7 @@ type ResetCmd struct {
 
 func (c *ResetCmd) Run(ctx context.Context) error {
 	telemetry.PosthogCaptureEvent("reset-world-command", map[string]any{
-		"instances": c.Instances,
+		telemetryInstancesKey: c.Instances,
 	})
 
 	return c.run(ctx, "reset", debug.Reset)

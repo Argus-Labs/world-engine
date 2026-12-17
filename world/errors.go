@@ -43,6 +43,7 @@ var (
 	ErrSignalNeverSent         = errors.New("world: signal is received but no earlier system sends it")
 	ErrInitFailed              = errors.New("world: init system panicked")
 	ErrInvalidTickRate         = errors.New("world: the tick rate has no interval")
+	ErrInvalidManifest         = errors.New("world: missing module or game definition")
 )
 
 // Runtime errors.
@@ -96,8 +97,8 @@ func Rejectf(format string, args ...any) error {
 
 // IsRejection reports whether err is a client-facing command rejection created by Reject.
 func IsRejection(err error) bool {
-	var rej *RejectionError
-	return errors.As(err, &rej)
+	rej, ok := errors.AsType[*RejectionError](err)
+	return ok && rej != nil
 }
 
 // AbortError is the error Tick returns when a system panics. It unwraps to ErrTickAborted.

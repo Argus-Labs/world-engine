@@ -271,27 +271,10 @@ func (g *csGen) reach(name string, reached map[string]struct{}) {
 	reached[name] = struct{}{}
 
 	for _, f := range t.Fields {
-		for _, held := range refStructs(f.Type, nil) {
+		for _, held := range f.Type.StructNames(nil) {
 			g.reach(held, reached)
 		}
 	}
-}
-
-// refStructs appends the wire names of the structs a field type holds.
-func refStructs(r wire.TypeRef, dst []string) []string {
-	if r.Kind == wire.RefStruct {
-		dst = append(dst, r.Name)
-	}
-
-	if r.Key != nil {
-		dst = refStructs(*r.Key, dst)
-	}
-
-	if r.Elem != nil {
-		dst = refStructs(*r.Elem, dst)
-	}
-
-	return dst
 }
 
 func (g *csGen) modelType(t *wire.Type) (*csType, error) {
@@ -393,6 +376,11 @@ func (g *csGen) modelModules() error {
 	for _, mod := range g.modules {
 		if err := g.take(mod.api, "the API class of module "+mod.name); err != nil {
 			return err
+		}
+
+		if csInherited(mod.prop) || mod.prop == g.shardClass() {
+			return fmt.Errorf("%w: module %s needs the property %s of %s, which C# gives another meaning; "+
+				"rename the module", ErrCSharp, mod.name, mod.prop, g.shardClass())
 		}
 
 		if other, clash := props[mod.prop]; clash {

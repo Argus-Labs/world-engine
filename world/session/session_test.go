@@ -2,10 +2,12 @@ package session_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -202,6 +204,324 @@ func TestSessionConcurrentReplacementLeavesOneStream(t *testing.T) {
 
 	survivor.awaitTick(h.tick())
 	assert.Equal(t, 1, h.srv.Sessions())
+}
+
+// TestSessionSupersedeNeverDeliversDuplicateReplies: black-box regression test for the supersede
+// ordering fix (c086742f8). Rapidly replacing live sessions while commands are continuously ticked
+// must never deliver a command's reply to both the superseded stream and its replacement.
+func TestSessionSupersedeNeverDeliversDuplicateReplies(t *testing.T) {
+	h := newHarness(t, func(o *session.Options) {
+		o.CommandRate = -1
+		o.CommandBurst = 1 << 20
+		o.MaxPending = 1 << 20
+		o.QueueBytes = 64 << 20
+		o.LagLimit = time.Minute
+		o.GoodbyeWait = -1
+	})
+
+	codec, err := wire.CodecFor[Put](h.catalog)
+	require.NoError(t, err)
+
+	payload := codec.Append(nil, &Put{Value: 1})
+
+	// Run a tight tick loop concurrently so Poll/Tick/Publish continually race register().
+	stopBG := make(chan struct{})
+	ticksDone := make(chan error, 1)
+
+	procs := runtime.GOMAXPROCS(0)
+
+	go func() {
+		for {
+			select {
+			case <-stopBG:
+				ticksDone <- nil
+
+				return
+			default:
+				if _, tickErr := h.tickErr(); tickErr != nil {
+					ticksDone <- tickErr
+
+					return
+				}
+
+				if procs == 1 {
+					time.Sleep(100 * time.Microsecond)
+				}
+			}
+		}
+	}()
+
+	// Contend on the server's registry mutex via its public Sessions() method so s.mu stays
+	// contended and starvation handoff parks register() right after s.mu.Unlock(). On a single
+	// processor s.mu cannot contend in parallel and spin contenders burn full preemption slices,
+	// so skip them when GOMAXPROCS == 1 and scale contenders to GOMAXPROCS otherwise.
+	var contenders sync.WaitGroup
+
+	if procs > 1 {
+		for range min(max(procs-1, 1), 16) {
+			contenders.Go(func() {
+				for i := 0; ; i++ {
+					select {
+					case <-stopBG:
+						return
+					default:
+						_ = h.srv.Sessions()
+
+						if procs <= 4 && i&63 == 0 {
+							runtime.Gosched()
+						}
+					}
+				}
+			})
+		}
+	}
+
+	stopAll := func() {
+		select {
+		case <-stopBG:
+		default:
+			close(stopBG)
+		}
+
+		contenders.Wait()
+	}
+
+	t.Cleanup(func() {
+		stopAll()
+
+		select {
+		case <-ticksDone:
+		default:
+		}
+	})
+
+	const (
+		players      = 6
+		replacements = 400
+	)
+
+	var (
+		wg        sync.WaitGroup
+		stopEarly atomic.Bool
+		errMu     sync.Mutex
+		workerErr error
+	)
+
+	for p := range players {
+		wg.Go(func() {
+			if runErr := runSupersedePlayer(t, h, p, replacements, payload, &stopEarly); runErr != nil {
+				errMu.Lock()
+				if workerErr == nil {
+					workerErr = runErr
+				}
+				errMu.Unlock()
+
+				stopEarly.Store(true)
+			}
+		})
+	}
+
+	wg.Wait()
+	stopAll()
+	require.NoError(t, <-ticksDone)
+	require.NoError(t, workerErr)
+}
+
+func waitSupersedeCond(cond func() bool) bool {
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			return false
+		}
+
+		time.Sleep(100 * time.Microsecond)
+	}
+
+	return true
+}
+
+func openSupersedeStream(h *harness, player string, opts clientOptions) (*client, error) {
+	c, err := h.tryOpen(player, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	if !waitSupersedeCond(func() bool {
+		var got bool
+
+		c.with(func() { got = c.applied > 0 || c.err != nil })
+
+		return got
+	}) {
+		return nil, fmt.Errorf("stream %s got no hello", c.id)
+	}
+
+	return c, nil
+}
+
+func runSupersedePlayer(
+	t *testing.T, h *harness, p, replacements int, payload []byte, stopEarly *atomic.Bool,
+) error {
+	t.Helper()
+
+	player := fmt.Sprintf("supersede-%d", p)
+	// Alternate across two HTTP/2 connections so the superseded stream's writer and the
+	// replacement handshake do not serialize on a single serverConn.
+	httpClients := [2]*http.Client{
+		{Transport: h2cTransport(t, 0)},
+		{Transport: h2cTransport(t, 0)},
+	}
+
+	cur, err := openSupersedeStream(h, player, clientOptions{via: httpClients[0]})
+	if err != nil {
+		return err
+	}
+
+	if !waitSupersedeCond(cur.ready) {
+		return fmt.Errorf("player %d initial stream never became ready", p)
+	}
+
+	seen := make(map[uint64]int)
+
+	var seq uint64
+
+	for r := 0; r < replacements && !stopEarly.Load(); r++ {
+		next, stepErr := runSupersedeStep(h, player, p, r, cur, httpClients[(r+1)%2], payload, &seq, seen)
+		if stepErr != nil {
+			return stepErr
+		}
+
+		cur = next
+	}
+
+	if stopEarly.Load() {
+		return nil
+	}
+
+	// Send a final sentinel command on the surviving stream and verify its reply arrives.
+	seq++
+
+	finalSeq := seq
+	if sendErr := cur.sess.Send(finalSeq, h.putID, payload); sendErr != nil {
+		return fmt.Errorf("player %d final send failed: %w", p, sendErr)
+	}
+
+	if !waitSupersedeCond(func() bool { return len(cur.repliesTo(finalSeq)) == 1 }) {
+		return fmt.Errorf("player %d never received final reply", p)
+	}
+
+	var dupeErr error
+
+	cur.with(func() {
+		for s, replies := range cur.replies {
+			seen[s] += len(replies)
+			if seen[s] > 1 && dupeErr == nil {
+				dupeErr = fmt.Errorf("player %d final seq %d delivered %d times", p, s, seen[s])
+			}
+		}
+	})
+
+	if dupeErr != nil {
+		return dupeErr
+	}
+
+	if len(seen) == 0 {
+		return fmt.Errorf("player %d observed no command replies", p)
+	}
+
+	return nil
+}
+
+func runSupersedeStep(
+	h *harness, player string, p, round int, old *client, via *http.Client,
+	payload []byte, seq *uint64, seen map[uint64]int,
+) (*client, error) {
+	// Put a command on the wire before opening next and keep a light trickle going so the tick
+	// that attaches next stays fast while carrying replies for this player.
+	*seq++
+	_ = old.sess.Send(*seq, h.putID, payload)
+
+	stopSend := make(chan struct{})
+	sendDone := make(chan struct{})
+
+	go func() {
+		defer close(sendDone)
+
+		for {
+			select {
+			case <-stopSend:
+				return
+			default:
+			}
+
+			*seq++
+			if err := old.sess.Send(*seq, h.putID, payload); err != nil {
+				return
+			}
+
+			time.Sleep(150 * time.Microsecond)
+		}
+	}()
+
+	opts := old.again()
+	opts.via = via
+
+	next, err := openSupersedeStream(h, player, opts)
+	if err != nil {
+		close(stopSend)
+		<-sendDone
+
+		return nil, err
+	}
+
+	// Let next receive at least its baseline and one tick frame before closing or superseding it,
+	// so a frame published to both old and next is observed on both.
+	if !waitSupersedeCond(func() bool {
+		var applied int
+
+		next.with(func() { applied = next.applied })
+
+		return applied >= 3 || !next.open()
+	}) {
+		close(stopSend)
+		<-sendDone
+
+		return nil, fmt.Errorf("player %d round %d replacement never received frame", p, round)
+	}
+
+	close(stopSend)
+	<-sendDone
+	<-old.done
+
+	if code := connect.CodeOf(old.ended()); code != connect.CodeAborted {
+		return nil, fmt.Errorf("player %d round %d superseded stream ended with %v, want aborted", p, round, code)
+	}
+
+	var dupeErr error
+
+	old.with(func() {
+		for s, replies := range old.replies {
+			seen[s] += len(replies)
+			if seen[s] > 1 && dupeErr == nil {
+				dupeErr = fmt.Errorf("player %d round %d seq %d delivered %d times", p, round, s, seen[s])
+			}
+		}
+	})
+
+	// Also check whether next already received any seq that old received.
+	next.with(func() {
+		for s, replies := range next.replies {
+			if seen[s]+len(replies) > 1 && dupeErr == nil {
+				dupeErr = fmt.Errorf("player %d round %d seq %d delivered to both old and next", p, round, s)
+			}
+		}
+	})
+
+	if dupeErr != nil {
+		return nil, dupeErr
+	}
+
+	return next, nil
 }
 
 // TestCommandRunsOnceAcrossReconnects: a sequence number runs at most once, whatever the client

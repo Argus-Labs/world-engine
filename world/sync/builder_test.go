@@ -34,8 +34,8 @@ func (w *testWorld) tickFrame(frames []sync.Frame, c *client) *worldv2.TickFrame
 }
 
 // frameFor decodes the frame the builder made for a session.
-func frameFor(t testing.TB, w *testWorld, frames []sync.Frame, id sync.SessionID) *worldv2.TickFrame {
-	t.Helper()
+func frameFor(tb testing.TB, w *testWorld, frames []sync.Frame, id sync.SessionID) *worldv2.TickFrame {
+	tb.Helper()
 
 	for _, frame := range frames {
 		if frame.Session != id {
@@ -43,14 +43,14 @@ func frameFor(t testing.TB, w *testWorld, frames []sync.Frame, id sync.SessionID
 		}
 
 		var msg worldv2.ServerMessage
-		require.NoError(t, proto.Unmarshal(frame.AppendTo(nil), &msg))
-		require.NotNil(t, msg.GetTick(), "a frame is a ServerMessage holding a TickFrame")
-		require.Equal(t, uint64(w.shard.TickNum()), msg.GetTick().GetTick())
+		require.NoError(tb, proto.Unmarshal(frame.AppendTo(nil), &msg))
+		require.NotNil(tb, msg.GetTick(), "a frame is a ServerMessage holding a TickFrame")
+		require.Equal(tb, uint64(w.shard.TickNum()), msg.GetTick().GetTick())
 
 		return msg.GetTick()
 	}
 
-	require.FailNow(t, "no frame for the session")
+	require.FailNow(tb, "no frame for the session")
 
 	return nil
 }

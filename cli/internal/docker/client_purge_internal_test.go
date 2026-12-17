@@ -244,7 +244,7 @@ func TestPruneWorldImages_RemovesSingleTaggedLabeledImage(t *testing.T) {
 
 	require.NoError(t, prune(fake))
 	require.Len(t, fake.removed, 1)
-	assert.NoError(t, fake.removed[0].err, "single-tagged labeled image must be removed")
+	require.NoError(t, fake.removed[0].err, "single-tagged labeled image must be removed")
 	assert.True(t, fake.removed[0].force)
 }
 

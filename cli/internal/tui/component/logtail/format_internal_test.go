@@ -105,7 +105,7 @@ func TestShortTime(t *testing.T) {
 	require.Equal(t, "02:31:07.123", shortTime("2026-06-01T02:31:07.123+07:00"))  // tz dropped, ms kept
 	require.Equal(t, "02:31:07", shortTime("2026-06-01T02:31:07"))                // no tz, no ms
 	require.Equal(t, "weird", shortTime("weird"))                                 // non-standard → passthrough
-	require.Equal(t, "", shortTime(""))
+	require.Empty(t, shortTime(""))
 }
 
 func TestFormatShardLine_NullPassesThrough(t *testing.T) {

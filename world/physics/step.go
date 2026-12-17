@@ -126,8 +126,9 @@ func samePairs(prev world.List[ContactPair], live []liveContact) bool {
 // every manual body that was. Box2D lists exactly those bodies as moved. A static body does not
 // move, and a manual body is placed by the game.
 func (s step) writeBack(e *engine) {
-	for i := range e.world.BodyEvents().MoveEvents {
-		ev := &e.world.BodyEvents().MoveEvents[i]
+	moveEvents := e.world.BodyEvents().MoveEvents
+	for i := range moveEvents {
+		ev := &moveEvents[i]
 
 		b := e.bodies[world.Entity(ev.UserData)]
 		if b == nil || !b.live {

@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -12,26 +13,30 @@ import (
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
 )
 
 // ErrNoShardContainer reports a shard instance that has no container: `world start` has not run
 // it, or `world purge` removed it.
-var ErrNoShardContainer = eris.New("the shard instance has no container")
+var ErrNoShardContainer = errors.New("the shard instance has no container")
 
 // ErrShardRunning reports a shard instance whose container is running: the shard holds its
 // journal, which nothing else may open.
-var ErrShardRunning = eris.New("the shard instance is running")
+var ErrShardRunning = errors.New("the shard instance is running")
 
 // ErrNoShardJournal reports a shard container that keeps no journal in a volume of its own: one
 // that a CLI from before the journal volume created.
-var ErrNoShardJournal = eris.New("the shard container keeps no journal volume")
+var ErrNoShardJournal = errors.New("the shard container keeps no journal volume")
 
 // shardModeRemoveTimeout bounds the removal of a shard-mode container once its mode has ended,
 // or the caller gave up on it.
 const shardModeRemoveTimeout = 30 * time.Second
+
+// shardModeCopyDrainTimeout bounds waiting for stdcopy.StdCopy to unwind on cancellation or error
+// after the container is removed and the attached stream is closed, so a blocked stdout/stderr
+// writer (such as a stalled pager pipe) cannot hang Ctrl-C.
+const shardModeCopyDrainTimeout = 2 * time.Second
 
 // ShardJournal is the journal `world start` keeps for one shard instance, in the instance's
 // volume, and what last ran on it: the image of the instance's container, under the
@@ -63,10 +68,10 @@ func (c *Client) ShardJournal(ctx context.Context, project, instance string) (Sh
 	res, err := c.client.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if err != nil {
 		if cerrdefs.IsNotFound(err) {
-			return ShardJournal{}, eris.Wrapf(ErrNoShardContainer, "container %s", name)
+			return ShardJournal{}, fmt.Errorf("container %s: %w", name, ErrNoShardContainer)
 		}
 
-		return ShardJournal{}, eris.Wrapf(err, "inspect container %s", name)
+		return ShardJournal{}, fmt.Errorf("inspect container %s: %w", name, err)
 	}
 
 	return shardJournalFromInspect(project, instance, res.Container)
@@ -76,13 +81,13 @@ func shardJournalFromInspect(project, instance string, inspect container.Inspect
 	name := service.WorldShardContainerName(project, instance)
 
 	if s := inspect.State; s != nil && (s.Running || s.Paused || s.Restarting) {
-		return ShardJournal{}, eris.Wrapf(ErrShardRunning, "container %s", name)
+		return ShardJournal{}, fmt.Errorf("container %s: %w", name, ErrShardRunning)
 	}
 
 	volume := service.ShardJournalVolumeName(project, instance)
 	if inspect.HostConfig == nil || inspect.Config == nil ||
 		!slices.Contains(inspect.HostConfig.Binds, volume+":"+service.ShardJournalDir) {
-		return ShardJournal{}, eris.Wrapf(ErrNoShardJournal, "container %s", name)
+		return ShardJournal{}, fmt.Errorf("container %s: %w", name, ErrNoShardJournal)
 	}
 
 	env := slices.DeleteFunc(slices.Clone(inspect.Config.Env), func(kv string) bool {
@@ -153,43 +158,60 @@ func runShardMode(
 		},
 	})
 	if err != nil {
-		return eris.Wrapf(err, "create a container of %s to run its %s mode", j.ImageName, mode)
+		return fmt.Errorf("create a container of %s to run its %s mode: %w", j.ImageName, mode, err)
 	}
 
 	id := created.ID
 
+	var (
+		attached     client.ContainerAttachResult
+		attachedOpen bool
+		copyDone     chan struct{}
+	)
+
 	defer func() {
-		// The caller's context may be gone: the container goes all the same.
+		// Remove the container before draining output so a stalled stdout/stderr writer
+		// cannot block cleanup or leak the replay container.
 		removeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shardModeRemoveTimeout)
 		defer cancel()
 
 		_, removeErr := api.ContainerRemove(removeCtx, id, client.ContainerRemoveOptions{Force: true})
 		if removeErr != nil && !cerrdefs.IsNotFound(removeErr) {
-			err = errors.Join(err, eris.Wrapf(removeErr, "remove the %s container %s", mode, id))
+			err = errors.Join(err, fmt.Errorf("remove the %s container %s: %w", mode, id, removeErr))
 		}
+
+		if attachedOpen {
+			attached.Close()
+		}
+
+		drainShardModeOutput(copyDone, err == nil && ctx.Err() == nil)
 	}()
 
 	// Attached and waited on before it starts, so that neither its first lines nor its exit are
 	// missed.
-	attached, err := api.ContainerAttach(ctx, id, client.ContainerAttachOptions{
+	attached, err = api.ContainerAttach(ctx, id, client.ContainerAttachOptions{
 		Stream: true, Stdout: true, Stderr: true,
 	})
 	if err != nil {
-		return eris.Wrapf(err, "attach to the %s container", mode)
+		return fmt.Errorf("attach to the %s container: %w", mode, err)
 	}
-	defer attached.Close()
+
+	attachedOpen = true
 
 	wait := api.ContainerWait(ctx, id, client.ContainerWaitOptions{Condition: container.WaitConditionNextExit})
 
 	if _, err := api.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
-		return eris.Wrapf(err, "start the %s container of %s", mode, j.ImageName)
+		return fmt.Errorf("start the %s container of %s: %w", mode, j.ImageName, err)
 	}
 
-	copied := make(chan error, 1)
+	copyDone = make(chan struct{})
+
+	var copyErr error
 
 	go func() {
-		_, copyErr := stdcopy.StdCopy(stdout, stderr, attached.Reader)
-		copied <- copyErr
+		defer close(copyDone)
+
+		_, copyErr = stdcopy.StdCopy(stdout, stderr, attached.Reader)
 	}()
 
 	var status int64
@@ -197,27 +219,49 @@ func runShardMode(
 	select {
 	case exited := <-wait.Result:
 		if exited.Error != nil {
-			return eris.Errorf("wait for the %s container: %s", mode, exited.Error.Message)
+			return fmt.Errorf("wait for the %s container: %s", mode, exited.Error.Message)
 		}
 
 		status = exited.StatusCode
 	case waitErr := <-wait.Error:
-		return eris.Wrapf(waitErr, "wait for the %s container", mode)
+		return fmt.Errorf("wait for the %s container: %w", mode, waitErr)
 	}
 
 	// The output ends with the container. All of it is the caller's before this returns.
 	select {
-	case copyErr := <-copied:
+	case <-copyDone:
 		if copyErr != nil {
-			return eris.Wrapf(copyErr, "read the output of the %s container", mode)
+			return fmt.Errorf("read the output of the %s container: %w", mode, copyErr)
 		}
 	case <-ctx.Done():
-		return eris.Wrapf(ctx.Err(), "read the output of the %s container", mode)
+		return fmt.Errorf("read the output of the %s container: %w", mode, ctx.Err())
 	}
 
 	if status != 0 {
-		return eris.Errorf("the shard's %s mode exited with status %d", mode, status)
+		return fmt.Errorf("the shard's %s mode exited with status %d", mode, status)
 	}
 
 	return nil
+}
+
+// drainShardModeOutput waits for stdcopy.StdCopy to exit. On normal completion it joins
+// unconditionally so callers reading stdout/stderr buffers never race; on cancellation or error
+// it bounds the wait so a blocked stdout/stderr writer cannot hang cleanup.
+func drainShardModeOutput(copyDone <-chan struct{}, waitUnbounded bool) {
+	if copyDone == nil {
+		return
+	}
+
+	if waitUnbounded {
+		<-copyDone
+		return
+	}
+
+	timer := time.NewTimer(shardModeCopyDrainTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-copyDone:
+	case <-timer.C:
+	}
 }

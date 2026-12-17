@@ -8,7 +8,7 @@ const (
 	ShardIDLabel = "world.argus.gg/shard-id"
 	// InstanceLabel is the pool-expanded instance id ("gameplay-2"); also set on service containers.
 	InstanceLabel = "world.argus.gg/instance"
-	// RoleLabel is one of the Role* values; StartContainers orders containers by it.
+	// RoleLabel is one of the Role* values; RecreateContainers orders containers by it.
 	RoleLabel = "world.argus.gg/role"
 	// OrgLabel is the world's organization, set on shard containers so readers without world.toml can address them.
 	OrgLabel = "world.argus.gg/organization"

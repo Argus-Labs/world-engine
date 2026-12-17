@@ -155,10 +155,10 @@ func TestManifestValidation(t *testing.T) {
 
 	for _, m := range []world.Manifest{nil, (*world.Definition)(nil), (*world.ModuleDef)(nil), world.Definition{}} {
 		_, err := world.New(m)
-		require.Error(t, err)
+		require.ErrorIs(t, err, world.ErrInvalidManifest)
 
 		_, _, err = world.SimulationConfig(m)
-		require.Error(t, err)
+		require.ErrorIs(t, err, world.ErrInvalidManifest)
 	}
 
 	mod := world.Module("game")

@@ -95,7 +95,7 @@ func (c *caller) connect(url string) *caller {
 	c.t.Helper()
 
 	httpClient, closeIdle := session.NewH2CClient()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(c.t.Context())
 
 	header := http.Header{}
 	header.Set(session.DevPlayerIDHeader, playerName(c.index))

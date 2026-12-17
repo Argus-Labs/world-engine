@@ -29,8 +29,10 @@ my-game/
     └── unity/Generated/
 ```
 
-Paths in the following configuration are relative to `world.toml`. Omit
-`[clients]` for a server-only project or include just the language you need.
+Paths in the following configuration are relative to `world.toml`. Shard and
+service `path` fields must stay inside the project directory (absolute paths and
+`..` traversal are rejected). Omit `[clients]` for a server-only project or
+include just the language you need.
 
 ```toml
 organization = "studio"

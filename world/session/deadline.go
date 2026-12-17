@@ -70,6 +70,7 @@ type streamWriteDeadline struct {
 	controller *http.ResponseController
 	timer      *time.Timer
 	done       bool
+	paused     bool
 	// grace is how long a write may be in progress before it is forced to fail, and blockedSince
 	// reports when the write in progress began, or the zero time when there is none.
 	grace        time.Duration
@@ -84,12 +85,31 @@ func (d *streamWriteDeadline) expireWrites(grace time.Duration, blockedSince fun
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if d.done || d.timer != nil {
+	if d.done || d.paused || d.timer != nil {
 		return
 	}
 
 	d.grace, d.blockedSince = grace, blockedSince
 	d.timer = time.AfterFunc(grace, d.expire)
+}
+
+// pause stops watching writes while the handler waits for the client to close its half after a
+// goodbye. leave arms the timer again before the handler returns to Connect.
+func (d *streamWriteDeadline) pause() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.done || !d.left.IsZero() {
+		return
+	}
+
+	d.paused = true
+	d.blockedSince = nil
+
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
 }
 
 // leave is called by a handler that is about to return. What is left is the write of the stream's
@@ -103,6 +123,7 @@ func (d *streamWriteDeadline) leave(grace time.Duration) {
 		return
 	}
 
+	d.paused = false
 	d.grace, d.left = grace, time.Now()
 
 	if d.timer == nil {
@@ -112,13 +133,46 @@ func (d *streamWriteDeadline) leave(grace time.Duration) {
 	}
 }
 
+// shorten lowers the grace period of an active deadline during shutdown so a session that was
+// already tearing down under a longer normal-operation TeardownGrace does not outlive the
+// shutdown budget.
+func (d *streamWriteDeadline) shorten(grace time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.done || d.paused || d.timer == nil || grace >= d.grace {
+		return
+	}
+
+	d.grace = grace
+
+	since := d.left
+	if since.IsZero() && d.blockedSince != nil {
+		since = d.blockedSince()
+	}
+
+	if since.IsZero() {
+		d.timer.Reset(grace)
+		return
+	}
+
+	if wait := grace - time.Since(since); wait > 0 {
+		d.timer.Reset(wait)
+		return
+	}
+
+	d.timer.Stop()
+	// A deadline in the past fails the pending write immediately (HTTP/2 resets the stream).
+	_ = d.controller.SetWriteDeadline(time.Unix(1, 0))
+}
+
 // expire forces the writes to fail if one has been in progress for the grace period, or the
 // handler has been leaving for that long, and looks again later if not.
 func (d *streamWriteDeadline) expire() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if d.done {
+	if d.done || d.paused || d.timer == nil {
 		return
 	}
 

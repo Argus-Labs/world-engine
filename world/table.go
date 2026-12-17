@@ -155,7 +155,11 @@ func (t *tableBase) scratchRow() unsafe.Pointer {
 
 // digest returns the table's part of the world digest.
 func (t *tableBase) digest() uint64 {
-	return fold(t.acc^fold(uint64(len(t.dense))^t.seed, hashK0), hashK3)
+	return t.digestWith(t.acc)
+}
+
+func (t *tableBase) digestWith(acc uint64) uint64 {
+	return fold(acc^fold(uint64(len(t.dense))^t.seed, hashK0), hashK3)
 }
 
 // scratchAcc recomputes the digest accumulator from the rows.
@@ -275,7 +279,7 @@ func (t *table[T]) of(parent Entity) iter.Seq2[Entity, T] {
 		// As in entityStore.walk: the list is not unlinked during a tick, so stop stays on it.
 		for link, stop := slot.firstChild, slot.lastChild; link != 0 && int(link) <= len(es.slots); {
 			if child := &es.slots[link-1]; child.state == slotAlive {
-				e := makeEntity(link-1, child.gen)
+				e := EntityFromSlot(link-1, child.gen)
 				if d := t.find(e); d >= 0 && !yield(e, *t.ptr(d)) {
 					return
 				}

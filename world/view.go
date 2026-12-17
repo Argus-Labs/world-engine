@@ -85,7 +85,7 @@ func (v StateView) EntitySlot(i int) EntitySlot {
 	}
 
 	if slot.parent != 0 {
-		out.Parent = makeEntity(slot.parent-1, es.slots[slot.parent-1].gen)
+		out.Parent = EntityFromSlot(slot.parent-1, es.slots[slot.parent-1].gen)
 	}
 
 	return out
@@ -99,76 +99,94 @@ func (v StateView) FreeList() []uint32 {
 
 // Tables returns the number of component tables.
 func (v StateView) Tables() int {
-	return len(v.s.tables)
+	return len(v.source().tables)
 }
 
 // Table returns table i, in schema order.
 func (v StateView) Table(i int) TableView {
-	return TableView{t: v.s.tables[i].base()}
+	return TableView{t: v.source().tables[i].base()}
 }
 
 // TableByName returns the table with the given wire name.
 func (v StateView) TableByName(name string) (TableView, bool) {
-	for _, tbl := range v.s.tables {
-		if base := tbl.base(); base.entry.Name == name {
-			return TableView{t: base}, true
-		}
+	s := v.source()
+
+	entry, ok := s.byName[name]
+	if !ok {
+		return TableView{}, false
 	}
 
-	return TableView{}, false
+	tbl, ok := s.tablesByType[entry.Type]
+	if !ok {
+		return TableView{}, false
+	}
+
+	return TableView{t: tbl.base()}, true
 }
 
 // Singletons returns the number of singletons.
 func (v StateView) Singletons() int {
-	return len(v.s.singletons)
+	return len(v.source().singletons)
 }
 
 // Singleton returns singleton i, in schema order: its schema entry and a pointer to its value.
 func (v StateView) Singleton(i int) (*SchemaEntry, unsafe.Pointer) {
-	base := v.s.singletons[i].base()
+	base := v.source().singletons[i].base()
 	return base.entry, base.ptr
 }
 
 // Queues returns the number of queues.
 func (v StateView) Queues() int {
-	return len(v.s.queues)
+	return len(v.source().queues)
 }
 
 // Queue returns queue i, in schema order.
 func (v StateView) Queue(i int) QueueView {
-	return QueueView{q: v.s.queues[i]}
+	return QueueView{q: v.source().queues[i]}
 }
 
 // QueueByName returns the queue with the given wire name.
 func (v StateView) QueueByName(name string) (QueueView, bool) {
-	for _, q := range v.s.queues {
-		if q.base().entry.Name == name {
-			return QueueView{q: q}, true
-		}
+	s := v.source()
+
+	entry, ok := s.byName[name]
+	if !ok {
+		return QueueView{}, false
 	}
 
-	return QueueView{}, false
+	q, ok := s.queuesByType[entry.Type]
+	if !ok {
+		return QueueView{}, false
+	}
+
+	return QueueView{q: q}, true
 }
 
 // Outboxes returns the number of outboxes.
 func (v StateView) Outboxes() int {
-	return len(v.s.outboxes)
+	return len(v.source().outboxes)
 }
 
 // Outbox returns outbox i, in schema order.
 func (v StateView) Outbox(i int) OutboxView {
-	return OutboxView{box: v.s.outboxes[i]}
+	return OutboxView{box: v.source().outboxes[i]}
 }
 
 // OutboxByName returns the outbox with the given wire name.
 func (v StateView) OutboxByName(name string) (OutboxView, bool) {
-	for _, box := range v.s.outboxes {
-		if box.base().entry.Name == name {
-			return OutboxView{box: box}, true
-		}
+	s := v.source()
+
+	entry, ok := s.byName[name]
+	if !ok {
+		return OutboxView{}, false
 	}
 
-	return OutboxView{}, false
+	box, ok := s.outboxesByType[entry.Type]
+	if !ok {
+		return OutboxView{}, false
+	}
+
+	return OutboxView{box: box}, true
 }
 
 // LoadOutbox implements OutboxSource: it copies the messages of the view's outbox of the same
@@ -218,21 +236,24 @@ func (v StateView) LoadTable(entry *SchemaEntry, into *TableLoader) error {
 // LoadSingleton implements StateSource: it copies the view's singleton of the same name, or
 // leaves the zero value when the view has none.
 func (v StateView) LoadSingleton(entry *SchemaEntry, into *SingletonLoader) error {
-	v.source()
+	s := v.source()
 
-	for i := range v.Singletons() {
-		srcEntry, ptr := v.Singleton(i)
-		if srcEntry.Name != entry.Name {
-			continue
-		}
-
-		if srcEntry.Type != entry.Type {
-			return fmt.Errorf("%w: singleton %s holds %s in the source",
-				ErrInvalidState, entry.Name, srcEntry.Type.String())
-		}
-
-		into.Copy(ptr)
+	srcEntry, ok := s.byName[entry.Name]
+	if !ok {
+		return nil
 	}
+
+	cell, ok := s.singletonsByType[srcEntry.Type]
+	if !ok {
+		return nil
+	}
+
+	if srcEntry.Type != entry.Type {
+		return fmt.Errorf("%w: singleton %s holds %s in the source",
+			ErrInvalidState, entry.Name, srcEntry.Type.String())
+	}
+
+	into.Copy(cell.base().ptr)
 
 	return nil
 }

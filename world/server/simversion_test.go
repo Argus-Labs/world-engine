@@ -208,7 +208,7 @@ type recoveryLine struct {
 func TestABuildRefusesHistoryAnotherBuildLogged(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*fixtureTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*fixtureTimeout)
 	defer cancel()
 
 	bin := t.TempDir()

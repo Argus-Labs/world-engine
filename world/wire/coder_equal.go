@@ -68,11 +68,13 @@ func (c *coder) equalLists(a, b unsafe.Pointer) bool {
 
 	atA, atB := listA.MethodByName(methodAt), listB.MethodByName(methodAt)
 	tmpA, tmpB := c.elem.scratch(), c.elem.scratch()
+	index := reflect.New(reflect.TypeFor[int]()).Elem()
+	args := []reflect.Value{index}
 
 	for i := range n {
-		index := []reflect.Value{reflect.ValueOf(int(i))}
-		tmpA.Elem().Set(atA.Call(index)[0])
-		tmpB.Elem().Set(atB.Call(index)[0])
+		index.SetInt(i)
+		tmpA.Elem().Set(atA.Call(args)[0])
+		tmpB.Elem().Set(atB.Call(args)[0])
 
 		if !c.elem.equal(tmpA.UnsafePointer(), tmpB.UnsafePointer()) {
 			return false
@@ -91,10 +93,13 @@ func (c *coder) equalMaps(a, b unsafe.Pointer) bool {
 
 	get := mapB.MethodByName(methodGet)
 	tmpA, tmpB := c.elem.scratch(), c.elem.scratch()
+	keyArg := make([]reflect.Value, 1)
 
 	// The maps are the same size, so they are equal when every entry of one is in the other.
 	for k, v := range mapA.MethodByName(methodAll).Call(nil)[0].Seq2() {
-		found := get.Call([]reflect.Value{k})
+		keyArg[0] = k
+
+		found := get.Call(keyArg)
 		if !found[1].Bool() {
 			return false
 		}

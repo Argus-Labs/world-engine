@@ -2,6 +2,8 @@
 package keys
 
 import (
+	"slices"
+
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
@@ -50,7 +52,7 @@ func (l *Legend) toggleBinding(hasSecondary bool) key.Binding {
 
 // View renders primary bindings and, when expanded, secondary bindings.
 func (l *Legend) View(primary, secondary []key.Binding) string {
-	primary = append(primary, l.toggleBinding(len(secondary) > 0))
+	primary = append(slices.Clip(primary), l.toggleBinding(len(secondary) > 0))
 
 	view := l.help.ShortHelpView(primary)
 	if l.help.ShowAll && len(secondary) > 0 {

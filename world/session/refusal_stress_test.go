@@ -111,7 +111,7 @@ func refusedCarriers(h *harness) []refusedCarrier {
 
 			stream, err := service.Subscribe(ctx, req)
 			if err != nil {
-				return err //nolint:wrapcheck // the test reads the Connect code off it
+				return err
 			}
 
 			defer func() { _ = stream.Close() }()
@@ -120,7 +120,7 @@ func refusedCarriers(h *harness) []refusedCarrier {
 				return nil
 			}
 
-			return stream.Err() //nolint:wrapcheck // the test reads the Connect code off it
+			return stream.Err()
 		}
 
 		send := func(ctx context.Context, httpClient *http.Client, header http.Header) error {
@@ -133,7 +133,7 @@ func refusedCarriers(h *harness) []refusedCarrier {
 
 			_, err := service.Send(ctx, req)
 
-			return err //nolint:wrapcheck // the test reads the Connect code off it
+			return err
 		}
 
 		carriers = append(carriers,

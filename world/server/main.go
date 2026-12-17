@@ -100,12 +100,12 @@ func run(args []string, stdout, stderr io.Writer, opts Options, mods []world.Mod
 		return ExitUsage
 	}
 
-	var diverged *journal.DivergenceError
+	_, diverged := errors.AsType[*journal.DivergenceError](err)
 
 	switch {
 	case err == nil:
 		return ExitOK
-	case errors.As(err, &diverged):
+	case diverged:
 		// Already on stdout, where the answer goes.
 		return ExitFailed
 	case errors.Is(err, errUnverified):
@@ -237,7 +237,7 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []wo
 		"exit with 0 when ticks were reconstructed or written by another build and none diverged")
 
 	if err := flags.Parse(args); err != nil {
-		return err //nolint:wrapcheck // the flag package has already printed it
+		return err
 	}
 
 	switch {
@@ -529,7 +529,7 @@ func scheduleMode(args []string, stdout, stderr io.Writer, opts Options, mods []
 	asJSON := flags.Bool("json", false, "print the schedule as JSON")
 
 	if err := flags.Parse(args); err != nil {
-		return err //nolint:wrapcheck // the flag package has already printed it
+		return err
 	}
 
 	if flags.NArg() > 0 {

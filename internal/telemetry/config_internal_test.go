@@ -82,7 +82,7 @@ func TestTracesExporterTarget(t *testing.T) {
 }
 
 // metricsExporterTarget shares the transport rules but never falls back to the generic endpoint,
-// which the cardinal operator points at a traces-only collector.
+// which the shard operator points at a traces-only collector.
 func TestMetricsExporterTarget(t *testing.T) {
 	tests := []struct {
 		name string
@@ -230,24 +230,50 @@ func TestResolveConfig_ExporterTargetFromEnv(t *testing.T) {
 }
 
 // A URL endpoint that the exporter would silently replace with its built-in default is rejected up front.
-func TestResolveConfig_RejectsURLEndpointWithoutHost(t *testing.T) {
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://")
+func TestResolveConfig_RejectsInvalidURLEndpoints(t *testing.T) {
+	tests := []struct {
+		name    string
+		envKey  string
+		value   string
+		wantErr string
+	}{
+		{
+			name:    "traces URL without host",
+			envKey:  "OTEL_EXPORTER_OTLP_ENDPOINT",
+			value:   "https://",
+			wantErr: `invalid OTLP endpoint URL "https://": missing host`,
+		},
+		{
+			name:    "metrics URL without host",
+			envKey:  "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+			value:   "https://",
+			wantErr: `invalid OTLP endpoint URL "https://": missing host`,
+		},
+		{
+			name:    "traces URL with non-http scheme",
+			envKey:  "OTEL_EXPORTER_OTLP_ENDPOINT",
+			value:   "grpc://collector:4317",
+			wantErr: `unsupported scheme "grpc"`,
+		},
+		{
+			name:    "metrics URL with non-http scheme",
+			envKey:  "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+			value:   "ftp://collector:4317",
+			wantErr: `unsupported scheme "ftp"`,
+		},
+	}
 
-	envCfg, err := loadEnvConfig()
-	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(tt.envKey, tt.value)
 
-	_, err = resolveConfig(envCfg, Options{ServiceName: "test"})
-	require.ErrorContains(t, err, `invalid OTLP endpoint URL "https://": missing host`)
-}
+			envCfg, err := loadEnvConfig()
+			require.NoError(t, err)
 
-func TestResolveConfig_RejectsURLMetricsEndpointWithoutHost(t *testing.T) {
-	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "https://")
-
-	envCfg, err := loadEnvConfig()
-	require.NoError(t, err)
-
-	_, err = resolveConfig(envCfg, Options{ServiceName: "test"})
-	require.ErrorContains(t, err, `invalid OTLP endpoint URL "https://": missing host`)
+			_, err = resolveConfig(envCfg, Options{ServiceName: "test"})
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }
 
 func TestResolveConfig_OptionsMergeAndValidation(t *testing.T) {
@@ -258,21 +284,17 @@ func TestResolveConfig_OptionsMergeAndValidation(t *testing.T) {
 		LogFormat:         "json",
 		SentryDsn:         "https://key@sentry.example.com/1",
 		SentryEnvironment: "PROD",
-		PosthogAPIKey:     "phc_test",
 	}
 
 	t.Run("caller options override env defaults including zero sample rate", func(t *testing.T) {
 		tags := map[string]string{"shard": "s1"}
-		props := map[string]any{"project": "example"}
 
 		resolved, err := resolveConfig(baseEnv, Options{
-			ServiceName:           "world",
-			LogLevel:              "DEBUG",
-			LogFormat:             LogFormatPretty,
-			TraceSampleRate:       new(0.0),
-			SentryTags:            tags,
-			PosthogDistinctID:     "example",
-			PosthogBaseProperties: props,
+			ServiceName:     "world",
+			LogLevel:        "DEBUG",
+			LogFormat:       LogFormatPretty,
+			TraceSampleRate: new(0.0),
+			SentryTags:      tags,
 		})
 		require.NoError(t, err)
 
@@ -283,9 +305,23 @@ func TestResolveConfig_OptionsMergeAndValidation(t *testing.T) {
 		assert.Equal(t, baseEnv.SentryDsn, resolved.sentry.dsn)
 		assert.Equal(t, baseEnv.SentryEnvironment, resolved.sentry.environment)
 		assert.Equal(t, tags, resolved.sentry.tags)
-		assert.Equal(t, baseEnv.PosthogAPIKey, resolved.posthog.apiKey)
-		assert.Equal(t, "example", resolved.posthog.distinctID)
-		assert.Equal(t, props, resolved.posthog.baseProperties)
+	})
+
+	t.Run("accepts documented log levels", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw  string
+			want zerolog.Level
+		}{
+			{"trace", zerolog.TraceLevel},
+			{"debug", zerolog.DebugLevel},
+			{"info", zerolog.InfoLevel},
+			{"warn", zerolog.WarnLevel},
+			{"error", zerolog.ErrorLevel},
+		} {
+			resolved, err := resolveConfig(baseEnv, Options{ServiceName: "world", LogLevel: tc.raw})
+			require.NoError(t, err, tc.raw)
+			assert.Equal(t, tc.want, resolved.logLevel, tc.raw)
+		}
 	})
 
 	t.Run("rejects empty service name", func(t *testing.T) {
@@ -293,23 +329,26 @@ func TestResolveConfig_OptionsMergeAndValidation(t *testing.T) {
 		require.ErrorContains(t, err, "service name cannot be empty")
 	})
 
-	t.Run("rejects invalid log level", func(t *testing.T) {
-		_, err := resolveConfig(baseEnv, Options{ServiceName: "world", LogLevel: "loud"})
-		require.ErrorContains(t, err, "invalid log level")
+	t.Run("rejects empty or invalid log level", func(t *testing.T) {
+		for _, bad := range []string{"", "loud", "fatal", "panic", "disabled"} {
+			envCopy := baseEnv
+			envCopy.LogLevel = bad
+			_, err := resolveConfig(envCopy, Options{ServiceName: "world"})
+			require.ErrorContains(t, err, "invalid log level", bad)
+		}
 	})
 
 	t.Run("rejects invalid env log format", func(t *testing.T) {
 		badEnv := baseEnv
 		badEnv.LogFormat = "xml"
-		_, err := resolveConfig(badEnv, Options{ServiceName: "world", PosthogDistinctID: "example"})
+		_, err := resolveConfig(badEnv, Options{ServiceName: "world"})
 		require.ErrorContains(t, err, "invalid log format")
 	})
 
 	t.Run("rejects invalid option log format", func(t *testing.T) {
 		_, err := resolveConfig(baseEnv, Options{
-			ServiceName:       "world",
-			LogFormat:         LogFormat(99),
-			PosthogDistinctID: "example",
+			ServiceName: "world",
+			LogFormat:   LogFormat(99),
 		})
 		require.ErrorContains(t, err, "invalid log format")
 	})
@@ -317,16 +356,10 @@ func TestResolveConfig_OptionsMergeAndValidation(t *testing.T) {
 	t.Run("rejects out of range sample rate", func(t *testing.T) {
 		for _, rate := range []float64{-0.1, 1.5, math.NaN()} {
 			_, err := resolveConfig(baseEnv, Options{
-				ServiceName:       "world",
-				TraceSampleRate:   new(rate),
-				PosthogDistinctID: "example",
+				ServiceName:     "world",
+				TraceSampleRate: new(rate),
 			})
 			require.ErrorContains(t, err, "trace sample rate")
 		}
-	})
-
-	t.Run("rejects posthog api key without distinct ID", func(t *testing.T) {
-		_, err := resolveConfig(baseEnv, Options{ServiceName: "world"})
-		require.ErrorContains(t, err, "posthog distinctID is required")
 	})
 }

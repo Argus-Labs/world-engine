@@ -72,9 +72,8 @@ func BenchmarkTableGet(b *testing.B) {
 		})
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			if _, err := shard.Tick(); err != nil {
 				b.Fatal(err)
 			}
@@ -96,9 +95,8 @@ func BenchmarkTableGet(b *testing.B) {
 		var sink int32
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			var acc int32
 
 			for _, e := range targets {
@@ -122,9 +120,8 @@ func BenchmarkTableGet(b *testing.B) {
 		var sink int32
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			var acc int32
 
 			for i := range benchEntities {
@@ -151,9 +148,8 @@ func BenchmarkTableMut(b *testing.B) {
 		})
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			if _, err := shard.Tick(); err != nil {
 				b.Fatal(err)
 			}
@@ -171,9 +167,8 @@ func BenchmarkTableMut(b *testing.B) {
 		}
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			for _, e := range targets {
 				if p := m[e]; p != nil {
 					p.HP--
@@ -189,9 +184,8 @@ func BenchmarkTableMut(b *testing.B) {
 		}
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			for i := range s {
 				s[i].HP--
 			}
@@ -241,9 +235,8 @@ func BenchmarkTableMutFloats(b *testing.B) {
 	}
 
 	b.ReportAllocs()
-	b.ResetTimer()
 
-	for range b.N {
+	for b.Loop() {
 		if _, tickErr := shard.Tick(); tickErr != nil {
 			b.Fatal(tickErr)
 		}
@@ -260,9 +253,8 @@ func BenchmarkTableSet(b *testing.B) {
 		})
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			if _, err := shard.Tick(); err != nil {
 				b.Fatal(err)
 			}
@@ -280,9 +272,8 @@ func BenchmarkTableSet(b *testing.B) {
 		}
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			for _, e := range targets {
 				m[e] = benchHealth{HP: 99, MaxHP: 100}
 			}
@@ -296,9 +287,8 @@ func BenchmarkTableSet(b *testing.B) {
 		}
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			for i := range s {
 				s[i] = benchHealth{HP: 99, MaxHP: 100}
 			}
@@ -322,9 +312,8 @@ func BenchmarkTableAll(b *testing.B) {
 		})
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			if _, err := shard.Tick(); err != nil {
 				b.Fatal(err)
 			}
@@ -342,9 +331,8 @@ func BenchmarkTableAll(b *testing.B) {
 		var sink int32
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			var acc int32
 
 			for _, v := range m {
@@ -366,9 +354,8 @@ func BenchmarkTableAll(b *testing.B) {
 		var sink int32
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			var acc int32
 
 			for i := range s {

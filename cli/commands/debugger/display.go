@@ -57,12 +57,31 @@ func printState(out io.Writer, state *worldv2.GetStateResponse, filtered bool) e
 
 	fmt.Fprintf(w, "Tick %d   %s   digest %016x\n", state.GetTickHeight(), status, state.GetDigest())
 
-	entities := make(map[uint64]*worldv2.DebugEntity, len(state.GetEntities()))
-	for _, e := range state.GetEntities() {
+	entities := indexEntities(state.GetEntities())
+	printStateTables(w, state.GetTables(), entities)
+
+	// A type filter can still return metadata for every entity in the world.
+	// Show entities without rows only in an unfiltered snapshot.
+	if !filtered {
+		printOrphanEntities(w, state, entities)
+	}
+
+	printStateCollections(w, state)
+
+	return w.Flush()
+}
+
+func indexEntities(list []*worldv2.DebugEntity) map[uint64]*worldv2.DebugEntity {
+	entities := make(map[uint64]*worldv2.DebugEntity, len(list))
+	for _, e := range list {
 		entities[e.GetId()] = e
 	}
 
-	for _, table := range state.GetTables() {
+	return entities
+}
+
+func printStateTables(w io.Writer, tables []*worldv2.DebugTable, entities map[uint64]*worldv2.DebugEntity) {
+	for _, table := range tables {
 		fmt.Fprintf(w, "\n%s   %s   rows %d\n", table.GetName(), table.GetVisibility(), len(table.GetRows()))
 
 		for _, row := range table.GetRows() {
@@ -70,28 +89,30 @@ func printState(out io.Writer, state *worldv2.GetStateResponse, filtered bool) e
 			fmt.Fprintln(w, " ", row.GetJson())
 		}
 	}
+}
 
-	// A type filter can still return metadata for every entity in the world.
-	// Show entities without rows only in an unfiltered snapshot.
-	if !filtered {
-		for _, table := range state.GetTables() {
-			for _, row := range table.GetRows() {
-				delete(entities, row.GetEntity())
-			}
-		}
-
-		if len(entities) > 0 {
-			fmt.Fprintln(w, "\nEntities without components")
-
-			for _, e := range state.GetEntities() {
-				if entities[e.GetId()] != nil {
-					printEntity(w, e.GetId(), e)
-					fmt.Fprintln(w)
-				}
-			}
+func printOrphanEntities(w io.Writer, state *worldv2.GetStateResponse, entities map[uint64]*worldv2.DebugEntity) {
+	for _, table := range state.GetTables() {
+		for _, row := range table.GetRows() {
+			delete(entities, row.GetEntity())
 		}
 	}
 
+	if len(entities) == 0 {
+		return
+	}
+
+	fmt.Fprintln(w, "\nEntities without components")
+
+	for _, e := range state.GetEntities() {
+		if entities[e.GetId()] != nil {
+			printEntity(w, e.GetId(), e)
+			fmt.Fprintln(w)
+		}
+	}
+}
+
+func printStateCollections(w io.Writer, state *worldv2.GetStateResponse) {
 	for _, s := range state.GetSingletons() {
 		fmt.Fprintf(w, "\n%s   %s   singleton\n  %s\n", s.GetName(), s.GetVisibility(), s.GetJson())
 	}
@@ -111,8 +132,6 @@ func printState(out io.Writer, state *worldv2.GetStateResponse, filtered bool) e
 			fmt.Fprintf(w, "  tick %d #%d to %s  %s\n", msg.GetTick(), msg.GetSeq(), msg.GetTo(), msg.GetJson())
 		}
 	}
-
-	return w.Flush()
 }
 
 func printEntity(w io.Writer, id uint64, e *worldv2.DebugEntity) {

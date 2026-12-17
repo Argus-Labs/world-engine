@@ -174,7 +174,7 @@ type Description struct {
 func (c *Client) Describe(ctx context.Context) (*Description, error) {
 	res, err := c.Debug.Introspect(ctx, connect.NewRequest(&worldv2.IntrospectRequest{}))
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller reads the Connect code off it
+		return nil, err
 	}
 
 	schema, err := ParseSchema(res.Msg.GetLock())
@@ -194,17 +194,28 @@ func NotServed(err error) bool {
 	return code == connect.CodeUnimplemented || code == connect.CodeNotFound
 }
 
-// Status returns the last tick the shard committed and whether its tick loop is paused.
-func (c *Client) Status(ctx context.Context) (uint64, bool, error) {
+// DebugStatus returns the last tick the shard committed and whether its tick loop is paused.
+// Any RPC error is returned unwrapped so callers can inspect its Connect error code.
+func DebugStatus(ctx context.Context, dbg worldv2connect.DebugServiceClient) (uint64, bool, error) {
 	// A type no shard registers: the answer carries the tick and nothing of the state.
-	res, err := c.Debug.GetState(ctx, connect.NewRequest(&worldv2.GetStateRequest{
+	res, err := dbg.GetState(ctx, connect.NewRequest(&worldv2.GetStateRequest{
 		Types: []string{"shardclient.none"}, OmitJson: true, OmitEntities: true,
 	}))
+	if err != nil {
+		return 0, false, err
+	}
+
+	return res.Msg.GetTickHeight(), res.Msg.GetIsPaused(), nil
+}
+
+// Status returns the last tick the shard committed and whether its tick loop is paused.
+func (c *Client) Status(ctx context.Context) (uint64, bool, error) {
+	tick, paused, err := DebugStatus(ctx, c.Debug)
 	if err != nil {
 		return 0, false, fmt.Errorf("read the shard's tick: %w", err)
 	}
 
-	return res.Msg.GetTickHeight(), res.Msg.GetIsPaused(), nil
+	return tick, paused, nil
 }
 
 // Reply is what became of a command.
@@ -408,14 +419,18 @@ func subscribe(
 			select {
 			case sess.messages <- stream.Msg():
 			case <-ctx.Done():
+				sess.err = ctx.Err()
 				return
 			}
 		}
 
 		sess.err = stream.Err()
+		if sess.err == nil {
+			sess.err = ctx.Err()
+		}
 	}()
 
-	if err := sess.accepted(); err != nil {
+	if err := sess.accepted(ctx); err != nil {
 		sess.close()
 
 		return nil, err
@@ -431,7 +446,7 @@ func (s *session) close() {
 }
 
 // accepted reads the session's hello and reports a session the shard refused.
-func (s *session) accepted() error {
+func (s *session) accepted(ctx context.Context) error {
 	select {
 	case msg := <-s.messages:
 		hello := msg.GetHello()
@@ -446,9 +461,15 @@ func (s *session) accepted() error {
 		s.token, s.epoch = hello.GetReconnectToken(), hello.GetStreamEpoch()
 
 		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("open a session on the shard: %w", ctx.Err())
 	case <-s.ended:
 		if s.err != nil {
 			return fmt.Errorf("open a session on the shard: %w", s.err)
+		}
+
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("open a session on the shard: %w", err)
 		}
 
 		return errors.New("open a session on the shard: the stream ended before the shard's hello")
@@ -459,8 +480,8 @@ func (s *session) accepted() error {
 // on.
 func (c *Client) await(ctx context.Context, sess *session, seq uint64) (Reply, error) {
 	// The common case of a paused shard is known at once, with no patience spent on it.
-	if tick, paused, err := c.Status(ctx); err == nil && paused {
-		return Reply{Seq: seq, Queued: true, Tick: tick}, nil
+	if reply, ok := c.queuedIfPaused(ctx, seq); ok {
+		return reply, nil
 	}
 
 	patience := time.NewTimer(replyPatience)
@@ -469,34 +490,74 @@ func (c *Client) await(ctx context.Context, sess *session, seq uint64) (Reply, e
 	for {
 		select {
 		case msg := <-sess.messages:
-			if goodbye := msg.GetGoodbye(); goodbye != nil {
-				return Reply{}, fmt.Errorf("%w: %w", ErrNoReply, goodbyeError(goodbye))
+			if reply, done, err := handleSessionMessage(msg, seq); done {
+				return reply, err
 			}
-
-			frame := msg.GetTick()
-
-			for _, reply := range frame.GetReplies() {
-				if reply.GetSeq() == seq {
-					return Reply{
-						Seq: seq, Tick: frame.GetTick(), Code: reply.GetCode(), Message: reply.GetMessage(),
-					}, nil
-				}
-			}
+		case <-ctx.Done():
+			return Reply{}, awaitContextError(ctx.Err())
 		case <-sess.ended:
-			if sess.err != nil {
-				return Reply{}, fmt.Errorf("%w: %w", ErrNoReply, sess.err)
-			}
-
-			return Reply{}, ErrNoReply
+			return Reply{}, sessionEndedError(ctx, sess.err)
 		case <-patience.C:
 			// No reply yet: the shard may have been paused after the command was sent.
-			if tick, paused, err := c.Status(ctx); err == nil && paused {
-				return Reply{Seq: seq, Queued: true, Tick: tick}, nil
+			if reply, ok := c.queuedIfPaused(ctx, seq); ok {
+				return reply, nil
 			}
 
 			patience.Reset(replyPatience)
 		}
 	}
+}
+
+func (c *Client) queuedIfPaused(ctx context.Context, seq uint64) (Reply, bool) {
+	if tick, paused, err := c.Status(ctx); err == nil && paused {
+		return Reply{Seq: seq, Queued: true, Tick: tick}, true
+	}
+
+	return Reply{}, false
+}
+
+func handleSessionMessage(msg *worldv2.ServerMessage, seq uint64) (Reply, bool, error) {
+	if goodbye := msg.GetGoodbye(); goodbye != nil {
+		return Reply{}, true, fmt.Errorf("%w: %w", ErrNoReply, goodbyeError(goodbye))
+	}
+
+	if reply, ok := findReply(msg.GetTick(), seq); ok {
+		return reply, true, nil
+	}
+
+	return Reply{}, false, nil
+}
+
+func awaitContextError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("timed out waiting for shard reply: %w", err)
+	}
+
+	return err
+}
+
+func sessionEndedError(ctx context.Context, streamErr error) error {
+	if err := ctx.Err(); err != nil {
+		return awaitContextError(err)
+	}
+
+	if streamErr != nil {
+		return fmt.Errorf("%w: %w", ErrNoReply, streamErr)
+	}
+
+	return ErrNoReply
+}
+
+func findReply(frame *worldv2.TickFrame, seq uint64) (Reply, bool) {
+	for _, reply := range frame.GetReplies() {
+		if reply.GetSeq() == seq {
+			return Reply{
+				Seq: seq, Tick: frame.GetTick(), Code: reply.GetCode(), Message: reply.GetMessage(),
+			}, true
+		}
+	}
+
+	return Reply{}, false
 }
 
 // ErrEnded is returned, beside ErrNoReply, when the shard ended the session and said why: a

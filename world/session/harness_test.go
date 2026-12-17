@@ -324,6 +324,17 @@ func (h *harness) blast(number uint64, n int) {
 
 // tick runs one tick as a host's loop does and returns its number.
 func (h *harness) tick() world.TickNum {
+	h.t.Helper()
+
+	tick, err := h.tickErr()
+	require.NoError(h.t, err)
+
+	return tick
+}
+
+// tickErr runs one tick without calling [testing.TB] fail helpers so background goroutines can
+// return errors to the test goroutine cleanly.
+func (h *harness) tickErr() (world.TickNum, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -335,7 +346,9 @@ func (h *harness) tick() world.TickNum {
 	h.blasts = h.blasts[:0]
 
 	res, err := h.shard.Tick(h.inputs...)
-	require.NoError(h.t, err)
+	if err != nil {
+		return 0, err
+	}
 
 	if h.logging {
 		h.logged = append(h.logged, world.TickResult{Tick: res.Tick, Replies: slices.Clone(res.Replies)})
@@ -345,11 +358,13 @@ func (h *harness) tick() world.TickNum {
 	framed.Replies = h.srv.Committed(res.Tick, res.Replies[:fromSessions])
 
 	frames, err := h.builder.Build(framed)
-	require.NoError(h.t, err)
+	if err != nil {
+		return 0, err
+	}
 
 	h.srv.Publish(res.Tick, frames)
 
-	return res.Tick
+	return res.Tick, nil
 }
 
 // poll lets the server see what arrived without running a tick, as a paused host does.
@@ -363,11 +378,18 @@ func (h *harness) poll() {
 // ticks runs ticks in the background, one every interval, until the returned stop is called. It
 // records how long each took.
 func (h *harness) ticks(interval time.Duration) func() []time.Duration {
+	type result struct {
+		took []time.Duration
+		err  error
+	}
+
 	done := make(chan struct{})
-	finished := make(chan []time.Duration, 1)
+	finished := make(chan result, 1)
 
 	go func() {
-		var took []time.Duration
+		var res result
+
+		defer func() { finished <- res }()
 
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -375,23 +397,29 @@ func (h *harness) ticks(interval time.Duration) func() []time.Duration {
 		for {
 			select {
 			case <-done:
-				finished <- took
-
 				return
 			case <-ticker.C:
 				start := time.Now()
 
-				h.tick()
+				if _, err := h.tickErr(); err != nil {
+					res.err = err
 
-				took = append(took, time.Since(start))
+					return
+				}
+
+				res.took = append(res.took, time.Since(start))
 			}
 		}
 	}()
 
 	return func() []time.Duration {
+		h.t.Helper()
 		close(done)
 
-		return <-finished
+		res := <-finished
+		require.NoError(h.t, res.err)
+
+		return res.took
 	}
 }
 
@@ -542,7 +570,7 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 		protocol = append(protocol, opts.protocol)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(h.t.Context())
 	h.t.Cleanup(cancel)
 
 	hash := h.catalog.SchemaHash()

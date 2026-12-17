@@ -82,6 +82,10 @@ type Result struct {
 	// no file is generated for them: a host codes them with the codec wire.Bind builds from
 	// reflection.
 	Foreign []*SourcePackage
+
+	// protoPkg caches the resolved protobuf package from Generate so client binding helpers do
+	// not have to re-parse the generated .proto text.
+	protoPkg string
 }
 
 // Generate reads the packages and the lock on disk and returns what the generated files should
@@ -138,6 +142,7 @@ func Generate(opts Options) (*Result, error) {
 		return nil, err
 	}
 
+	result.protoPkg = opts.ProtoPackage
 	result.Foreign = source.Foreign
 
 	for i, f := range result.Files {
@@ -430,8 +435,13 @@ func (r *Result) addClient(file File) error {
 	return nil
 }
 
-// protoPackage reads the protobuf package back from the .proto file among the run's files.
+// protoPackage returns the protobuf package of the run, falling back to reading the .proto file
+// when Result was constructed directly outside Generate.
 func (r *Result) protoPackage() string {
+	if r.protoPkg != "" {
+		return r.protoPkg
+	}
+
 	const clause = "package "
 
 	for _, f := range r.Files {

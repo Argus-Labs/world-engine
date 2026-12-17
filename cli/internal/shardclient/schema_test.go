@@ -200,7 +200,7 @@ func TestSchemaEncodeThenDecode(t *testing.T) {
 	zero, err := schema.Decode("arena.Build", empty)
 	require.NoError(t, err)
 	assert.Len(t, zero, 16)
-	assert.Equal(t, "", zero["Name"])
+	assert.Empty(t, zero["Name"])
 	assert.Equal(t, int64(0), zero["Count"])
 	assert.Equal(t, []any{}, zero["Tags"])
 	assert.Equal(t, map[any]any{}, zero["Stock"])

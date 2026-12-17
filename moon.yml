@@ -34,8 +34,8 @@ tasks:
     options:
       runInCI: true
   test-race:
-    description: 'Check concurrent sessions, replication, journals, shard links and the local runner'
-    command: 'go test -race -count 1 -timeout 20m ./world ./world/session ./world/server ./world/sync ./world/intershard ./world/journal ./cli/internal/local'
+    description: 'Check concurrent sessions, replication, journals, shard links, templates and CLI runtime packages'
+    command: 'go test -race -count 1 -timeout 20m ./world ./world/session ./world/server ./world/sync ./world/intershard ./world/journal ./templates/... ./cli/internal/local ./cli/internal/docker/... ./cli/internal/tui/... ./cli/internal/edge/... ./cli/internal/shardclient/... ./cli/internal/debug/... ./cli/internal/shardbin/...'
     options:
       runInCI: true
   test-soak:

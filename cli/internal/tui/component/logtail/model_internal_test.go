@@ -2,13 +2,13 @@ package logtail
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/rotisserie/eris"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -25,7 +25,7 @@ func mustQuit(t *testing.T, cmd tea.Cmd) {
 func TestTailModel_Enter_Quits(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, nil)
+	m := newModel(t.Context(), true, nil)
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	mustQuit(t, cmd)
 }
@@ -33,7 +33,7 @@ func TestTailModel_Enter_Quits(t *testing.T) {
 func TestTailModel_CtrlC_QuitsAndMarksCanceled(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, nil)
+	m := newModel(t.Context(), true, nil)
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	mustQuit(t, cmd)
 
@@ -45,7 +45,7 @@ func TestTailModel_CtrlC_QuitsAndMarksCanceled(t *testing.T) {
 func TestTailModel_ReloadKey_WhenEnabled_QuitsAndMarksReload(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, nil)
+	m := newModel(t.Context(), true, nil)
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(DefaultReloadKeys().Reload.Keys()[0])})
 	mustQuit(t, cmd)
 
@@ -58,7 +58,7 @@ func TestTailModel_ReloadKey_WhenEnabled_QuitsAndMarksReload(t *testing.T) {
 func TestTailModel_ReloadKey_WhenDisabled_IsIgnored(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), false, nil)
+	m := newModel(t.Context(), false, nil)
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(DefaultReloadKeys().Reload.Keys()[0])})
 	require.Nil(t, cmd, "reload hotkey must be a no-op when onReload is nil")
 
@@ -70,7 +70,7 @@ func TestTailModel_ReloadKey_WhenDisabled_IsIgnored(t *testing.T) {
 func TestTailModel_UnknownKey_IsIgnored(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, nil)
+	m := newModel(t.Context(), true, nil)
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
 	require.Nil(t, cmd)
 
@@ -83,7 +83,7 @@ func TestTailModel_UnknownKey_IsIgnored(t *testing.T) {
 func TestTailModel_CtxDone_QuitsRegardlessOfMessage(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	m := newModel(ctx, true, nil)
@@ -94,7 +94,7 @@ func TestTailModel_CtxDone_QuitsRegardlessOfMessage(t *testing.T) {
 func TestTailModel_LogLine_ReturnsNonNilCmd(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, nil)
+	m := newModel(t.Context(), true, nil)
 	_, cmd := m.Update(logLineMsg(status.LogLine{InstanceName: "gameplay-2", Line: "hello"}))
 	require.NotNil(t, cmd, "a log line must schedule a print")
 }
@@ -102,7 +102,7 @@ func TestTailModel_LogLine_ReturnsNonNilCmd(t *testing.T) {
 func TestTailModel_StreamEnded_ReturnsNonNilCmd(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, nil)
+	m := newModel(t.Context(), true, nil)
 	_, cmd := m.Update(streamEndedMsg{})
 	require.NotNil(t, cmd, "stream end must schedule the closing banner")
 }
@@ -130,7 +130,7 @@ func TestReloadKeys_SetEnabled(t *testing.T) {
 func TestTailModel_HelpKey_TogglesWithoutQuitting(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, stubExtras())
+	m := newModel(t.Context(), true, stubExtras())
 	require.Contains(t, plain(m.View()), "? more")
 
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
@@ -158,7 +158,7 @@ func stubExtras() []ExtraAction {
 func TestTailModel_DebugKey_RunsWithoutQuitting(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, stubExtras())
+	m := newModel(t.Context(), true, stubExtras())
 
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
 	require.NotNil(t, cmd, "pause must produce a command")
@@ -177,7 +177,7 @@ func TestTailModel_DebugKey_RunsWithoutQuitting(t *testing.T) {
 func TestTailModel_DebugKeys_DisabledWithoutHooks(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, nil)
+	m := newModel(t.Context(), true, nil)
 
 	for _, digit := range []string{"1", "2", "3", "4"} {
 		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(digit)})
@@ -188,9 +188,9 @@ func TestTailModel_DebugKeys_DisabledWithoutHooks(t *testing.T) {
 func TestTailModel_DebugResult_PrintsError(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, stubExtras())
+	m := newModel(t.Context(), true, stubExtras())
 
-	next, cmd := m.Update(actionResultMsg{err: eris.New("world is not paused")})
+	next, cmd := m.Update(actionResultMsg{err: errors.New("world is not paused")})
 	assert.NotNil(t, cmd)
 
 	out, ok := next.(*model)
@@ -201,7 +201,7 @@ func TestTailModel_DebugResult_PrintsError(t *testing.T) {
 func TestTailModel_HelpLines(t *testing.T) {
 	t.Parallel()
 
-	m := newModel(context.Background(), true, stubExtras())
+	m := newModel(t.Context(), true, stubExtras())
 
 	short := plain(m.legend.View(m.primaryBindings(), secondaryBindings(m.extras)))
 	assert.Contains(t, short, "enter menu")
@@ -223,7 +223,7 @@ func TestTailModel_HelpLines(t *testing.T) {
 func plain(s string) string { return ansi.Strip(s) }
 
 func TestRun_ReturnsPromptlyOnCancelAfterStreamEnds(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	ended := make(chan struct{})
@@ -248,5 +248,67 @@ func TestRun_ReturnsPromptlyOnCancelAfterStreamEnds(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 	case <-time.After(2 * time.Second):
 		t.Fatal("logtail.Run deadlocked after context cancel following stream end")
+	}
+}
+
+// TestRun_JoinsPumpBeforeReturning verifies that Run does not return (and therefore
+// cannot start a reload stream) until pumpLogLines has drained linesCh and received
+// the stream's terminal error from streamErrCh.
+func TestRun_JoinsPumpBeforeReturning(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	streamStarted := make(chan struct{})
+	sawCancel := make(chan struct{})
+	releaseClose := make(chan struct{})
+	outClosed := make(chan struct{})
+	releaseReturn := make(chan struct{})
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- Run(ctx, func(tailCtx context.Context, out chan<- status.LogLine) error {
+			close(streamStarted)
+			<-tailCtx.Done()
+			close(sawCancel)
+
+			<-releaseClose
+			close(out)
+			close(outClosed)
+
+			<-releaseReturn
+
+			return tailCtx.Err()
+		}, nil, nil)
+	}()
+
+	<-streamStarted
+	cancel()
+	<-sawCancel
+
+	// While linesCh is still open, pumpLogLines is still running, so Run must wait.
+	select {
+	case err := <-done:
+		t.Fatalf("Run returned before stream closed linesCh (err=%v)", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(releaseClose)
+	<-outClosed
+
+	// Even after linesCh closes, pumpLogLines still waits for streamErrCh.
+	select {
+	case err := <-done:
+		t.Fatalf("Run returned before openStream exited (err=%v)", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(releaseReturn)
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after pump finished")
 	}
 }

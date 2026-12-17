@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
-	"github.com/rotisserie/eris"
 )
 
 // projectFieldRE matches a `project = ...` assignment line. [ \t] rather than \s
@@ -42,7 +41,7 @@ func WriteProject(path, project string) error {
 func AddClients(dir string, clients Clients) error {
 	var section strings.Builder
 	if err := toml.NewEncoder(&section).Encode(map[string]Clients{"clients": clients}); err != nil {
-		return eris.Wrap(err, "encode client settings")
+		return fmt.Errorf("encode client settings: %w", err)
 	}
 
 	return edit(filepath.Join(dir, FileName), func(content string) string {
@@ -53,7 +52,7 @@ func AddClients(dir string, clients Clients) error {
 func edit(path string, update func(string) string) error {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return eris.Wrap(err, "failed to open project directory")
+		return fmt.Errorf("failed to open project directory: %w", err)
 	}
 	defer root.Close()
 
@@ -61,19 +60,19 @@ func edit(path string, update func(string) string) error {
 
 	data, err := root.ReadFile(name)
 	if err != nil {
-		return eris.Wrap(err, "failed to read world.toml")
+		return fmt.Errorf("failed to read world.toml: %w", err)
 	}
 
 	updated := update(string(data))
 
 	if _, err := Load(strings.NewReader(updated)); err != nil {
-		return eris.Wrap(err, "world.toml is invalid after editing")
+		return fmt.Errorf("world.toml is invalid after editing: %w", err)
 	}
 
 	// 0600 satisfies gosec G306; world.toml is not sensitive, but stricter perms
 	// are acceptable.
 	if err := root.WriteFile(name, []byte(updated), 0o600); err != nil {
-		return eris.Wrap(err, "failed to write world.toml")
+		return fmt.Errorf("failed to write world.toml: %w", err)
 	}
 
 	return nil

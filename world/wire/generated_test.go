@@ -32,33 +32,33 @@ type fixture struct {
 }
 
 func newFixture(
-	t testing.TB, pkg string, shard *world.World, lockText string, codecs ...wire.Generated,
+	tb testing.TB, pkg string, shard *world.World, lockText string, codecs ...wire.Generated,
 ) *fixture {
-	t.Helper()
+	tb.Helper()
 
 	lock, err := wire.ParseLock(lockText)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	reflected, err := wire.Bind(shard.Schema(), lock)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	generated, err := wire.Bind(shard.Schema(), lock, codecs...)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	for _, entry := range generated.Entries() {
-		require.True(t, entry.Codec.Generated(), "%s has no generated codec", entry.Name)
+		require.True(tb, entry.Codec.Generated(), "%s has no generated codec", entry.Name)
 
 		other, ok := reflected.ByID(entry.ID)
-		require.True(t, ok)
-		require.False(t, other.Codec.Generated())
-		require.Equal(t, entry.Type, other.Type)
+		require.True(tb, ok)
+		require.False(tb, other.Codec.Generated())
+		require.Equal(tb, entry.Type, other.Type)
 	}
 
 	protoFile, err := wiregen.Proto(lock, pkg)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	file, err := protodesc.NewFile(protoFile.Descriptor(), new(protoregistry.Files))
-	require.NoError(t, err, "the generated description is not valid protobuf")
+	require.NoError(tb, err, "the generated description is not valid protobuf")
 
 	return &fixture{
 		bound:     &bound{entries: shard.Schema(), lock: lock, catalog: reflected, pkg: pkg, file: file},
@@ -66,19 +66,19 @@ func newFixture(
 	}
 }
 
-func kitchenFixture(t testing.TB) *fixture {
-	t.Helper()
+func kitchenFixture(tb testing.TB) *fixture {
+	tb.Helper()
 
 	shard, err := world.NewWithOptions(world.Options{}, kitchen.Module(), pantry.Module())
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
-	return newFixture(t, "kitchen", shard, kitchen.WireLock(), append(kitchen.WireCodecs(), pantry.WireCodecs()...)...)
+	return newFixture(tb, "kitchen", shard, kitchen.WireLock(), append(kitchen.WireCodecs(), pantry.WireCodecs()...)...)
 }
 
-func combatFixture(t testing.TB) *fixture {
-	t.Helper()
+func combatFixture(tb testing.TB) *fixture {
+	tb.Helper()
 
-	return newFixture(t, "combat", newCombatShard(t).shard, combat.WireLock(), combat.WireCodecs()...)
+	return newFixture(tb, "combat", newCombatShard(tb).shard, combat.WireLock(), combat.WireCodecs()...)
 }
 
 // mangle returns b damaged in one of the ways input can be: cut short, a byte changed, bytes

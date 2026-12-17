@@ -186,17 +186,5 @@ func (Removed[T]) bindField(b *systemBinder, field reflect.Value) error {
 }
 
 func lookupTable[T any](s *World) (*table[T], error) {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := s.tablesByType[goType]
-	if !ok {
-		return nil, fmt.Errorf("%w: component %s", ErrUndeclaredType, goType.String())
-	}
-
-	tbl, ok := raw.(*table[T])
-	if !ok {
-		return nil, fmt.Errorf("%w: component %s type mismatch", ErrInvalidType, goType.String())
-	}
-
-	return tbl, nil
+	return lookupByType[T, *table[T]](s.tablesByType, "component")
 }

@@ -2,8 +2,12 @@ package session
 
 import (
 	"context"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,7 +15,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 	"github.com/argus-labs/world-engine/world"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/wire"
 )
 
 // writer is a stream that blocks every write until it is opened, or the session it writes for
@@ -310,4 +318,428 @@ func TestSenderBudget(t *testing.T) {
 	}
 
 	assert.False(t, st.spend(1000, refill, burst))
+}
+
+// TestSessionWriteSkipsAlreadyExpiredFrame: a frame whose enqueue age already exceeds LagLimit
+// ends the session immediately without calling send or creating a lagged timer.
+func TestSessionWriteSkipsAlreadyExpiredFrame(t *testing.T) {
+	t.Parallel()
+
+	srv := queueServer(1<<20, 50*time.Millisecond)
+
+	sess := srv.newSession(t.Context(), world.PlayerIdentity("a"))
+	defer sess.close()
+
+	// newSession must not arm a timer eagerly.
+	assert.Nil(t, sess.lagged)
+
+	var calls atomic.Int32
+
+	err := sess.write(func(*Message) error {
+		calls.Add(1)
+
+		return nil
+	}, &outbound{msg: Message{Data: []byte("stale")}, at: time.Now().Add(-time.Second)})
+
+	requireEnded(t, err, connect.CodeUnavailable, "lagged")
+	assert.Zero(t, calls.Load(), "expired frame must not be written to the stream")
+	assert.Equal(t, uint64(1), srv.Stats().Lagged)
+}
+
+// TestOptionsNormalizeRejectsNegativeLimits: negative options (other than documented sentinels
+// CommandRate and GoodbyeWait) and overflowing MaxPending are rejected instead of defaulted.
+func TestOptionsNormalizeRejectsNegativeLimits(t *testing.T) {
+	t.Parallel()
+
+	shard, err := world.New(world.Module("opts"))
+	require.NoError(t, err)
+
+	schema, err := wire.Reflect(shard.Schema())
+	require.NoError(t, err)
+
+	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
+	require.NoError(t, err)
+
+	builder, err := worldsync.NewBuilder(shard, catalog)
+	require.NoError(t, err)
+
+	base := func() Options {
+		return Options{
+			Catalog:       catalog,
+			Builder:       builder,
+			Authenticator: DevAuthenticator{},
+			TickRate:      20,
+		}
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*Options)
+	}{
+		{"negative QueueBytes", func(o *Options) { o.QueueBytes = -1 }},
+		{"negative LagLimit", func(o *Options) { o.LagLimit = -time.Second }},
+		{"negative TeardownGrace", func(o *Options) { o.TeardownGrace = -time.Second }},
+		{"negative RefusalWait", func(o *Options) { o.RefusalWait = -time.Second }},
+		{"negative GoodbyeWaiters", func(o *Options) { o.GoodbyeWaiters = -1 }},
+		{"NaN CommandRate", func(o *Options) { o.CommandRate = math.NaN() }},
+		{"Inf CommandRate", func(o *Options) { o.CommandRate = math.Inf(1) }},
+		{"negative CommandBurst", func(o *Options) { o.CommandBurst = -1 }},
+		{"negative MaxPending", func(o *Options) { o.MaxPending = -1 }},
+		{"overflowing MaxPending", func(o *Options) { o.MaxPending = math.MaxInt32 }},
+		{"negative DedupeWindow", func(o *Options) { o.DedupeWindow = -1 }},
+		{"negative Retention", func(o *Options) { o.Retention = -time.Second }},
+		{"negative MaxMessageBytes", func(o *Options) { o.MaxMessageBytes = -1 }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := base()
+			tc.mutate(&opts)
+
+			_, err := New(opts)
+			require.Error(t, err)
+		})
+	}
+
+	// Documented negative sentinels remain valid.
+	opts := base()
+	opts.CommandRate = -1
+	opts.GoodbyeWait = -1
+
+	srv, err := New(opts)
+	require.NoError(t, err)
+	require.NotNil(t, srv)
+}
+
+// TestOpenWithoutCountReceivedOrExpireReadDoesNotPanic: open handles missing countReceived and
+// clean client half-close without calling expireRead or panicking.
+func TestOpenWithoutCountReceivedOrExpireReadDoesNotPanic(t *testing.T) {
+	t.Parallel()
+
+	shard, err := world.New(world.Module("open"))
+	require.NoError(t, err)
+
+	schema, err := wire.Reflect(shard.Schema())
+	require.NoError(t, err)
+
+	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
+	require.NoError(t, err)
+
+	builder, err := worldsync.NewBuilder(shard, catalog)
+	require.NoError(t, err)
+
+	srv, err := New(Options{
+		Catalog:       catalog,
+		Builder:       builder,
+		Authenticator: DevAuthenticator{},
+		TickRate:      20,
+		GoodbyeWait:   -1,
+	})
+	require.NoError(t, err)
+
+	// Mount open handler without countReceived, wrapped with a ResponseWriter that records
+	// SetReadDeadline calls to verify clean half-close does not poison the connection.
+	var readDeadlines atomic.Int32
+
+	mux := http.NewServeMux()
+	mux.Handle(worldv2connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
+		worldv2connect.SessionServiceOpenProcedure, srv.open, handlerCodecs(),
+	))
+
+	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rw := &readDeadlineSpy{ResponseWriter: w, calls: &readDeadlines}
+		srv.identified(withStreamWriteDeadline(mux)).ServeHTTP(rw, r)
+	})
+
+	ts := httptest.NewUnstartedServer(wrapped)
+	ts.EnableHTTP2 = true
+	ts.Config.Protocols = h2cProtocols()
+	ts.Start()
+	t.Cleanup(ts.Close)
+
+	httpClient, closeIdle := NewH2CClient()
+	t.Cleanup(closeIdle)
+
+	hash := catalog.SchemaHash()
+	hello := &worldv2.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
+
+	cs, err := NewClient(httpClient, ts.URL).Open(t.Context(), hello, DevPlayer("alice"))
+	require.NoError(t, err)
+
+	// Read hello so the session is live, then close the client's sending half cleanly before
+	// ending the session from the server side.
+	_, err = cs.Receive()
+	require.NoError(t, err)
+
+	require.NoError(t, cs.closeRequest())
+
+	// Wait for the server's reader to observe EOF, then shut down the server cleanly.
+	require.Eventually(t, func() bool {
+		srv.mu.Lock()
+		sess := srv.sessions[world.PlayerIdentity("alice")]
+		srv.mu.Unlock()
+
+		return sess != nil && sess.clientHalf.Load() == halfClosed
+	}, 5*time.Second, time.Millisecond)
+
+	require.NoError(t, srv.Shutdown(t.Context()))
+	require.NoError(t, cs.Close())
+	assert.Zero(t, readDeadlines.Load(), "clean client half-close must not call SetReadDeadline")
+}
+
+type readDeadlineSpy struct {
+	http.ResponseWriter
+
+	calls *atomic.Int32
+}
+
+func (r *readDeadlineSpy) SetReadDeadline(t time.Time) error {
+	r.calls.Add(1)
+
+	return http.NewResponseController(r.ResponseWriter).SetReadDeadline(t)
+}
+
+func (r *readDeadlineSpy) Flush() {
+	_ = http.NewResponseController(r.ResponseWriter).Flush()
+}
+
+func (r *readDeadlineSpy) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
+// TestClientSessionConcurrentSendGoodbyeAndClose: Send, Receive (goodbye), and Close can race
+// cleanly under -race and Close always finishes without leaking the stream.
+func TestClientSessionConcurrentSendGoodbyeAndClose(t *testing.T) {
+	t.Parallel()
+
+	shard, err := world.New(world.Module("clientrace"))
+	require.NoError(t, err)
+
+	schema, err := wire.Reflect(shard.Schema())
+	require.NoError(t, err)
+
+	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
+	require.NoError(t, err)
+
+	builder, err := worldsync.NewBuilder(shard, catalog)
+	require.NoError(t, err)
+
+	srv, err := New(Options{
+		Catalog:       catalog,
+		Builder:       builder,
+		Authenticator: DevAuthenticator{},
+		TickRate:      20,
+		GoodbyeWait:   200 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	mux := http.NewServeMux()
+	mux.Handle(srv.Handler())
+
+	ts := httptest.NewUnstartedServer(mux)
+	ts.EnableHTTP2 = true
+	ts.Config.Protocols = h2cProtocols()
+	ts.Start()
+	t.Cleanup(ts.Close)
+
+	httpClient, closeIdle := NewH2CClient()
+	t.Cleanup(closeIdle)
+
+	hash := catalog.SchemaHash()
+	hello := &worldv2.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
+
+	cs1, err := NewClient(httpClient, ts.URL).Open(t.Context(), hello, DevPlayer("alice"))
+	require.NoError(t, err)
+
+	_, err = cs1.Receive()
+	require.NoError(t, err)
+
+	// Hammer Send on cs1 while cs2 supersedes cs1 (triggering a goodbye) and Close races with both.
+	var wg sync.WaitGroup
+
+	wg.Go(func() {
+		for seq := uint64(1); seq <= 50; seq++ {
+			if err := cs1.Send(seq, 1, nil); err != nil {
+				return
+			}
+		}
+	})
+
+	wg.Go(func() {
+		for {
+			if _, err := cs1.Receive(); err != nil {
+				return
+			}
+		}
+	})
+
+	cs2, err := NewClient(httpClient, ts.URL).Open(t.Context(), hello, DevPlayer("alice"))
+	require.NoError(t, err)
+
+	_, err = cs2.Receive()
+	require.NoError(t, err)
+
+	_ = cs1.Close()
+
+	wg.Wait()
+
+	require.NoError(t, cs2.Close())
+	require.NoError(t, srv.Shutdown(t.Context()))
+}
+
+// TestRegisterCancelsSupersededSessionBeforePublishingOpen: register must cancel the replaced
+// session under s.mu before inserting the replacement into s.sessions or s.inbox so the tick loop
+// cannot Poll and attach the replacement while the superseded session's context is still live.
+func TestRegisterCancelsSupersededSessionBeforePublishingOpen(t *testing.T) {
+	t.Parallel()
+
+	shard, err := world.New(world.Module("supersede-register"))
+	require.NoError(t, err)
+
+	schema, err := wire.Reflect(shard.Schema())
+	require.NoError(t, err)
+
+	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
+	require.NoError(t, err)
+
+	builder, err := worldsync.NewBuilder(shard, catalog)
+	require.NoError(t, err)
+
+	srv, err := New(Options{
+		Catalog:       catalog,
+		Builder:       builder,
+		Authenticator: DevAuthenticator{},
+		TickRate:      20,
+	})
+	require.NoError(t, err)
+
+	id := world.PlayerIdentity("alice")
+	hash := catalog.SchemaHash()
+	hello := &worldv2.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
+
+	s1 := srv.newSession(t.Context(), id)
+	defer s1.close()
+
+	require.NoError(t, srv.register(s1, hello))
+	srv.Poll()
+
+	s2 := srv.newSession(t.Context(), id)
+	defer s2.close()
+
+	// Wrap s1.cancel to observe srv.sessions and srv.inbox at the exact moment register cancels s1.
+	// Both must still reflect s1 (and not yet contain s2's arrivalOpen) when s1 is cancelled.
+	var (
+		cancelCalled    bool
+		sessionAtCancel *session
+		s2InInbox       bool
+	)
+
+	origCancel := s1.cancel
+	s1.cancel = func(cause error) {
+		cancelCalled = true
+		sessionAtCancel = srv.sessions[id]
+
+		for _, a := range srv.inbox {
+			if a.kind == arrivalOpen && a.sess == s2 {
+				s2InInbox = true
+			}
+		}
+
+		origCancel(cause)
+	}
+
+	require.NoError(t, srv.register(s2, hello))
+
+	assert.True(t, cancelCalled, "register must cancel the superseded session")
+	assert.Same(t, s1, sessionAtCancel, "s1 must be cancelled before s.sessions[id] switches to s2")
+	assert.False(t, s2InInbox, "s1 must be cancelled before arrivalOpen(s2) is appended to s.inbox")
+	require.Error(t, s1.ctx.Err())
+	require.ErrorIs(t, context.Cause(s1.ctx), errSuperseded)
+
+	srv.mu.Lock()
+	gotSession := srv.sessions[id]
+	foundOpen := false
+
+	for _, a := range srv.inbox {
+		if a.kind == arrivalOpen && a.sess == s2 {
+			foundOpen = true
+		}
+	}
+
+	srv.mu.Unlock()
+
+	assert.Same(t, s2, gotSession)
+	assert.True(t, foundOpen)
+}
+
+// TestPublishSkipsSupersededSessionBeforeDetach: defense-in-depth — even if a superseded session
+// has not yet been detached from the builder and its context is still uncancelled, Publish must
+// deliver frames only to the identity's live session (t.live[id]).
+func TestPublishSkipsSupersededSessionBeforeDetach(t *testing.T) {
+	t.Parallel()
+
+	shard, err := world.New(world.Module("supersede-publish"))
+	require.NoError(t, err)
+
+	schema, err := wire.Reflect(shard.Schema())
+	require.NoError(t, err)
+
+	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
+	require.NoError(t, err)
+
+	builder, err := worldsync.NewBuilder(shard, catalog)
+	require.NoError(t, err)
+
+	srv, err := New(Options{
+		Catalog:       catalog,
+		Builder:       builder,
+		Authenticator: DevAuthenticator{},
+		TickRate:      20,
+	})
+	require.NoError(t, err)
+
+	id := world.PlayerIdentity("alice")
+
+	s1 := srv.newSession(t.Context(), id)
+	defer s1.close()
+
+	s2 := srv.newSession(t.Context(), id)
+	defer s2.close()
+
+	now := time.Now()
+	srv.tick.attach(s1, now)
+	srv.tick.attach(s2, now)
+
+	require.True(t, s1.attached)
+	require.True(t, s2.attached)
+	require.Same(t, s1, srv.tick.bySyncID[s1.syncID])
+	require.Same(t, s2, srv.tick.bySyncID[s2.syncID])
+	require.Same(t, s2, srv.tick.live[id])
+	require.NoError(t, s1.ctx.Err())
+
+	s1Before := len(s1.queue)
+	s2Before := len(s2.queue)
+
+	res, err := shard.Tick()
+	require.NoError(t, err)
+
+	res.Replies = []world.Reply{{Sender: id, Seq: 1, Code: world.CodeOK}}
+
+	srv.Committed(res.Tick, nil)
+
+	frames, err := builder.Build(res)
+	require.NoError(t, err)
+	require.Len(t, frames, 2, "builder must emit a frame for both attached sessions of the identity")
+
+	srv.Publish(res.Tick, frames)
+
+	assert.Len(t, s1.queue, s1Before, "superseded session must not receive published frames")
+	assert.Len(t, s2.queue, s2Before+1, "live session must receive the published frame")
+
+	srv.tick.detach(s1)
+	assert.Same(t, s2, srv.tick.live[id])
+	srv.tick.detach(s2)
+	assert.Nil(t, srv.tick.live[id])
 }

@@ -20,12 +20,7 @@ var (
 // ProgressBar renders a fixed-width filled/empty block bar plus a
 // right-aligned percentage, e.g. "████████░░░░░░░░░░░░░░░░  42%".
 func ProgressBar(percent int) string {
-	switch {
-	case percent < 0:
-		percent = 0
-	case percent > 100:
-		percent = 100
-	}
+	percent = min(max(percent, 0), 100)
 
 	filled := percent * progressBarWidth / 100
 	bar := progressBarFilled.Render(strings.Repeat("█", filled)) +

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"
@@ -346,4 +348,90 @@ func TestDebugNeedsTheManagementToken(t *testing.T) {
 
 	_, paused = shard.Tick()
 	assert.True(t, paused)
+}
+
+// TestAutoClientDoesNotCacheTransientProbeFailure verifies that a canceled or transient
+// probe failure does not lock an auto-detected v2 shard onto v1 forever.
+func TestAutoClientDoesNotCacheTransientProbeFailure(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{})
+	client := debug.Dial(shard.Management(), debug.ProtocolAuto)
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := debug.Pause(canceled, client, "game")
+	require.Error(t, err)
+
+	// A follow-up call with a live context must re-probe and drive the shard as v2.
+	msg, err := debug.Pause(t.Context(), client, "game")
+	require.NoError(t, err)
+	assert.Contains(t, msg.Message, `Paused instance "game"`)
+
+	_, paused := shard.Tick()
+	assert.True(t, paused)
+}
+
+// TestAutoClientConcurrentCallerCancelsWhileProbeStalled verifies that autoClient
+// does not hold its mutex across the network Introspect probe, so a second caller
+// honors its own context cancellation promptly while the first caller's probe is stalled.
+func TestAutoClientConcurrentCallerCancelsWhileProbeStalled(t *testing.T) {
+	t.Parallel()
+
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+
+	var once sync.Once
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/worldengine.world.v2.DebugService/Introspect", func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(probeStarted) })
+
+		select {
+		case <-releaseProbe:
+			http.NotFound(w, r)
+		case <-r.Context().Done():
+		}
+	})
+	mux.HandleFunc("/", http.NotFound)
+
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	client := debug.Dial(shardclient.Management{URL: server.URL}, debug.ProtocolAuto)
+
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+
+	done1 := make(chan error, 1)
+
+	go func() {
+		_, err := debug.Pause(ctx1, client, "game")
+		done1 <- err
+	}()
+
+	// Wait until caller 1 is actively stalled inside the Introspect RPC.
+	<-probeStarted
+
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel2()
+
+	start := time.Now()
+	_, err2 := debug.Pause(ctx2, client, "game")
+	elapsed := time.Since(start)
+
+	require.Error(t, err2)
+	require.ErrorIs(t, err2, context.DeadlineExceeded)
+	assert.Less(t, elapsed, time.Second, "second caller must not wait behind stalled probe")
+
+	// Unblock caller 1 and verify clean completion.
+	close(releaseProbe)
+	cancel1()
+
+	select {
+	case <-done1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first caller did not finish after probe unblocked")
+	}
 }

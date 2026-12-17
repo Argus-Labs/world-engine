@@ -40,6 +40,13 @@ func (s *RegenSystem) Run(t world.Tick) {
 	s.scratch = s.scratch[:0]        // want `system field scratch is written by a method of the system`
 	s.scratch = append(s.scratch, 1) // want `system field scratch is written by a method of the system`
 	s.seen[1] = true                 // want `system field seen is written by a method of the system`
+	delete(s.seen, 1)                // want `system field seen is written by a method of the system`
+	clear(s.seen)                    // want `system field seen is written by a method of the system`
+	clear(s.scratch)                 // want `system field scratch is written by a method of the system`
+	for s.ticks = range 3 {          // want `system field ticks is written by a method of the system`
+	}
+	for _, s.Rate = range []int{1} { // want `system field Rate is written by a method of the system`
+	}
 	s.last.HP, s.Rate = 1, 2         // want `system field last is written` `system field Rate is written`
 	(*s).ticks += 2                  // want `system field ticks is written by a method of the system`
 
@@ -82,8 +89,46 @@ func (s ValueSystem) Run(world.Tick) {
 
 	s.scratch[0] = 1   // want `system field scratch is written by a method of the system`
 	s.seen[2] = true   // want `system field seen is written by a method of the system`
+	delete(s.seen, 2)  // want `system field seen is written by a method of the system`
+	clear(s.seen)      // want `system field seen is written by a method of the system`
+	clear(s.scratch)   // want `system field scratch is written by a method of the system`
+	for s.scratch[0] = range 2 { // want `system field scratch is written by a method of the system`
+	}
+	for s.Rate = range 2 {
+	}
 	s.last.HP = 4      // want `system field last is written by a method of the system`
 	*s.last = Health{} // want `system field last is written by a method of the system`
+}
+
+// Deeply nested handle groups (>4 levels) and recursive structs are traversed without depth cutoff
+// or infinite recursion.
+type (
+	deep5 struct {
+		Health world.Read[Health]
+		Rate   int
+	}
+	deep4 struct{ L5 deep5 }
+	deep3 struct{ L4 deep4 }
+	deep2 struct{ L3 deep3 }
+	deep1 struct{ L2 deep2 }
+)
+
+type recursiveNode struct {
+	Next *recursiveNode
+	Val  int
+}
+
+type DeepSystem struct {
+	L1   deep1
+	Node *recursiveNode
+}
+
+func (s *DeepSystem) Run(world.Tick) {
+	s.L1.L2.L3.L4.L5.Rate = 1 // want `system field L1.L2.L3.L4.L5.Rate is written by a method of the system`
+	s.Node.Val = 2            // want `system field Node is written by a method of the system`
+
+	// Replacing the handle-bearing struct itself is allowed.
+	s.L1 = deep1{}
 }
 
 // group bundles handles with plain fields, the way a large system does. The plain fields are

@@ -302,8 +302,8 @@ func altValue(b []byte, fd protoreflect.FieldDescriptor, v protoreflect.Value) [
 }
 
 // schemaEntry returns the core's entry for a registered Go type.
-func (b *bound) schemaEntry(t testing.TB, typ reflect.Type) *world.SchemaEntry {
-	t.Helper()
+func (b *bound) schemaEntry(tb testing.TB, typ reflect.Type) *world.SchemaEntry {
+	tb.Helper()
 
 	for i := range b.entries {
 		if b.entries[i].Type == typ {
@@ -311,7 +311,7 @@ func (b *bound) schemaEntry(t testing.TB, typ reflect.Type) *world.SchemaEntry {
 		}
 	}
 
-	require.FailNow(t, "not a registered type", typ.String())
+	require.FailNow(tb, "not a registered type", typ.String())
 
 	return nil
 }

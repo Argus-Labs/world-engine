@@ -462,7 +462,7 @@ func (m *Mirror) applyFrame(frame *worldv2.TickFrame) error {
 		return err
 	}
 
-	if err = checkDeletes(frame.GetDeletes()); err != nil {
+	if err = m.checkDeletes(frame.GetDeletes()); err != nil {
 		return err
 	}
 
@@ -480,7 +480,7 @@ func (m *Mirror) applyFrame(frame *worldv2.TickFrame) error {
 	for _, del := range frame.GetDeletes() {
 		if t := m.tables[del.GetTypeId()]; t != nil {
 			for i, idx := range del.GetIndexes() {
-				t.remove(entityOf(idx, del.GetGenerations()[i]))
+				t.remove(world.EntityFromSlot(idx, del.GetGenerations()[i]))
 			}
 		}
 	}
@@ -567,7 +567,7 @@ func (m *Mirror) decodeUpserts(staged []stagedRow, upserts []*worldv2.TableUpser
 				return nil, fmt.Errorf("%w: table %s: %w", ErrMalformed, t.entry.Name, err)
 			}
 
-			staged = append(staged, stagedRow{table: t, entity: entityOf(idx[i], gen[i]), value: value})
+			staged = append(staged, stagedRow{table: t, entity: world.EntityFromSlot(idx[i], gen[i]), value: value})
 		}
 	}
 
@@ -637,11 +637,17 @@ func (m *Mirror) unknown(typeID uint32, want string) error {
 		ErrMalformed, typeID, entry.Name, want, entry.Kind)
 }
 
-func checkDeletes(deletes []*worldv2.TableDeletes) error {
+func (m *Mirror) checkDeletes(deletes []*worldv2.TableDeletes) error {
 	for _, del := range deletes {
 		if len(del.GetIndexes()) != len(del.GetGenerations()) {
 			return fmt.Errorf("%w: type %d has %d deleted indexes and %d generations",
 				ErrMalformed, del.GetTypeId(), len(del.GetIndexes()), len(del.GetGenerations()))
+		}
+
+		if m.tables[del.GetTypeId()] == nil {
+			if err := m.unknown(del.GetTypeId(), "table"); err != nil {
+				return err
+			}
 		}
 	}
 

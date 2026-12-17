@@ -1,6 +1,7 @@
 package world_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -517,6 +518,31 @@ func TestDerivedResourceRegistration(t *testing.T) {
 
 	require.ErrorIs(t, build(world.Resource[*resIndex](nil)), world.ErrInvalidType)
 	require.ErrorIs(t, build(world.Resource(func() *resNil { return nil })), world.ErrInvalidType)
+	require.ErrorIs(t, build(world.ResourceWithError[*resIndex](nil)), world.ErrInvalidType)
+	require.ErrorIs(t, build(world.ResourceWithError(func() (*resNil, error) {
+		return nil, nil //nolint:nilnil // testing nil-value rejection
+	})), world.ErrInvalidType)
+
+	errBadCfg := errors.New("bad resource config")
+	cfgErr := build(world.ResourceWithError(func() (*resIndex, error) {
+		return nil, errBadCfg
+	}))
+	require.ErrorIs(t, cfgErr, errBadCfg)
+	require.ErrorContains(t, cfgErr, "res.resIndex")
+	require.NoError(t, build(world.ResourceWithError(func() (*resIndex, error) {
+		return &resIndex{}, nil
+	})))
+
 	require.ErrorIs(t, build(world.Resource(newIndex), world.Resource(newIndex)), world.ErrDuplicateType)
+	require.ErrorIs(t, build(
+		world.Resource(func() *resDual { return &resDual{} }),
+		world.Resource(func() resDual { return resDual{} }),
+	), world.ErrDuplicateType)
 	require.ErrorIs(t, build(world.System(resPeer{})), world.ErrUndeclaredType)
 }
+
+type resDual struct{}
+
+func (resDual) Invalidate() {}
+
+func (resDual) Built() bool { return false }

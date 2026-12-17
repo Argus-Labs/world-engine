@@ -1,16 +1,23 @@
 package worldtoml
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
 
-	"github.com/rotisserie/eris"
-	"github.com/rs/zerolog"
-
 	"github.com/argus-labs/world-engine/internal/playerauth"
 
 	"github.com/argus-labs/world-engine/cli/internal/dnslabel"
+)
+
+const (
+	logLevelTrace = "trace"
+	logLevelDebug = "debug"
+	logLevelInfo  = "info"
+	logLevelWarn  = "warn"
+	logLevelError = "error"
 )
 
 var (
@@ -22,16 +29,16 @@ var (
 // Modifies the string in place and returns an error if the string contains special characters.
 func normalizeAndValidateString(s *string, fieldName string) error {
 	if s == nil {
-		return eris.Errorf("%s cannot be nil", fieldName)
+		return fmt.Errorf("%s cannot be nil", fieldName)
 	}
 
 	normalized := strings.ReplaceAll(*s, " ", "")
 	if normalized == "" {
-		return eris.Errorf("%s cannot be empty after removing spaces", fieldName)
+		return fmt.Errorf("%s cannot be empty after removing spaces", fieldName)
 	}
 
 	if !validIdentifierPattern.MatchString(normalized) {
-		return eris.Errorf(
+		return fmt.Errorf(
 			"%s contains invalid characters. Only alphanumeric characters, hyphens, and underscores are allowed",
 			fieldName,
 		)
@@ -47,20 +54,20 @@ func normalizeAndValidateString(s *string, fieldName string) error {
 // with a dedicated message rather than the misleading "invalid characters".
 func normalizeAndValidateCanonicalName(s *string, fieldName string) error {
 	if s == nil {
-		return eris.Errorf("%s cannot be nil", fieldName)
+		return fmt.Errorf("%s cannot be nil", fieldName)
 	}
 
 	v := strings.ReplaceAll(*s, " ", "")
 	if v == "" {
-		return eris.Errorf("%s cannot be empty after removing spaces", fieldName)
+		return fmt.Errorf("%s cannot be empty after removing spaces", fieldName)
 	}
 
 	if len(v) > dnslabel.MaxLength {
-		return eris.Errorf("%s is too long (max %d characters)", fieldName, dnslabel.MaxLength)
+		return fmt.Errorf("%s is too long (max %d characters)", fieldName, dnslabel.MaxLength)
 	}
 
 	if !dnslabel.IsCanonical(v) {
-		return eris.Errorf(
+		return fmt.Errorf(
 			"%s contains invalid characters. Only lowercase alphanumeric characters and hyphens are allowed (e.g. my-game)",
 			fieldName,
 		)
@@ -73,17 +80,16 @@ func normalizeAndValidateCanonicalName(s *string, fieldName string) error {
 
 func validateLogLevel(logLevel, fieldName string) error {
 	switch strings.ToLower(logLevel) {
-	case zerolog.TraceLevel.String(),
-		zerolog.DebugLevel.String(),
-		zerolog.InfoLevel.String(),
-		zerolog.WarnLevel.String(),
-		zerolog.ErrorLevel.String():
+	case logLevelTrace, logLevelDebug, logLevelInfo, logLevelWarn, logLevelError:
 		return nil
 	}
 
-	return eris.Errorf("log level must be one of: trace, debug, info, warn, error for %s", fieldName)
+	return fmt.Errorf("log level must be one of: trace, debug, info, warn, error for %s", fieldName)
 }
 
+// validatePath enforces that shard and service paths in world.toml are local
+// relative paths inside the project directory (rejecting absolute paths and
+// ".." parent-directory traversal).
 func validatePath(path string) error {
 	if path == "" {
 		return nil
@@ -91,12 +97,17 @@ func validatePath(path string) error {
 
 	trimmed := strings.TrimSpace(path)
 	if trimmed != path {
-		return eris.New("path cannot have spaces")
+		return errors.New("path cannot have spaces")
 	}
 
-	cleaned := filepath.ToSlash(filepath.Clean(trimmed))
-	if !validPathPattern.MatchString(cleaned) {
-		return eris.New("path contains invalid characters; allowed: letters, numbers, '/', '.', '_', '-'")
+	cleaned := filepath.Clean(trimmed)
+	if !filepath.IsLocal(cleaned) {
+		return errors.New("path must be a relative path inside the project")
+	}
+
+	slashed := filepath.ToSlash(cleaned)
+	if !validPathPattern.MatchString(slashed) {
+		return errors.New("path contains invalid characters; allowed: letters, numbers, '/', '.', '_', '-'")
 	}
 
 	return nil
@@ -112,16 +123,16 @@ func validateAuth(auth *Auth) error {
 		return nil
 	case AuthModeArgus:
 	default:
-		return eris.Errorf("world.toml: [auth].mode must be %q or %q (got %q)", AuthModeArgus, AuthModeDev, auth.Mode)
+		return fmt.Errorf("world.toml: [auth].mode must be %q or %q (got %q)", AuthModeArgus, AuthModeDev, auth.Mode)
 	}
 
 	if auth.URL == "" {
-		return eris.Errorf("world.toml: [auth].url is required when mode = %q", AuthModeArgus)
+		return fmt.Errorf("world.toml: [auth].url is required when mode = %q", AuthModeArgus)
 	}
 
 	root, err := playerauth.BaseURL(auth.URL)
 	if err != nil {
-		return eris.Wrap(err, "world.toml: [auth].url")
+		return fmt.Errorf("world.toml: [auth].url: %w", err)
 	}
 
 	auth.URL = root

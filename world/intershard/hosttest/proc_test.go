@@ -134,32 +134,32 @@ type procHooks struct {
 // spawn starts the test binary as a child. Nothing of the test's own environment reaches it: it
 // gets env and nothing else. It is killed when the test ends, however the test ends, and it ends
 // by itself when this process does, because its standard input then closes.
-func spawn(t testing.TB, name string, env, args []string, hooks procHooks) *proc {
-	t.Helper()
+func spawn(tb testing.TB, name string, env, args []string, hooks procHooks) *proc {
+	tb.Helper()
 
 	exe, err := os.Executable()
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	reports, reportsEnd, err := os.Pipe()
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	p := &proc{
-		t: t, name: name, logs: &tail{onLine: hooks.line},
+		t: tb, name: name, logs: &tail{onLine: hooks.line},
 		reported: make(chan struct{}), exited: make(chan struct{}),
 	}
 	p.expected.Store(hooks.doomed)
 
 	// The test's context ends before its cleanups run, and kills the child.
-	p.cmd = exec.CommandContext(t.Context(), exe, args...)
+	p.cmd = exec.CommandContext(tb.Context(), exe, args...)
 	p.cmd.Env = env
 	p.cmd.Stdout, p.cmd.Stderr = p.logs, p.logs
 	p.cmd.ExtraFiles = []*os.File{reportsEnd}
 
 	p.stdin, err = p.cmd.StdinPipe()
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
-	require.NoError(t, p.cmd.Start())
-	require.NoError(t, reportsEnd.Close())
+	require.NoError(tb, p.cmd.Start())
+	require.NoError(tb, reportsEnd.Close())
 
 	go func() {
 		defer close(p.reported)
@@ -186,7 +186,7 @@ func spawn(t testing.TB, name string, env, args []string, hooks procHooks) *proc
 		}
 	}()
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		p.expected.Store(true)
 
 		_ = p.cmd.Process.Kill()
@@ -194,8 +194,8 @@ func spawn(t testing.TB, name string, env, args []string, hooks procHooks) *proc
 		<-p.exited
 		<-p.reported
 
-		if t.Failed() {
-			t.Logf("the output of %s (pid %d):\n%s", name, p.cmd.Process.Pid, p.logs.text())
+		if tb.Failed() {
+			tb.Logf("the output of %s (pid %d):\n%s", name, p.cmd.Process.Pid, p.logs.text())
 		}
 	})
 
@@ -296,10 +296,10 @@ type broker struct {
 	p    *proc
 }
 
-func startBroker(t testing.TB) *broker {
-	t.Helper()
+func startBroker(tb testing.TB) *broker {
+	tb.Helper()
 
-	b := &broker{t: t, dir: t.TempDir(), port: -1}
+	b := &broker{t: tb, dir: tb.TempDir(), port: -1}
 	b.start()
 
 	return b

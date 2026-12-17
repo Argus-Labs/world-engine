@@ -2,9 +2,9 @@ package clierr_test
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
-	"github.com/rotisserie/eris"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -14,7 +14,7 @@ import (
 func TestExitCode(t *testing.T) {
 	t.Parallel()
 
-	plain := eris.New("it broke")
+	plain := errors.New("it broke")
 
 	assert.Zero(t, clierr.ExitCode(nil))
 	assert.Equal(t, clierr.ExitFailed, clierr.ExitCode(plain))
@@ -27,7 +27,7 @@ func TestExitCode(t *testing.T) {
 	assert.True(t, clierr.ShouldPrint(usage))
 
 	// As kong hands a command's error to main: joined, and wrapped on the way.
-	assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(errors.Join(eris.Wrap(usage, "world vet"), nil)))
+	assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(errors.Join(fmt.Errorf("world vet: %w", usage), nil)))
 
 	// A status and silence combine: the command has printed its answer already.
 	quiet := clierr.WithExitCode(clierr.NewSilent(plain), clierr.ExitFailed)

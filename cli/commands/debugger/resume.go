@@ -13,7 +13,7 @@ type ResumeCmd struct {
 
 func (c *ResumeCmd) Run(ctx context.Context) error {
 	telemetry.PosthogCaptureEvent("resume-world-command", map[string]any{
-		"instances": c.Instances,
+		telemetryInstancesKey: c.Instances,
 	})
 
 	return c.run(ctx, "resume", debug.Resume)

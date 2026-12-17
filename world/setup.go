@@ -129,11 +129,15 @@ func Has[T any](s *World, e Entity) bool {
 	return err == nil && tbl.find(e) >= 0
 }
 
-// Set inserts or replaces e's row of component T.
+// Set inserts or replaces e's row of component T. Calling Set inside a running system or tick
+// panics immediately, before component type or entity validation.
 func Set[T any](s *World, e Entity, v T) error {
 	if err := s.initialize(); err != nil {
 		return err
 	}
+
+	s.enter()
+	defer s.leave()
 
 	tbl, err := lookupTable[T](s)
 	if err != nil {
@@ -144,28 +148,26 @@ func Set[T any](s *World, e Entity, v T) error {
 		return ErrInvalidEntity
 	}
 
-	s.enter()
-	defer s.leave()
-
 	tbl.set(e, v)
 	s.commitSetup()
 
 	return nil
 }
 
-// Delete removes e's row of component T, if it has one.
+// Delete removes e's row of component T, if it has one. Calling Delete inside a running system or
+// tick panics immediately, before component type validation.
 func Delete[T any](s *World, e Entity) error {
 	if err := s.initialize(); err != nil {
 		return err
 	}
 
+	s.enter()
+	defer s.leave()
+
 	tbl, err := lookupTable[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredComponent, reflect.TypeFor[T]().String())
 	}
-
-	s.enter()
-	defer s.leave()
 
 	tbl.del(e)
 	s.commitSetup()
@@ -186,19 +188,20 @@ func GetSingleton[T any](s *World) (T, bool) {
 	return cell.val, true
 }
 
-// SetSingleton replaces singleton T.
+// SetSingleton replaces singleton T. Calling SetSingleton inside a running system or tick panics
+// immediately, before singleton type validation.
 func SetSingleton[T any](s *World, v T) error {
 	if err := s.initialize(); err != nil {
 		return err
 	}
 
+	s.enter()
+	defer s.leave()
+
 	cell, err := lookupSingleton[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredSingleton, reflect.TypeFor[T]().String())
 	}
-
-	s.enter()
-	defer s.leave()
 
 	*cell.mut() = v
 
@@ -207,19 +210,20 @@ func SetSingleton[T any](s *World, v T) error {
 	return nil
 }
 
-// PushQueue appends v at the back of queue T.
+// PushQueue appends v at the back of queue T. Calling PushQueue inside a running system or tick
+// panics immediately, before queue type validation.
 func PushQueue[T any](s *World, v T) error {
 	if err := s.initialize(); err != nil {
 		return err
 	}
 
+	s.enter()
+	defer s.leave()
+
 	q, err := lookupQueue[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredQueue, reflect.TypeFor[T]().String())
 	}
-
-	s.enter()
-	defer s.leave()
 
 	q.items = append(q.items, v)
 

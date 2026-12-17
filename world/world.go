@@ -62,8 +62,6 @@ type World struct {
 	busy    bool
 	// loading is set while Load reads its source, when a view of this world must not be read.
 	loading bool
-	// rejection is where replyError looks for a RejectionError in an error chain.
-	rejection *RejectionError
 
 	observer Observer
 	// observerPanics counts the panics recovered from the observer; observerPanic is the last one.

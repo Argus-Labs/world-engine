@@ -1,10 +1,9 @@
 package docker
 
 import (
+	"errors"
 	"fmt"
 	"os"
-
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
 	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
@@ -16,13 +15,14 @@ func NewClientConfig(projectDir string, debug bool) (*service.Config, error) {
 	worldToml, err := worldtoml.LoadDir(projectDir)
 	if err != nil {
 		userMsg := fmt.Sprintf("Cannot find %s in %s", worldtoml.FileName, projectDir)
-		if !eris.Is(err, os.ErrNotExist) {
+		if !errors.Is(err, os.ErrNotExist) {
 			userMsg = fmt.Sprintf("Failed to read %s", worldtoml.FileName)
 		}
 
-		return nil, eris.Wrap(
+		return nil, fmt.Errorf(
+			"%s: ensure projectDir points to a valid World Engine project directory: %w",
+			userMsg,
 			err,
-			userMsg+": ensure projectDir points to a valid World Engine project directory",
 		)
 	}
 

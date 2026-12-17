@@ -100,8 +100,8 @@ func fuzzHost(body any) world.Input {
 	return world.Input{Sender: world.HostIdentity, Body: body}
 }
 
-func newFuzzShard(t testing.TB) *world.World {
-	t.Helper()
+func newFuzzShard(tb testing.TB) *world.World {
+	tb.Helper()
 
 	shard, err := world.New(world.Module("fuzz",
 		world.Component[fuzzOwned](),
@@ -113,7 +113,7 @@ func newFuzzShard(t testing.TB) *world.World {
 		world.Signal[fuzzRing](world.External),
 		world.System(fuzzWorker{}),
 	))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return shard
 }

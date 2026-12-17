@@ -2,10 +2,10 @@ package docker
 
 import (
 	"context"
+	"fmt"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
-	"github.com/rotisserie/eris"
 )
 
 // EnsureNetwork creates a bridge network if it does not exist. Idempotent.
@@ -16,11 +16,11 @@ func (c *Client) EnsureNetwork(ctx context.Context, name string) error {
 	}
 
 	if !cerrdefs.IsNotFound(err) {
-		return eris.Wrapf(err, "inspect network %s", name)
+		return fmt.Errorf("inspect network %s: %w", name, err)
 	}
 
 	if _, err := c.client.NetworkCreate(ctx, name, client.NetworkCreateOptions{Driver: "bridge"}); err != nil {
-		return eris.Wrapf(err, "create network %s", name)
+		return fmt.Errorf("create network %s: %w", name, err)
 	}
 
 	return nil
@@ -30,7 +30,7 @@ func (c *Client) EnsureNetwork(ctx context.Context, name string) error {
 func (c *Client) RemoveNetwork(ctx context.Context, name string) error {
 	_, err := c.client.NetworkRemove(ctx, name, client.NetworkRemoveOptions{})
 	if err != nil && !cerrdefs.IsNotFound(err) {
-		return eris.Wrapf(err, "remove network %s", name)
+		return fmt.Errorf("remove network %s: %w", name, err)
 	}
 
 	return nil

@@ -95,8 +95,8 @@ func (Drain[T]) bindField(b *systemBinder, field reflect.Value) error {
 		return err
 	}
 
-	if b.init {
-		return fmt.Errorf("%w: an Init system cannot hold Drain[%s]", ErrInvalidSystem, q.entry.Type.String())
+	if err := b.checkNotInit("Drain[" + q.entry.Type.String() + "]"); err != nil {
+		return err
 	}
 
 	if q.drained {
@@ -112,19 +112,7 @@ func (Drain[T]) bindField(b *systemBinder, field reflect.Value) error {
 }
 
 func lookupQueue[T any](s *World) (*queue[T], error) {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := s.queuesByType[goType]
-	if !ok {
-		return nil, fmt.Errorf("%w: queue %s", ErrUndeclaredType, goType.String())
-	}
-
-	q, ok := raw.(*queue[T])
-	if !ok {
-		return nil, fmt.Errorf("%w: queue %s type mismatch", ErrInvalidType, goType.String())
-	}
-
-	return q, nil
+	return lookupByType[T, *queue[T]](s.queuesByType, "queue")
 }
 
 // A queue's digest must follow pushes at the back and pops at the front without rehashing what
@@ -194,7 +182,6 @@ type anyQueue interface {
 	// appendItem appends a zero item and returns a pointer to it; appendCopy appends a copy of src.
 	appendItem() unsafe.Pointer
 	appendCopy(src unsafe.Pointer)
-	pushAny(v any) error
 	// settle recomputes the digest from the items, after a Load.
 	settle()
 	// window returns a pointer to the front item and the number queued.
@@ -218,7 +205,11 @@ type queueBase struct {
 
 // digest returns the queue's part of the world digest. pow stands for the length.
 func (q *queueBase) digest() uint64 {
-	return fold(q.hash^fold(q.pow^q.seed, hashK1), hashK3)
+	return q.digestWith(q.hash, q.pow)
+}
+
+func (q *queueBase) digestWith(hash, pow uint64) uint64 {
+	return fold(hash^fold(pow^q.seed, hashK1), hashK3)
 }
 
 // change returns the queue's entry in the ChangeSet, and whether it has anything to report.
@@ -376,17 +367,6 @@ func (q *queue[T]) appendItem() unsafe.Pointer {
 
 func (q *queue[T]) appendCopy(src unsafe.Pointer) {
 	q.items = append(q.items, *(*T)(src))
-}
-
-func (q *queue[T]) pushAny(v any) error {
-	typed, ok := v.(T)
-	if !ok {
-		return fmt.Errorf("%w: expected %s, got %T", ErrInvalidType, q.entry.Name, v)
-	}
-
-	q.items = append(q.items, typed)
-
-	return nil
 }
 
 func (q *queue[T]) settle() {

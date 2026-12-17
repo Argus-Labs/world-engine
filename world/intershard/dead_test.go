@@ -63,7 +63,7 @@ func (g *ghost) east(n uint64) []byte {
 func (g *ghost) publish(data []byte) {
 	g.t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	ctx, cancel := context.WithTimeout(g.t.Context(), waitLimit)
 	defer cancel()
 
 	_, err := g.js.Publish(ctx, inboxSubject(g.to.addr, g.addr), data)
@@ -80,7 +80,7 @@ func (g *ghost) send(tick uint64, typ string, body []byte) {
 func deadLetters(t *testing.T, js jetstream.JetStream, n *node) []intershard.DeadReason {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	ctx, cancel := context.WithTimeout(t.Context(), waitLimit)
 	defer cancel()
 
 	stream, err := js.Stream(ctx, deadStream(n.addr))

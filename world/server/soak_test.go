@@ -1,7 +1,6 @@
 package server_test
 
 import (
-	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -118,6 +117,8 @@ type soak struct {
 }
 
 func (s *soak) fail(err error) {
+	s.t.Helper()
+
 	s.once.Do(func() {
 		s.t.Errorf("soak: %v", err)
 		s.failed.Store(true)
@@ -506,7 +507,7 @@ func (s *soak) sample(
 
 	// An exporter collects the metrics now and then; so does the soak.
 	var collected metricdata.ResourceMetrics
-	if err := reader.Collect(context.Background(), &collected); err != nil {
+	if err := reader.Collect(s.t.Context(), &collected); err != nil {
 		return soakSample{}, fmt.Errorf("collect the metrics: %w", err)
 	}
 
@@ -708,7 +709,7 @@ func TestSoak(t *testing.T) {
 		s.players[i].closeIdle()
 	}
 
-	require.NoError(t, meters.Shutdown(context.Background()))
+	require.NoError(t, meters.Shutdown(t.Context()))
 	requireNoGoroutineLeak(t, base)
 
 	// Flat: the last tenth of the run against the first.

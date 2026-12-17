@@ -546,7 +546,7 @@ func (s meteredStorage) WriteSnapshot(ctx context.Context, tick uint64, data []b
 	start := time.Now()
 
 	if err := s.Storage.WriteSnapshot(ctx, tick, data); err != nil {
-		return err //nolint:wrapcheck // the journal's own storage error, passed through
+		return err
 	}
 
 	s.m.snapshotTime.Record(ctx, time.Since(start).Seconds())

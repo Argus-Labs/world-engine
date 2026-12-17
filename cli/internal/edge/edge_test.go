@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -240,6 +241,29 @@ func TestEdgeRoutesSwapAtomically(t *testing.T) {
 	}
 }
 
+func TestEdgeSetRoutesClonesCallerMap(t *testing.T) {
+	e := edge.New()
+	key := edge.RouteKey("my-game", "gameplay-2")
+	routes := map[string]*url.URL{key: h2cBackend(t, nil)}
+	e.SetRoutes(routes)
+
+	// Mutating the caller's map after SetRoutes must not alter the edge's table.
+	delete(routes, key)
+
+	srv := httptest.NewServer(e)
+	t.Cleanup(srv.Close)
+
+	resp, err := http.Get(srv.URL + "/my-game/gameplay-2/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d, want 200 after caller mutated its map", resp.StatusCode)
+	}
+}
+
 // A declared instance whose container is down keeps its route, so the edge must
 // answer with something the developer can act on rather than a bare 502.
 func TestEdgeDownShardGetsActionable502(t *testing.T) {
@@ -283,36 +307,34 @@ func TestServeReportsBusyPort(t *testing.T) {
 	}
 	defer ln.Close()
 
-	err = edge.New().Serve(context.Background(), ln.Addr().String())
+	err = edge.New().Serve(t.Context(), ln.Addr().String())
 	if err == nil || !strings.Contains(err.Error(), "lsof -i :") {
 		t.Fatalf("err = %v, want a busy-port hint", err)
 	}
 }
 
 func TestServeStopsOnContext(t *testing.T) {
-	// Bind a port, release it, and serve on it, so the test can poll for the
-	// listener instead of sleeping and racing the cancel against Listen.
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	e := edge.New()
+
+	ln, err := e.Listen(ctx, "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	addr := probe.Addr().String()
-	_ = probe.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-
 	done := make(chan error, 1)
-	go func() { done <- edge.New().Serve(ctx, addr) }()
+	go func() { done <- e.ServeListener(ctx, ln) }()
 
-	for range 100 {
-		if c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond); err == nil {
-			_ = c.Close()
-			break
-		}
-
-		time.Sleep(20 * time.Millisecond)
+	// Issue one request against the bound listener so ServeListener is provably
+	// accepting traffic before we cancel, with no polling sleep or port-rebind race.
+	resp, err := http.Get("http://" + ln.Addr().String() + "/nope")
+	if err != nil {
+		t.Fatal(err)
 	}
+
+	_ = resp.Body.Close()
 
 	cancel()
 
@@ -322,6 +344,100 @@ func TestServeStopsOnContext(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not return after cancel")
+		t.Fatal("ServeListener did not return after cancel")
+	}
+}
+
+// TestServeListenerClosesIdleBackendConnections verifies that ServeListener
+// calls CloseIdleConnections on its backend transport when exiting so idle h2c
+// connections to shards are torn down promptly instead of lingering.
+func TestServeListenerClosesIdleBackendConnections(t *testing.T) {
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		newOnce    sync.Once
+		closedOnce sync.Once
+	)
+
+	connNew := make(chan struct{})
+	connClosed := make(chan struct{})
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+
+	backendSrv := &http.Server{
+		Protocols:         p,
+		ReadHeaderTimeout: time.Second,
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			switch state {
+			case http.StateNew:
+				newOnce.Do(func() { close(connNew) })
+			case http.StateClosed:
+				closedOnce.Do(func() { close(connClosed) })
+			case http.StateActive, http.StateIdle, http.StateHijacked:
+			}
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, "ok")
+		}),
+	}
+
+	go func() { _ = backendSrv.Serve(backendLn) }()
+
+	t.Cleanup(func() { _ = backendSrv.Close() })
+
+	e := edge.New()
+	e.SetRoutes(map[string]*url.URL{
+		edge.RouteKey("demo", "game"): {Scheme: "http", Host: backendLn.Addr().String()},
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	edgeLn, err := e.Listen(ctx, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- e.ServeListener(ctx, edgeLn) }()
+
+	resp, err := http.Get("http://" + edgeLn.Addr().String() + "/demo/game/ping")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	<-connNew
+
+	// While ServeListener is running, the backend h2c connection remains pooled/open.
+	select {
+	case <-connClosed:
+		t.Fatal("backend connection closed unexpectedly before ServeListener exited")
+	default:
+	}
+
+	cancel()
+
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeListener did not return after cancel")
+	}
+
+	// Exiting ServeListener must close idle backend connections promptly.
+	select {
+	case <-connClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle backend connection stayed open after ServeListener returned")
 	}
 }

@@ -237,33 +237,56 @@ func watchFiles(root string) (watchInputs, error) {
 
 		name := d.Name()
 		if d.IsDir() {
-			if strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" ||
-				name == "journal" || name == "testdata" || path == filepath.Join(root, "client") {
+			if skipWatchDir(root, path, name) {
 				return filepath.SkipDir
 			}
 
 			return nil
 		}
 
-		if !d.Type().IsRegular() || strings.HasPrefix(name, ".") {
-			return nil
-		}
-
-		if strings.HasSuffix(name, "_test.go") {
-			return files.tests.record(path)
-		}
-
-		goSource := strings.HasSuffix(name, ".go") && name != wiregen.GenFileName
-		if goSource || name == wire.LockFileName || name == worldtoml.FileName ||
-			name == "go.mod" || name == "go.sum" || name == "go.work" || name == "go.work.sum" {
-			return files.game.record(path)
-		}
-
-		return nil
+		return files.classify(path, d, name)
 	})
 	if err != nil {
 		return watchInputs{}, fmt.Errorf("watch project: %w", err)
 	}
 
 	return files, nil
+}
+
+func skipWatchDir(root, path, name string) bool {
+	return strings.HasPrefix(name, ".") ||
+		name == "vendor" ||
+		name == "node_modules" ||
+		name == "journal" ||
+		name == "testdata" ||
+		path == filepath.Join(root, "client")
+}
+
+func (s watchInputs) classify(path string, d fs.DirEntry, name string) error {
+	if !d.Type().IsRegular() || strings.HasPrefix(name, ".") {
+		return nil
+	}
+
+	if strings.HasSuffix(name, "_test.go") {
+		return s.tests.record(path)
+	}
+
+	if isWatchedGameFile(name) {
+		return s.game.record(path)
+	}
+
+	return nil
+}
+
+func isWatchedGameFile(name string) bool {
+	if strings.HasSuffix(name, ".go") && name != wiregen.GenFileName {
+		return true
+	}
+
+	switch name {
+	case wire.LockFileName, worldtoml.FileName, "go.mod", "go.sum", "go.work", "go.work.sum":
+		return true
+	default:
+		return false
+	}
 }

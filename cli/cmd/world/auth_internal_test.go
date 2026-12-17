@@ -37,7 +37,7 @@ func TestDevSignsInWithProjectAuth(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
-	shard := p.startShard(ctx, t, "game", "WORLD_JOURNAL_DIR="+t.TempDir())
+	shard := p.startShard(ctx, t, "WORLD_JOURNAL_DIR="+t.TempDir())
 	w, err := world.New(game.Definition())
 	require.NoError(t, err)
 	catalog, err := game.WireCatalog(w.Schema())

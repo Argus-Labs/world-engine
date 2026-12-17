@@ -16,6 +16,8 @@ import (
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 )
 
+const versionKey = "version"
+
 func main() {
 	args := os.Args[1:]
 	delegateToProjectTool(args)
@@ -38,7 +40,7 @@ func run(args []string) int {
 			"Build and run World Engine games.\n\n  world setup my-game && cd my-game\n  world dev --watch",
 		),
 		kong.ConfigureHelp(kong.HelpOptions{Compact: true, Summary: true, NoExpandSubcommands: true, FlagsLast: true}),
-		kong.Vars{"version": version},
+		kong.Vars{versionKey: version},
 	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -47,7 +49,7 @@ func run(args []string) int {
 
 	if args[0] == "post-installation" {
 		telemetry.PosthogInit(root.PosthogAPIKey)
-		telemetry.PosthogCaptureEvent(telemetry.PostInstallationEvent, map[string]any{"version": version})
+		telemetry.PosthogCaptureEvent(telemetry.PostInstallationEvent, map[string]any{versionKey: version})
 		telemetry.PosthogClose()
 
 		return 0
@@ -71,7 +73,7 @@ func run(args []string) int {
 
 	defer telemetry.PosthogClose()
 
-	telemetry.PosthogCaptureEvent(telemetry.RunningEvent, map[string]any{"version": version})
+	telemetry.PosthogCaptureEvent(telemetry.RunningEvent, map[string]any{versionKey: version})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

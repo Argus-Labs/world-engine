@@ -100,7 +100,7 @@ func (p *pair) settle(t *testing.T) {
 func (p *pair) last(t *testing.T) *jetstream.RawStreamMsg {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	ctx, cancel := context.WithTimeout(t.Context(), waitLimit)
 	defer cancel()
 
 	stream, err := p.js.Stream(ctx, inboxStream(p.west.addr))
@@ -122,7 +122,7 @@ func (p *pair) last(t *testing.T) *jetstream.RawStreamMsg {
 func (p *pair) repeat(t *testing.T, raw *jetstream.RawStreamMsg) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	ctx, cancel := context.WithTimeout(t.Context(), waitLimit)
 	defer cancel()
 
 	id := raw.Header.Get(jetstream.MsgIDHeader)

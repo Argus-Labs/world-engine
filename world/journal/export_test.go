@@ -26,6 +26,11 @@ func (j *Journal) TrustLog() {
 	j.hooks.trustLog = true
 }
 
+// SetMaxFrameLen overrides the maximum encoded record frame length for testing.
+func (j *Journal) SetMaxFrameLen(n int) {
+	j.hooks.maxFrame = n
+}
+
 // UnboundedTypes returns, sorted, the wire names of the types the journal takes to be able to
 // nest without limit: the ones whose bodies its writer decodes before it writes them.
 func (j *Journal) UnboundedTypes() []string {
@@ -59,7 +64,7 @@ func (s *FileStorage) SetHook(f func(point string)) {
 // TakeSnapshot does what the driver does at a snapshot tick, whether or not the tick the shard is
 // at has a snapshot already: it encodes the state and hands it to the writer.
 func (d *Driver) TakeSnapshot() error {
-	d.j.hasSnap = false
+	d.j.run.hasSnap = false
 
 	return d.eng.snapshot(nil)
 }

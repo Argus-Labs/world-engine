@@ -58,36 +58,14 @@ func MultiSectionBoxOpts(sections []Section, opts BoxOpts) (string, int) {
 		return "", opts.InnerWidth
 	}
 
-	innerWidth := opts.InnerWidth
-	if innerWidth <= 0 {
-		for _, s := range sections {
-			for line := range strings.SplitSeq(s.Body, "\n") {
-				if w := lipgloss.Width(line); w > innerWidth {
-					innerWidth = w
-				}
-			}
-			// Title needs room for " Title " (its own 2 cols of padding) plus at
-			// least one dash on either side within the border line — see
-			// borderLine's width contract.
-			if w := lipgloss.Width(s.Title) + 2; w > innerWidth {
-				innerWidth = w
-			}
-		}
-	}
-
-	if opts.MaxWidth > 0 {
-		innerWidth = min(innerWidth, opts.MaxWidth-BoxChrome)
-	}
-
-	innerWidth = max(innerWidth, minInnerWidth)
+	innerWidth := measureInnerWidth(sections, opts)
 	dashSpan := innerWidth + 2 // +2: the 1-space padding either side of content
 
 	lines := make([]string, 0, len(sections)+2)
 	for i, s := range sections {
-		switch {
-		case i == 0 && !opts.Continued:
+		if i == 0 && !opts.Continued {
 			lines = append(lines, borderLine("╭", "╮", s.Title, dashSpan))
-		default:
+		} else {
 			lines = append(lines, borderLine("├", "┤", s.Title, dashSpan))
 		}
 
@@ -101,6 +79,28 @@ func MultiSectionBoxOpts(sections []Section, opts BoxOpts) (string, int) {
 	}
 
 	return strings.Join(lines, "\n"), innerWidth
+}
+
+func measureInnerWidth(sections []Section, opts BoxOpts) int {
+	innerWidth := opts.InnerWidth
+	if innerWidth <= 0 {
+		for _, s := range sections {
+			for line := range strings.SplitSeq(s.Body, "\n") {
+				innerWidth = max(innerWidth, lipgloss.Width(line))
+			}
+
+			// Title needs room for " Title " (its own 2 cols of padding) plus at
+			// least one dash on either side within the border line — see
+			// borderLine's width contract.
+			innerWidth = max(innerWidth, lipgloss.Width(s.Title)+2)
+		}
+	}
+
+	if opts.MaxWidth > 0 {
+		innerWidth = min(innerWidth, opts.MaxWidth-BoxChrome)
+	}
+
+	return max(innerWidth, minInnerWidth)
 }
 
 // borderLine renders a top/divider line: corner, dash, title (yellow),

@@ -9,8 +9,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/rotisserie/eris"
-
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
 	"github.com/argus-labs/world-engine/cli/internal/edge"
@@ -55,18 +54,6 @@ func New(dc *docker.Client, cfg *service.Config) *Runtime {
 	}
 }
 
-// Config returns the project config the runtime was opened on.
-func (r *Runtime) Config() *service.Config { return r.cfg }
-
-// SetConfig replaces the runtime's (and underlying Docker client's) project config
-// in place, keeping the running edge proxy alive across world.toml edits.
-func (r *Runtime) SetConfig(cfg *service.Config) {
-	r.cfg = cfg
-	if r.docker != nil {
-		r.docker.SetConfig(cfg)
-	}
-}
-
 func (r *Runtime) project() string { return r.cfg.WorldToml.Project }
 
 // StartPlatform prunes orphaned shard containers, creates the network, and starts
@@ -80,7 +67,7 @@ func (r *Runtime) StartPlatform(ctx context.Context, step func(string)) error {
 	// Prune removed shards before NATS comes up, so an orphan cannot reconnect
 	// and snapshot or hold a port the new instance set needs.
 	if err := r.PruneOrphanedShards(ctx); err != nil {
-		return eris.Wrap(err, "prune orphaned shards")
+		return fmt.Errorf("prune orphaned shards: %w", err)
 	}
 
 	step("Network")
@@ -115,33 +102,44 @@ func (r *Runtime) Deploy(ctx context.Context, opts DeployOpts) error {
 	}
 
 	if len(opts.ShardIDs) == 0 {
-		return eris.New("Deploy: at least one shard is required")
+		return errors.New("Deploy: at least one shard is required")
 	}
 
-	var firstErr error
+	var errs []error
 
-	for _, shardID := range opts.ShardIDs {
+	for i, shardID := range opts.ShardIDs {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			for _, skipped := range opts.ShardIDs[i:] {
+				report(skipped, err)
+			}
+
+			break
+		}
+
 		svcs := r.shardServices(shardID)
 
 		var err error
 		if len(svcs) == 0 {
-			err = eris.Errorf("shard %q not found in world.toml", shardID)
+			err = fmt.Errorf("shard %q not found in world.toml", shardID)
 		} else {
 			err = r.recreate(ctx, svcs)
 		}
 
-		if err != nil && firstErr == nil {
-			firstErr = err
+		if err != nil {
+			errs = append(errs, err)
 		}
 
 		report(shardID, err)
 	}
 
-	if err := r.RefreshRoutes(ctx); err != nil && firstErr == nil {
-		firstErr = err
+	if ctx.Err() == nil {
+		if err := r.RefreshRoutes(ctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
-	return firstErr
+	return clierr.JoinFailures(errs...)
 }
 
 // DeployServices recreates the path-kind [[services]] (built from source) on their new images.
@@ -252,13 +250,10 @@ func purgeShard(
 	}
 
 	if err := undeploy(ctx, shardID); err != nil {
-		return eris.Wrapf(err, "undeploy shard %s for purge", shardID)
+		return fmt.Errorf("undeploy shard %s for purge: %w", shardID, err)
 	}
 
-	var (
-		realErrs  []error
-		cancelErr error
-	)
+	errs := make([]error, 0, len(instanceIDs))
 
 	for _, instanceID := range instanceIDs {
 		if onStep != nil {
@@ -266,22 +261,11 @@ func purgeShard(
 		}
 
 		if err := wipe(ctx, instanceID); err != nil {
-			wrapped := eris.Wrapf(err, "wipe state for shard %s", instanceID)
-			if errors.Is(err, context.Canceled) {
-				if cancelErr == nil {
-					cancelErr = wrapped
-				}
-			} else {
-				realErrs = append(realErrs, wrapped)
-			}
+			errs = append(errs, fmt.Errorf("wipe state for shard %s: %w", instanceID, err))
 		}
 	}
 
-	if len(realErrs) > 0 {
-		return errors.Join(realErrs...)
-	}
-
-	return cancelErr
+	return clierr.JoinFailures(errs...)
 }
 
 // Stop stops every container of the project; volumes and containers stay for the next start.
@@ -343,11 +327,11 @@ func (r *Runtime) EnsureRunning(ctx context.Context) error {
 
 func checkRunning(running bool, err error) error {
 	if err != nil {
-		return eris.Wrap(err, "check world status")
+		return fmt.Errorf("check world status: %w", err)
 	}
 
 	if !running {
-		return eris.New("world is not running — start it with `world start`")
+		return errors.New("world is not running — start it with `world start`")
 	}
 
 	return nil

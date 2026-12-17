@@ -152,6 +152,19 @@ func iterators(m map[string]int, shared *sync.Map) []string {
 		_, _ = k, v
 	}
 
+	// Explicit multi-type-arg generic instantiations are also caught, unless wrapped in slices.Sorted.
+	for k := range maps.Keys[map[string]int, string](m) { // want `maps\.Keys yields entries in a different order on every run`
+		out = append(out, k)
+	}
+
+	for k, v := range maps.All[map[string]int, string, int](m) { // want `maps\.All yields entries in a different order on every run`
+		_, _ = k, v
+	}
+
+	for _, k := range slices.Sorted[string](maps.Keys[map[string]int, string](m)) {
+		out = append(out, k)
+	}
+
 	byLength := slices.SortedFunc(maps.Keys(m), func(a, b string) int { return len(a) - len(b) }) // want `maps\.Keys yields entries`
 
 	for _, key := range reflect.ValueOf(m).MapKeys() { // want `reflect MapKeys visits map entries in a different order on every run`

@@ -97,6 +97,7 @@ func TestScheduleJSONIsTheBinarysDocument(t *testing.T) {
 
 	var out bytes.Buffer
 	require.NoError(t, cmd.schedule(t.Context(), &out))
+	//nolint:testifylint // verifies byte-for-byte passthrough, not just JSON equivalence
 	assert.Equal(t, staged, out.String())
 }
 
@@ -216,4 +217,62 @@ func TestScheduleOfTheTemplate(t *testing.T) {
 			`commands game\.AttackPlayer; emits game\.PlayerDeath; spawns or destroys entities$`,
 		out.String(),
 	)
+}
+
+func TestScheduleCanceledExitsWithInterrupted(t *testing.T) {
+	t.Parallel()
+
+	t.Run("runner returns error after cancel", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		cmd := &Cmd{
+			Shard: "./shards/arena",
+			Dir:   t.TempDir(),
+			run: func(_ context.Context, _ shardbin.Target, _, stderr io.Writer, _ string, _ ...string) error {
+				cancel()
+
+				_, _ = io.WriteString(stderr, "signal: killed\n")
+
+				return errors.New("go run: signal: killed")
+			},
+		}
+
+		var out bytes.Buffer
+
+		err := cmd.schedule(ctx, &out)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(err))
+		assert.False(t, clierr.ShouldPrint(err))
+		assert.Empty(t, out.String())
+	})
+
+	t.Run("runner returns valid JSON after cancel", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		cmd := &Cmd{
+			Shard: "./shards/arena",
+			Dir:   t.TempDir(),
+			run: func(_ context.Context, _ shardbin.Target, stdout, _ io.Writer, _ string, _ ...string) error {
+				cancel()
+
+				_, _ = io.WriteString(stdout, staged)
+
+				return nil
+			},
+		}
+
+		var out bytes.Buffer
+
+		err := cmd.schedule(ctx, &out)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(err))
+		assert.False(t, clierr.ShouldPrint(err))
+		assert.Empty(t, out.String())
+	})
 }

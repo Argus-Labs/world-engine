@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
@@ -93,11 +94,13 @@ type fakeDaemon struct {
 	// hang keeps the container running until the caller gives up.
 	hang bool
 
-	mu       sync.Mutex
-	created  client.ContainerCreateOptions
-	calls    []string
-	removed  client.ContainerRemoveOptions
-	removeOK bool // the context of the removal was live
+	mu         sync.Mutex
+	created    client.ContainerCreateOptions
+	calls      []string
+	removed    client.ContainerRemoveOptions
+	removeOK   bool // the context of the removal was live
+	removeOnce sync.Once
+	removedCh  chan struct{}
 
 	conn net.Conn
 	exit chan int64
@@ -190,6 +193,9 @@ func (f *fakeDaemon) ContainerRemove(
 	defer f.mu.Unlock()
 
 	f.removed, f.removeOK = options, ctx.Err() == nil
+	if f.removedCh != nil {
+		f.removeOnce.Do(func() { close(f.removedCh) })
+	}
 
 	return client.ContainerRemoveResult{}, nil
 }
@@ -272,9 +278,11 @@ func TestRunShardModeRemovesTheContainerWhenTheCallerGivesUp(t *testing.T) {
 	j, err := shardJournalFromInspect("demo", "game-2", stoppedShard())
 	require.NoError(t, err)
 
-	daemon := &fakeDaemon{stdout: "tick=1 digest=00000000000000aa\n", hang: true}
+	daemon := &fakeDaemon{stdout: "tick=1 digest=00000000000000aa\n", stderr: "partial diagnostic\n", hang: true}
 	ctx, cancel := context.WithCancel(t.Context())
 	stdout := &startedWriter{started: make(chan struct{})}
+
+	var stderr bytes.Buffer
 
 	go func() {
 		// Cancelled once the mode has started printing.
@@ -282,8 +290,10 @@ func TestRunShardModeRemovesTheContainerWhenTheCallerGivesUp(t *testing.T) {
 		cancel()
 	}()
 
-	err = runShardMode(ctx, daemon, j, stdout, &bytes.Buffer{}, "replay")
+	err = runShardMode(ctx, daemon, j, stdout, &stderr, "replay")
 	require.ErrorIs(t, err, context.Canceled)
+	// Reading stderr immediately after return must not race with the stdcopy goroutine.
+	_ = stderr.String()
 
 	daemon.mu.Lock()
 	defer daemon.mu.Unlock()
@@ -302,4 +312,78 @@ func (w *startedWriter) Write(p []byte) (int, error) {
 	w.once.Do(func() { close(w.started) })
 
 	return len(p), nil
+}
+
+// blockingWriter parks inside Write until unblock is closed, mimicking stdout piped to a stalled
+// pager (such as `world replay --docker | less`).
+type blockingWriter struct {
+	once    sync.Once
+	inWrite chan struct{}
+	unblock chan struct{}
+}
+
+func (w *blockingWriter) Write(_ []byte) (int, error) {
+	w.once.Do(func() { close(w.inWrite) })
+	<-w.unblock
+
+	return 0, errors.New("stdout closed")
+}
+
+// TestRunShardModeCancelWithBlockedStdoutRemovesContainerAndReturns verifies that Ctrl-C removes
+// the replay container immediately before draining output and returns promptly even when
+// stdcopy.StdCopy is blocked inside stdout.Write.
+func TestRunShardModeCancelWithBlockedStdoutRemovesContainerAndReturns(t *testing.T) {
+	t.Parallel()
+
+	j, err := shardJournalFromInspect("demo", "game-2", stoppedShard())
+	require.NoError(t, err)
+
+	daemon := &fakeDaemon{
+		stdout:    "tick=1 digest=00000000000000aa\n",
+		stderr:    "x\n",
+		hang:      true,
+		removedCh: make(chan struct{}),
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	stdout := &blockingWriter{
+		inWrite: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+
+	t.Cleanup(func() { close(stdout.unblock) })
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- runShardMode(ctx, daemon, j, stdout, &bytes.Buffer{}, "replay")
+	}()
+
+	// Wait until stdcopy is parked in stdout.Write, then interrupt.
+	<-stdout.inWrite
+	cancel()
+
+	// Container removal must happen immediately — well before the copy-drain timeout expires.
+	select {
+	case <-daemon.removedCh:
+	case <-time.After(shardModeCopyDrainTimeout / 2):
+		t.Fatal("container was not removed before copy-drain timeout")
+	}
+
+	// runShardMode itself must return promptly instead of hanging forever on the blocked writer.
+	select {
+	case runErr := <-done:
+		require.ErrorIs(t, runErr, context.Canceled)
+	case <-time.After(shardModeCopyDrainTimeout + 2*time.Second):
+		t.Fatal("runShardMode hung after cancel with blocked stdout writer")
+	}
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+
+	assert.True(t, daemon.removed.Force)
+	assert.True(t, daemon.removeOK, "removed under a context of its own")
+	assert.Contains(t, daemon.calls, "remove replay-1")
 }

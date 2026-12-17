@@ -3,8 +3,11 @@ package docker
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,7 +202,7 @@ func TestBuildWorldImages_NoWorldServices(t *testing.T) {
 	// NATS is a pulled image, so BuildWorldImages should be a no-op.
 	natsSvc := service.NATS(&service.Config{})
 
-	if err := c.BuildWorldImages(context.Background(), []service.Service{natsSvc}, nil); err != nil {
+	if err := c.BuildWorldImages(t.Context(), []service.Service{natsSvc}, nil); err != nil {
 		t.Fatalf("expected no error when there are no World services, got %v", err)
 	}
 }
@@ -216,7 +219,7 @@ func TestBuildWorldImages_MissingShardPath(t *testing.T) {
 		BuildArgs: map[string]string{},
 	}
 
-	if err := c.BuildWorldImages(context.Background(), []service.Service{worldSvc}, nil); err == nil {
+	if err := c.BuildWorldImages(t.Context(), []service.Service{worldSvc}, nil); err == nil {
 		t.Fatalf("expected error when World service is missing SHARD_PATH build arg")
 	}
 }
@@ -434,7 +437,7 @@ func TestItemErrReportsFalloutAsCanceled(t *testing.T) {
 
 	own := errors.New("exit code: 1")
 
-	gctx, cancel := context.WithCancelCause(context.Background())
+	gctx, cancel := context.WithCancelCause(t.Context())
 	if got := itemErr(gctx, own); !errors.Is(got, own) {
 		t.Fatalf("live group: want the item's own error, got %v", got)
 	}
@@ -458,5 +461,192 @@ func TestStopOptionsOutlastAShardsCleanShutdown(t *testing.T) {
 
 	if opts.Timeout == nil || *opts.Timeout <= 2*15 {
 		t.Fatalf("stop timeout %v s: a shard needs more than 30 s, and none is Docker's 10 s", opts.Timeout)
+	}
+}
+
+type failingStreamReader struct {
+	chunks []string
+	idx    int
+	err    error
+}
+
+func (r *failingStreamReader) Read(p []byte) (int, error) {
+	if r.idx < len(r.chunks) {
+		n := copy(p, r.chunks[r.idx])
+		r.idx++
+
+		return n, nil
+	}
+
+	return 0, r.err
+}
+
+func (r *failingStreamReader) Close() error { return nil }
+
+func TestDrainBuildResponseSurfacesMidStreamReadError(t *testing.T) {
+	t.Parallel()
+
+	boom := errors.New("connection reset by peer")
+	body := &failingStreamReader{
+		chunks: []string{`{"stream":"Step 1/2"}` + "\n"},
+		err:    boom,
+	}
+
+	err := drainBuildResponse(t.Context(), body, "demo-game-shard")
+	if !errors.Is(err, boom) {
+		t.Fatalf("drainBuildResponse error = %v, want %v", err, boom)
+	}
+}
+
+func TestProcessPullEventsSurfacesReadErrorAndResetsEvent(t *testing.T) {
+	t.Parallel()
+
+	c := &Client{logger: slog.New(slog.DiscardHandler)}
+
+	t.Run("mid-stream read error", func(t *testing.T) {
+		t.Parallel()
+
+		boom := errors.New("unexpected EOF from daemon")
+		body := &failingStreamReader{
+			chunks: []string{`{"status":"Downloading","progressDetail":{"current":10,"total":100}}` + "\n"},
+			err:    boom,
+		}
+
+		err := c.processPullEvents(t.Context(), body, "img:latest", nil)
+		if !errors.Is(err, boom) {
+			t.Fatalf("processPullEvents error = %v, want %v", err, boom)
+		}
+	})
+
+	t.Run("omitted progressDetail does not reuse prior layer totals", func(t *testing.T) {
+		t.Parallel()
+
+		// Layer 1 has total=100, current=20 (20%). Layer 2 reports current=50 with no total
+		// (omitted); stale event reuse would falsely compute 50/100 = 50%.
+		stream := `{"status":"Downloading","progressDetail":{"current":20,"total":100}}` + "\n" +
+			`{"status":"Downloading","progressDetail":{"current":50}}` + "\n" +
+			`{"status":"Verifying Checksum"}` + "\n"
+
+		var percents []int64
+
+		err := c.processPullEvents(
+			t.Context(),
+			io.NopCloser(strings.NewReader(stream)),
+			"img:latest",
+			func(p int64) { percents = append(percents, p) },
+		)
+		if err != nil {
+			t.Fatalf("processPullEvents error = %v", err)
+		}
+
+		if len(percents) != 1 || percents[0] != 20 {
+			t.Fatalf("percents = %v, want [20]", percents)
+		}
+	})
+
+	t.Run("errorDetail in stream aborts pull", func(t *testing.T) {
+		t.Parallel()
+
+		stream := `{"status":"Downloading","progressDetail":{"current":10,"total":100}}` + "\n" +
+			`{"errorDetail":{"message":"unauthorized: access denied"}}` + "\n" +
+			`{"status":"Downloading","progressDetail":{"current":90,"total":100}}` + "\n"
+
+		var percents []int64
+
+		err := c.processPullEvents(
+			t.Context(),
+			io.NopCloser(strings.NewReader(stream)),
+			"img:latest",
+			func(p int64) { percents = append(percents, p) },
+		)
+		if err == nil || !strings.Contains(err.Error(), "unauthorized: access denied") {
+			t.Fatalf("processPullEvents error = %v, want errorDetail message", err)
+		}
+
+		if len(percents) != 1 || percents[0] != 10 {
+			t.Fatalf("percents = %v, want pull to stop after errorDetail", percents)
+		}
+	})
+
+	t.Run("plain error field in stream aborts pull", func(t *testing.T) {
+		t.Parallel()
+
+		stream := `{"status":"Pulling from library/foo"}` + "\n" +
+			`{"error":"manifest unknown"}` + "\n"
+
+		err := c.processPullEvents(t.Context(), io.NopCloser(strings.NewReader(stream)), "img:latest", nil)
+		if err == nil || !strings.Contains(err.Error(), "manifest unknown") {
+			t.Fatalf("processPullEvents error = %v, want manifest unknown", err)
+		}
+	})
+}
+
+// Not parallel: points DOCKER_HOST at a fake HTTP daemon to verify ImagesToPull
+// propagates non-NotFound ImageInspect errors instead of swallowing them.
+func TestImagesToPull_PropagatesInspectErrors(t *testing.T) {
+	statusByImage := map[string]int{
+		"cached:1": http.StatusOK,
+		"absent:1": http.StatusNotFound,
+		"broken:1": http.StatusInternalServerError,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		if strings.HasSuffix(r.URL.Path, "/json") && strings.Contains(r.URL.Path, "/images/") {
+			_, rest, _ := strings.Cut(r.URL.Path, "/images/")
+			img := strings.TrimSuffix(rest, "/json")
+			code := statusByImage[img]
+
+			switch code {
+			case http.StatusOK:
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"Id":"sha256:abc"}`))
+			case http.StatusNotFound:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"No such image"}`))
+			default:
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"daemon storage broken"}`))
+			}
+
+			return
+		}
+
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Setenv("DOCKER_HOST", "tcp://"+strings.TrimPrefix(srv.URL, "http://"))
+	t.Setenv("DOCKER_API_VERSION", "1.47")
+	t.Setenv("DOCKER_TLS_VERIFY", "")
+	t.Setenv("DOCKER_CERT_PATH", "")
+
+	dc, err := NewClient(&service.Config{}, &ClientOptions{Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	t.Cleanup(func() { _ = dc.Close() })
+
+	// Cached image is excluded; NotFound image is returned with no error.
+	got, err := dc.ImagesToPull(t.Context(), []service.Service{
+		{Name: "a", Image: "cached:1"},
+		{Name: "b", Image: "absent:1"},
+	})
+	if err != nil {
+		t.Fatalf("ImagesToPull(cached+absent): unexpected error: %v", err)
+	}
+
+	if len(got) != 1 || got[0] != "absent:1" {
+		t.Fatalf("ImagesToPull(cached+absent) = %v, want [absent:1]", got)
+	}
+
+	// Non-NotFound inspect error must propagate instead of returning nil.
+	_, err = dc.ImagesToPull(t.Context(), []service.Service{
+		{Name: "c", Image: "broken:1"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "inspect image broken:1") {
+		t.Fatalf("ImagesToPull(broken) error = %v, want inspect image error", err)
 	}
 }

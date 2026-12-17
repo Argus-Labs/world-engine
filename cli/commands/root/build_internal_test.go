@@ -21,21 +21,22 @@ import (
 // tests can assert pull-before-build ordering, and returns caller-configured
 // results/errors.
 type fakeShardBuilder struct {
-	mu           sync.Mutex
-	imagesToPull []string
-	pulledSvcs   []service.Service
-	pullErr      error
-	buildErr     error
-	calls        []string
+	mu              sync.Mutex
+	imagesToPull    []string
+	imagesToPullErr error
+	pulledSvcs      []service.Service
+	pullErr         error
+	buildErr        error
+	calls           []string
 }
 
-func (f *fakeShardBuilder) ImagesToPull(_ context.Context, _ []service.Service) []string {
+func (f *fakeShardBuilder) ImagesToPull(_ context.Context, _ []service.Service) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.calls = append(f.calls, "ImagesToPull")
 
-	return f.imagesToPull
+	return f.imagesToPull, f.imagesToPullErr
 }
 
 func (f *fakeShardBuilder) PullImages(_ context.Context, svcs []service.Service, _ func(docker.Progress)) error {
@@ -92,7 +93,7 @@ func testShardServices() []service.Service {
 func TestBuildShards_ColdCachePullsBeforeBuild(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()
@@ -121,7 +122,7 @@ func TestBuildShards_ColdCachePullsBeforeBuild(t *testing.T) {
 func TestBuildShards_WarmCacheSkipsPullStillBuilds(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()
@@ -142,7 +143,7 @@ func TestBuildShards_WarmCacheSkipsPullStillBuilds(t *testing.T) {
 func TestBuildShards_PullErrorPreventsBuild(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()
@@ -155,7 +156,7 @@ func TestBuildShards_PullErrorPreventsBuild(t *testing.T) {
 
 	err := buildShards(ctx, dash, fake, testShardServices())
 	require.Error(t, err)
-	assert.ErrorIs(t, err, pullErr)
+	require.ErrorIs(t, err, pullErr)
 	assert.Contains(t, err.Error(), "pull build dependencies")
 
 	calls := fake.callOrder()
@@ -163,12 +164,38 @@ func TestBuildShards_PullErrorPreventsBuild(t *testing.T) {
 		"build must not run after a pull failure")
 }
 
+// TestBuildShards_ImagesToPullErrorPreventsBuild verifies that a non-NotFound
+// inspect error from ImagesToPull propagates and stops the build instead of
+// treating the cache as warm.
+func TestBuildShards_ImagesToPullErrorPreventsBuild(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	dash := phasebox.Start(ctx, phasebox.Plain)
+	defer dash.Complete()
+
+	inspectErr := errors.New("docker daemon permission denied")
+	fake := &fakeShardBuilder{
+		imagesToPullErr: inspectErr,
+	}
+
+	err := buildShards(ctx, dash, fake, testShardServices())
+	require.Error(t, err)
+	require.ErrorIs(t, err, inspectErr)
+	assert.Contains(t, err.Error(), "inspect build dependency images")
+
+	calls := fake.callOrder()
+	assert.NotContains(t, calls, "PullImages")
+	assert.NotContains(t, calls, "BuildWorldImages")
+}
+
 // TestBuildShards_BuildErrorPropagates verifies a build failure is returned
 // (wrapped with the build message) and not swallowed.
 func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()
@@ -181,8 +208,8 @@ func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 
 	err := buildShards(ctx, dash, fake, testShardServices())
 	require.Error(t, err)
-	assert.ErrorIs(t, err, buildErr)
-	assert.Contains(t, err.Error(), "Failed to build World images")
+	require.ErrorIs(t, err, buildErr)
+	assert.Contains(t, err.Error(), "failed to build World images")
 }
 
 // TestBuildShards_OnlyPullsWorldServices verifies that non-World services
@@ -190,7 +217,7 @@ func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 func TestBuildShards_OnlyPullsWorldServices(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()

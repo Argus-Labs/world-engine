@@ -116,10 +116,10 @@ func (r *RNG) Range(minVal, maxVal int) int {
 	return int(uint64(minVal) + r.Uint64N(span)) //nolint:gosec // stays within [minVal, maxVal)
 }
 
-// Chance returns true with probability p in [0.0, 1.0]. Values <= 0 always return false; values >= 1
-// always return true.
+// Chance returns true with probability p in [0.0, 1.0]. Values <= 0 and NaN always return false
+// without advancing the RNG state; values >= 1 always return true without advancing it.
 func (r *RNG) Chance(p float64) bool {
-	if p <= 0 {
+	if !(p > 0) {
 		return false
 	}
 

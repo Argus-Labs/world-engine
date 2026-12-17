@@ -2,6 +2,7 @@ package vet
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -14,15 +15,19 @@ import (
 // framework's name, and its own types are then still configuration.
 const frameworkPath = "github.com/argus-labs/world-engine/world"
 
-// handleTypes are the framework types the framework binds in a system: its access to the shard.
+// handleTypeNames are the framework types the framework binds in a system: its access to the shard.
 // Every other field of a system is configuration, framework values such as an Entity or a List
 // included. The list is the framework's set of binder types; TestHandleTypesAreTheFrameworkBinders
 // keeps the two equal.
+//
+//nolint:gochecknoglobals // read-only list of framework handle type names
+var handleTypeNames = []string{
+	"Cmds", "Drain", "Emit", "Entities", "Log", "Post", "Push", "Read", "ReadSingleton", "Recv",
+	"Removed", "Res", "Reset", "Send", "Write", "WriteSingleton",
+}
+
 func handleTypes() []string {
-	return []string{
-		"Cmds", "Drain", "Emit", "Entities", "Log", "Post", "Push", "Read", "ReadSingleton", "Recv",
-		"Removed", "Res", "Reset", "Send", "Write", "WriteSingleton",
-	}
+	return slices.Clone(handleTypeNames)
 }
 
 // newSysStateAnalyzer reports a write to a field of a system from one of its own methods, when
@@ -39,16 +44,19 @@ func handleTypes() []string {
 // entry or something behind a pointer. A plain field kept beside handles, in a struct that groups
 // them, is configuration like any other. Writes hidden behind a method call or an alias are not
 // found; the rule reports what it can prove.
-func newSysStateAnalyzer() *analysis.Analyzer {
+func newSysStateAnalyzer(allow *analysis.Analyzer) *analysis.Analyzer {
 	return &analysis.Analyzer{
-		Name: RuleSysState,
-		Doc:  "report writes to non-handle fields of a system from its methods: such fields are immutable config",
-		Run:  runSysState,
+		Name:     RuleSysState,
+		Doc:      "report writes to non-handle fields of a system from its methods: such fields are immutable config",
+		Requires: []*analysis.Analyzer{allow},
+		Run: func(pass *analysis.Pass) (any, error) {
+			return runSysState(pass, allow)
+		},
 	}
 }
 
-func runSysState(pass *analysis.Pass) (any, error) {
-	rep := newReporter(pass, RuleSysState)
+func runSysState(pass *analysis.Pass, allow *analysis.Analyzer) (any, error) {
+	rep := newReporter(pass, allow, RuleSysState)
 
 	for _, file := range sourceFiles(pass) {
 		for _, decl := range file.Decls {
@@ -114,12 +122,12 @@ func isHandle(t types.Type) bool {
 
 	named, ok := types.Unalias(t).(*types.Named)
 
-	return ok && isFrameworkType(named, "") && slices.Contains(handleTypes(), named.Obj().Name())
+	return ok && isFrameworkType(named, "") && slices.Contains(handleTypeNames, named.Obj().Name())
 }
 
 // holdsHandles reports whether a field of type t is bound by the framework: a handle, or a struct
 // that has one somewhere inside.
-func holdsHandles(t types.Type, depth int) bool {
+func holdsHandles(t types.Type, seen map[types.Type]bool) bool {
 	if isHandle(t) {
 		return true
 	}
@@ -129,12 +137,18 @@ func holdsHandles(t types.Type, depth int) bool {
 	}
 
 	st, ok := t.Underlying().(*types.Struct)
-	if !ok || depth == 0 {
+	if !ok || seen[st] {
 		return false
 	}
 
+	if seen == nil {
+		seen = map[types.Type]bool{}
+	}
+
+	seen[st] = true
+
 	for field := range st.Fields() {
-		if holdsHandles(field.Type(), depth-1) {
+		if holdsHandles(field.Type(), seen) {
 			return true
 		}
 	}
@@ -148,11 +162,15 @@ const (
 		"component, singleton or resource"
 )
 
-// checkSystemWrites reports the assignments in body that write a non-handle field of recv.
+// checkSystemWrites reports the mutations in body that write a non-handle field of recv.
 func checkSystemWrites(info *types.Info, rep *reporter, body *ast.BlockStmt, recv *types.Var, byPointer bool) {
-	check := func(target ast.Expr) {
+	check := func(target ast.Expr, sharedMut bool) {
+		if target == nil {
+			return
+		}
+
 		fields, shared := receiverPath(info, target, recv)
-		if !byPointer && !shared {
+		if !byPointer && !shared && !sharedMut {
 			return
 		}
 
@@ -165,14 +183,40 @@ func checkSystemWrites(info *types.Info, rep *reporter, body *ast.BlockStmt, rec
 		switch node := n.(type) {
 		case *ast.AssignStmt:
 			for _, lhs := range node.Lhs {
-				check(lhs)
+				check(lhs, false)
 			}
 		case *ast.IncDecStmt:
-			check(node.X)
+			check(node.X, false)
+		case *ast.RangeStmt:
+			if node.Tok == token.ASSIGN {
+				check(node.Key, false)
+				check(node.Value, false)
+			}
+		case *ast.CallExpr:
+			check(mutatingBuiltinTarget(info, node), true)
 		}
 
 		return true
 	})
+}
+
+// mutatingBuiltinTarget returns the container argument of a builtin delete or clear call, or nil.
+func mutatingBuiltinTarget(info *types.Info, call *ast.CallExpr) ast.Expr {
+	if len(call.Args) == 0 {
+		return nil
+	}
+
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+
+	builtin, ok := info.Uses[id].(*types.Builtin)
+	if !ok || (builtin.Name() != "delete" && builtin.Name() != "clear") {
+		return nil
+	}
+
+	return call.Args[0]
 }
 
 // configField names the configuration a write through fields lands in, as the path of field
@@ -189,7 +233,7 @@ func configField(fields []*types.Var) string {
 
 		names = append(names, field.Name())
 
-		if !holdsHandles(field.Type(), 4) {
+		if !holdsHandles(field.Type(), nil) {
 			return strings.Join(names, ".")
 		}
 	}

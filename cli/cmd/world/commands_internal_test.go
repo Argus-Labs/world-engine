@@ -140,6 +140,8 @@ func TestLogsFollowOnlyOnRequest(t *testing.T) {
 
 	for name, follow := range map[string]bool{"follow": true, "snapshot": false} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/_ping" {
 					w.Header().Set("Api-Version", "1.48")
@@ -210,5 +212,9 @@ func main() {
 
 	out, status := p.world(t, "dev", "--ephemeral")
 	require.Zero(t, status)
-	require.Equal(t, "{\"event\":\"ready\",\"address\":\"my-game\"}\nplaying", out)
+	require.Equal( //nolint:testifylint // mixed JSON line + plain text output is not valid JSON
+		t,
+		"{\"event\":\"ready\",\"address\":\"my-game\"}\nplaying",
+		out,
+	)
 }

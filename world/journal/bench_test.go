@@ -233,9 +233,8 @@ func BenchmarkTierSCombatTick(b *testing.B) {
 		inputs := cw.script()
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for tick := range b.N {
+		for tick := 0; b.Loop(); tick++ {
 			if _, err := cw.shard.Tick(inputs[tick%len(inputs)]...); err != nil {
 				b.Fatal(err)
 			}
@@ -249,9 +248,8 @@ func BenchmarkTierSCombatTick(b *testing.B) {
 		var inTick time.Duration
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for tick := range b.N {
+		for tick := 0; b.Loop(); tick++ {
 			start := time.Now()
 
 			if _, err := cw.shard.Tick(inputs[tick%len(inputs)]...); err != nil {
@@ -302,9 +300,8 @@ func BenchmarkTierRSnapshot(b *testing.B) {
 
 		b.ReportAllocs()
 		b.SetBytes(int64(len(encoded)))
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			if buf, err = wire.AppendState(buf[:0], cw.catalog, view); err != nil {
 				b.Fatal(err)
 			}
@@ -327,15 +324,13 @@ func BenchmarkTierRSnapshot(b *testing.B) {
 		before, beforeBytes := storage.snapshots.Load(), storage.snapshotBytes.Load()
 
 		b.ReportAllocs()
-		b.ResetTimer()
 
-		for range b.N {
+		for b.Loop() {
 			if err := driver.TakeSnapshot(); err != nil {
 				b.Fatal(err)
 			}
 		}
 
-		b.StopTimer()
 		require.NoError(b, j.Close(testContext(b)))
 
 		written := storage.snapshots.Load() - before

@@ -126,7 +126,7 @@ func TestWaitForShardsReadyWaitScope(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
 
 				var lastReady, lastExpected int
@@ -162,7 +162,7 @@ func TestWaitForShardsReadyAllReadyReturnsImmediately(t *testing.T) {
 	ports := [2]int{p0, p1}
 	r.probeHostPort = func(i int) int { return ports[i] }
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	ready, expected := r.WaitForShardsReady(ctx, []string{"game", "game-2"}, nil)

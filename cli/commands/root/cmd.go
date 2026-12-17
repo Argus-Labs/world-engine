@@ -6,7 +6,6 @@ import (
 	"runtime/debug"
 
 	"github.com/alecthomas/kong"
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/commands/debugger"
 	"github.com/argus-labs/world-engine/cli/commands/gen"
@@ -18,6 +17,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
 	"github.com/argus-labs/world-engine/cli/internal/local"
 	"github.com/argus-labs/world-engine/cli/internal/logger"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // These variables are overridden by ldflags during build.
@@ -114,17 +114,19 @@ func withWorldRuntime(
 	opts worldRuntimeOpts,
 	fn func(rt *local.Runtime, cfg *service.Config, dc *docker.Client) error,
 ) error {
-	if err := dependency.Check(opts.deps...); err != nil {
+	if err := dependency.Check(ctx, opts.deps...); err != nil {
 		return err
 	}
 
-	cwd, err := os.Getwd()
+	dir, err := worldtoml.ProjectDir("")
 	if err != nil {
-		return eris.Wrap(err, "failed to get current directory")
+		return err
 	}
 
-	return docker.WithClient(cwd, opts.debug, &docker.ClientOptions{Logger: logger.Slog()},
+	return docker.WithClient(dir, opts.debug, &docker.ClientOptions{Logger: logger.Slog()},
 		func(cfg *service.Config, dc *docker.Client) error {
+			worldtoml.WarnUnknownKeys(os.Stderr, cfg.WorldToml.UnknownKeys)
+
 			rt := local.New(dc, cfg)
 			if opts.requireRunning {
 				if err := rt.EnsureRunning(ctx); err != nil {

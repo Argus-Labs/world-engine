@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +25,7 @@ func headless(t *testing.T, fn func(d *Dashboard)) Model {
 	p := tea.NewProgram(newModel(nil),
 		tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutRenderer(), tea.WithoutSignalHandler())
 	go func() {
-		fn(&Dashboard{p: p, ctx: context.Background()})
+		fn(&Dashboard{p: p, ctx: t.Context()})
 		p.Quit()
 	}()
 
@@ -85,7 +87,7 @@ func TestPlainPrintsSummaries(t *testing.T) {
 
 	var out bytes.Buffer
 
-	d := Start(context.Background(), Plain)
+	d := Start(t.Context(), Plain)
 
 	d.plain = &out
 	defer d.Complete()
@@ -106,4 +108,36 @@ func TestPlainPrintsSummaries(t *testing.T) {
 
 	// The failure summary carries the measured time, so it isn't pinned.
 	require.Regexp(t, `^Build: ✗ failed \(\d+s\) — see error below\nShards: ✓ reloaded\n$`, out.String())
+}
+
+// Concurrent Box.Run calls in Plain mode must not race on the shared [io.Writer].
+func TestPlainConcurrentRunsAreRaceFree(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	d := Start(t.Context(), Plain)
+	defer d.Complete()
+
+	d.plain = &out
+
+	var wg sync.WaitGroup
+
+	const n = 8
+
+	for i := range n {
+		box := d.Open(fmt.Sprintf("Step-%d", i))
+
+		wg.Go(func() {
+			_ = box.Run(
+				func(context.Context, Session) error { return nil },
+				func(time.Duration) string { return "ok" },
+			)
+		})
+	}
+
+	wg.Wait()
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Len(t, lines, n)
 }

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/rotisserie/eris"
 
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
@@ -84,7 +83,9 @@ func StepTicks(ticks uint32) Action {
 		})
 		if err != nil {
 			if paused {
-				return Result{AutoPaused: true}, eris.Wrapf(err, "instance %q was paused, but step failed", instanceID)
+				return Result{AutoPaused: true}, fmt.Errorf(
+					"instance %q was paused, but step failed: %w", instanceID, err,
+				)
 			}
 
 			return Result{}, err
@@ -118,7 +119,9 @@ func Reset(
 	})
 	if err != nil {
 		if autoPaused {
-			return Result{AutoPaused: true}, eris.Wrapf(err, "instance %q was paused, but reset failed", instanceID)
+			return Result{AutoPaused: true}, fmt.Errorf(
+				"instance %q was paused, but reset failed: %w", instanceID, err,
+			)
 		}
 
 		return Result{}, err
@@ -149,7 +152,7 @@ func runWithAutoPause(
 	}
 
 	if _, err := client.Pause(ctx, connect.NewRequest(&cardinalv1.PauseRequest{})); err != nil {
-		return false, eris.Wrapf(err, "pause instance %q first", instanceID)
+		return false, fmt.Errorf("pause instance %q first: %w", instanceID, err)
 	}
 
 	return true, action()

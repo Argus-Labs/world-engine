@@ -9,8 +9,8 @@ import (
 )
 
 // envInt returns the number an environment variable holds, or fallback when it holds none.
-func envInt(t testing.TB, name string, fallback int) int {
-	t.Helper()
+func envInt(tb testing.TB, name string, fallback int) int {
+	tb.Helper()
 
 	text := os.Getenv(name)
 	if text == "" {
@@ -18,7 +18,7 @@ func envInt(t testing.TB, name string, fallback int) int {
 	}
 
 	n, err := strconv.Atoi(text)
-	require.NoError(t, err, name)
+	require.NoError(tb, err, name)
 
 	return n
 }

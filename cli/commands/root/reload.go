@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/rotisserie/eris"
-
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
@@ -84,7 +82,7 @@ func reloadShards(
 // path uses. Defined as an interface so the build path can be unit-tested
 // without a running daemon; *docker.Client satisfies it.
 type shardBuilder interface {
-	ImagesToPull(ctx context.Context, services []service.Service) []string
+	ImagesToPull(ctx context.Context, services []service.Service) ([]string, error)
 	PullImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
 	BuildWorldImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
 }
@@ -99,7 +97,11 @@ func pullBuildDeps(
 	// Dry-run first: everything cached (the common case on repeat runs) means
 	// there's nothing to show — skip the box entirely instead of opening one
 	// that collapses instantly to "0 image(s) pulled (0s)".
-	toPull := dockerClient.ImagesToPull(ctx, services)
+	toPull, err := dockerClient.ImagesToPull(ctx, services)
+	if err != nil {
+		return fmt.Errorf("inspect build dependency images: %w", err)
+	}
+
 	if len(toPull) == 0 {
 		return nil
 	}
@@ -114,7 +116,7 @@ func pullBuildDeps(
 			return fmt.Sprintf("%d image(s) pulled (%s)", len(toPull), elapsed.Round(time.Second))
 		},
 	); err != nil {
-		return eris.Wrap(err, "pull build dependencies")
+		return fmt.Errorf("pull build dependencies: %w", err)
 	}
 
 	return nil
@@ -198,7 +200,11 @@ func deployShardImages(
 		},
 	)
 	// Both halves' failures; a Ctrl+C'd half can't hide the other's.
-	return clierr.JoinFailures(eris.Wrap(purgeErr, "purge shard state"), shardsErr)
+	if purgeErr != nil {
+		purgeErr = fmt.Errorf("purge shard state: %w", purgeErr)
+	}
+
+	return clierr.JoinFailures(purgeErr, shardsErr)
 }
 
 // shardRoller is the subset of *local.Runtime that rollShards drives: pruning
@@ -223,7 +229,7 @@ func rollShards(
 ) error {
 	// Reload only rolls its targets, so nothing else reconciles the instance set.
 	if err := rt.PruneOrphanedShards(ctx); err != nil {
-		return eris.Wrap(err, "prune orphaned shards")
+		return fmt.Errorf("prune orphaned shards: %w", err)
 	}
 
 	for _, id := range shardIDs {
@@ -242,7 +248,7 @@ func rollShards(
 		},
 	}
 	if err := rt.Deploy(ctx, opts); err != nil {
-		return eris.Wrap(err, "deploy shards")
+		return fmt.Errorf("deploy shards: %w", err)
 	}
 
 	if waitReady {

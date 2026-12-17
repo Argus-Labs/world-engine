@@ -106,3 +106,38 @@ func TestRandMapKey_NaNKeysReplay(t *testing.T) {
 		require.Equal(t, first, picks())
 	}
 }
+
+func TestRandWeightedOp_PanicsOnZeroTotalWeight(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(1, 2))
+
+	assert.PanicsWithValue(
+		t,
+		"testutil: RandWeightedOp requires at least one operation with positive weight",
+		func() { testutil.RandWeightedOp(r, testutil.OpWeights{}) },
+	)
+	assert.PanicsWithValue(
+		t,
+		"testutil: RandWeightedOp requires at least one operation with positive weight",
+		func() { testutil.RandWeightedOp(r, testutil.OpWeights{"a": 0, "b": 0}) },
+	)
+}
+
+func TestRandOpWeights_Range(t *testing.T) {
+	t.Parallel()
+
+	r := rand.New(rand.NewPCG(7, 8))
+	ops := []string{"a", "b", "c", "d"}
+
+	for range 50 {
+		weights := testutil.RandOpWeights(r, ops)
+		require.NotEmpty(t, weights)
+		assert.LessOrEqual(t, len(weights), len(ops))
+
+		for _, w := range weights {
+			assert.GreaterOrEqual(t, w, uint64(1))
+			assert.LessOrEqual(t, w, uint64(100))
+		}
+	}
+}

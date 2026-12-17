@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -300,14 +299,15 @@ func fromEnv() (Options, error) {
 	authMode, authSet := os.LookupEnv("WORLD_AUTH_MODE")
 	if authSet && strings.TrimSpace(authMode) == "" {
 		errs = append(errs, errors.New("host: WORLD_AUTH_MODE is set and empty: set it to DEV or ARGUS"))
+	} else {
+		mode, err := session.ParseAuthMode(cfg.AuthMode)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("host: WORLD_AUTH_MODE: %w", err))
+		}
+
+		opts.AuthMode = mode
 	}
 
-	mode, err := session.ParseAuthMode(cfg.AuthMode)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("host: WORLD_AUTH_MODE: %w", err))
-	}
-
-	opts.AuthMode = mode
 	opts.devByDefault = !authSet
 
 	return opts, errors.Join(append([]error{renamed}, errs...)...)
@@ -376,8 +376,8 @@ func parseSimVersion(text string) ([32]byte, error) {
 // envError names the variables that did not parse: the library names the struct's fields, which
 // mean nothing to whoever set the environment.
 func envError(err error) error {
-	var all env.AggregateError
-	if !errors.As(err, &all) {
+	all, isAgg := errors.AsType[env.AggregateError](err)
+	if !isAgg {
 		return fmt.Errorf("host: read the environment: %w", err)
 	}
 
@@ -423,26 +423,27 @@ func (o *Options) checkDevByDefault() error {
 // A bad deployment setting should fail before authentication, journal
 // recovery or port binding. Zero selects each transport default.
 func (o *Options) checkSessionLimits() error {
-	s := &o.Sessions
-
-	switch {
-	case s.MaxSessions < 0:
-		return errors.New("host: WORLD_MAX_SESSIONS cannot be negative")
-	case s.MaxPending < 0 || s.MaxPending >= math.MaxInt32:
-		return errors.New("host: WORLD_MAX_PENDING must be between 0 and 2147483646")
-	case s.MaxMessageBytes < 0 || s.MaxMessageBytes > math.MaxInt32:
-		return errors.New("host: WORLD_MAX_MESSAGE_BYTES must be between 0 and 2147483647")
-	case math.IsNaN(s.CommandRate) || math.IsInf(s.CommandRate, 0):
-		return errors.New("host: WORLD_COMMAND_RATE must be finite")
-	case s.CommandBurst < 0:
-		return errors.New("host: WORLD_COMMAND_BURST cannot be negative")
-	case s.QueueBytes < 0:
-		return errors.New("host: WORLD_QUEUE_BYTES cannot be negative")
-	case s.LagLimit < 0:
-		return errors.New("host: WORLD_LAG_LIMIT cannot be negative")
+	err := o.Sessions.ValidateLimits()
+	if err == nil {
+		return nil
 	}
 
-	return nil
+	msg := err.Error()
+	for _, pair := range [][2]string{
+		{"MaxSessions", "WORLD_MAX_SESSIONS"},
+		{"QueueBytes", "WORLD_QUEUE_BYTES"},
+		{"LagLimit", "WORLD_LAG_LIMIT"},
+		{"CommandRate", "WORLD_COMMAND_RATE"},
+		{"CommandBurst", "WORLD_COMMAND_BURST"},
+		{"MaxPending", "WORLD_MAX_PENDING"},
+		{"MaxMessageBytes", "WORLD_MAX_MESSAGE_BYTES"},
+	} {
+		if rest, ok := strings.CutPrefix(msg, pair[0]); ok {
+			return fmt.Errorf("host: %s (%s)%s", pair[0], pair[1], rest)
+		}
+	}
+
+	return fmt.Errorf("host: %w", err)
 }
 
 // normalize fills the defaults in and reports what is missing.
@@ -481,11 +482,18 @@ func (o *Options) normalize() error {
 		return err
 	}
 
-	if o.MaxCatchUp <= 0 {
+	switch {
+	case o.MaxCatchUp < 0:
+		return errors.New("host: Options.MaxCatchUp cannot be negative")
+	case o.ShutdownTimeout < 0:
+		return errors.New("host: Options.ShutdownTimeout cannot be negative")
+	}
+
+	if o.MaxCatchUp == 0 {
 		o.MaxCatchUp = o.TickRate
 	}
 
-	if o.ShutdownTimeout <= 0 {
+	if o.ShutdownTimeout == 0 {
 		o.ShutdownTimeout = DefaultShutdownTimeout
 	}
 
@@ -567,6 +575,10 @@ type shutdownBudget struct {
 	drain time.Duration
 	// teardown is the end of the drain, after the sessions still writing are cut off.
 	teardown time.Duration
+	// teardownGrace is the shutdown-only write-teardown grace passed to
+	// session.Server.ShutdownWithGrace, clamped to leave room inside teardown for handlers and the
+	// HTTP server to close within drain without shortening normal-operation Sessions.TeardownGrace.
+	teardownGrace time.Duration
 	// journal is the journal's close, which writes the last snapshot.
 	journal time.Duration
 }
@@ -577,17 +589,19 @@ type shutdownBudget struct {
 //   - The journal's close keeps a third, 5 s of the default 15 s, for one snapshot written and
 //     synced on a disk that may be slow under load.
 //   - The sessions drain in the rest, until a teardown before its end, when the ones still writing
-//     are cut off. The teardown is Sessions.TeardownGrace and a second, the longest
-//     session.Server.Shutdown waits for the sessions it cut off: their writes, and their
-//     streams' ends, are forced to fail after the grace. With the defaults the sessions have 8 s:
-//     more than the 7 s a client that has fallen behind can take in any case, the lag limit
-//     before it is ended as lagged, a teardown grace for the write of its goodbye, and another
-//     for the wait for its half of the stream. A goodbye that says the shard is stopping is
-//     waited for no longer than the grace (session.Options.GoodbyeWait), so a client that
-//     does not answer it holds no session for the whole of a goodbye wait. A stream that was
-//     already waiting after another goodbye is cut off with the sessions.
+//     are cut off. The teardown is Sessions.TeardownGrace and a second (clamped to drain when
+//     ShutdownTimeout is shorter), the longest session.Server.Shutdown waits for the sessions it
+//     cut off: their writes, and their streams' ends, are forced to fail after the grace. When
+//     drain is too short to hold Sessions.TeardownGrace plus a second, teardownGrace is clamped so
+//     forced writes fail with room left inside drain for the HTTP server to close. With the
+//     defaults the sessions have 8 s: more than the 7 s a client that has fallen behind can take
+//     in any case, the lag limit before it is ended as lagged, a teardown grace for the write of
+//     its goodbye, and another for the wait for its half of the stream. A goodbye that says the
+//     shard is stopping is waited for no longer than the grace (session.Options.GoodbyeWait), so a
+//     client that does not answer it holds no session for the whole of a goodbye wait. A stream
+//     that was already waiting after another goodbye is cut off with the sessions.
 //   - The HTTP server closes in what is left of the drain once the sessions are gone: at least
-//     the second of the teardown that the grace does not take, unless the machine is so slow
+//     the cushion of the teardown that the grace does not take, unless the machine is so slow
 //     that the forced writes take that too.
 //
 // A share rather than a fixed reserve or an option of its own keeps ShutdownTimeout the one bound
@@ -601,6 +615,20 @@ func (o *Options) shutdownBudget() shutdownBudget {
 	}
 
 	journal := o.ShutdownTimeout / 3
+	drain := o.ShutdownTimeout - journal
 
-	return shutdownBudget{drain: o.ShutdownTimeout - journal, teardown: grace + time.Second, journal: journal}
+	teardown := drain
+	if grace < drain-time.Second {
+		teardown = grace + time.Second
+	}
+
+	cushion := min(time.Second, teardown/2)
+	teardownGrace := max(min(grace, teardown-cushion), time.Nanosecond)
+
+	return shutdownBudget{
+		drain:         drain,
+		teardown:      teardown,
+		teardownGrace: teardownGrace,
+		journal:       journal,
+	}
 }

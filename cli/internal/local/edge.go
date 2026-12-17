@@ -3,10 +3,9 @@ package local
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
-
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/docker"
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
@@ -52,7 +51,7 @@ func ShardManagement(
 ) (shardclient.Management, error) {
 	url, token, err := dc.ShardManagement(ctx, service.WorldShardContainerName(project, instance))
 	if err != nil {
-		return shardclient.Management{}, eris.Wrapf(err, "the management listener of instance %q", instance)
+		return shardclient.Management{}, fmt.Errorf("the management listener of instance %q: %w", instance, err)
 	}
 
 	return shardclient.Management{URL: url, Token: token}, nil
@@ -263,11 +262,11 @@ func layoutMismatch(shards []worldtoml.Shard, ports map[string]int) error {
 		got, ok := ports[sh.InstanceID]
 		switch {
 		case !ok:
-			return eris.Errorf(
+			return fmt.Errorf(
 				"instance %q was added to world.toml after `world start`; "+
 					"stop and start the world again so it is routed", sh.InstanceID)
 		case got != want:
-			return eris.Errorf(
+			return fmt.Errorf(
 				"instance %q would move from port %d to %d: the shard list in world.toml changed since `world start`; "+
 					"stop and start the world again", sh.InstanceID, got, want)
 		}

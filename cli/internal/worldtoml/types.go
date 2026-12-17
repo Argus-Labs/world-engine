@@ -14,6 +14,11 @@ type Config struct {
 	Clients      Clients       `toml:"clients"      json:"clients"`
 	Shards       []Shard       `toml:"shards"       json:"shards"`
 	Services     []GameService `toml:"services"     json:"services"`
+
+	// UnknownKeys holds any TOML keys ignored while decoding world.toml.
+	// Populated by [Load] so command boundaries can warn once without side effects
+	// inside library calls.
+	UnknownKeys []string `toml:"-" json:"-"`
 }
 
 // Clients declares optional binding destinations relative to world.toml.
@@ -35,9 +40,9 @@ type Auth struct {
 
 // PlayerAuthEnv yields the authentication settings of a validated project.
 // Callers add the environment prefix used by the target runtime.
-func (cfg Config) PlayerAuthEnv() iter.Seq2[string, string] {
+func (c Config) PlayerAuthEnv() iter.Seq2[string, string] {
 	return func(yield func(string, string) bool) {
-		mode := cfg.Auth.Mode
+		mode := c.Auth.Mode
 		if mode == "" {
 			mode = AuthModeDev
 		}
@@ -46,8 +51,8 @@ func (cfg Config) PlayerAuthEnv() iter.Seq2[string, string] {
 			return
 		}
 
-		if yield("ARGUS_AUTH_URL", cfg.Auth.URL) {
-			yield("ARGUS_AUTH_GAME_ID", cfg.Organization+"/"+cfg.Project)
+		if yield("ARGUS_AUTH_URL", c.Auth.URL) {
+			yield("ARGUS_AUTH_GAME_ID", c.Organization+"/"+c.Project)
 		}
 	}
 }
@@ -85,8 +90,11 @@ type Shard struct {
 	ID         string `toml:"id"                    json:"id"`
 	LogLevel   string `toml:"log_level,omitempty"   json:"logLevel,omitempty"`
 	EnableOTEL bool   `toml:"enable_otel,omitempty" json:"enableOtel,omitempty"`
-	Path       string `toml:"path,omitempty"        json:"path,omitempty"`
-	PoolSize   int    `toml:"pool_size,omitempty"   json:"poolSize,omitempty"`
+	// Path is the shard's Go main package directory relative to world.toml.
+	// Must be a local relative path inside the project directory (no absolute
+	// paths or ".." traversal); defaults to "shards/<id>/".
+	Path     string `toml:"path,omitempty"      json:"path,omitempty"`
+	PoolSize int    `toml:"pool_size,omitempty" json:"poolSize,omitempty"`
 
 	// TickRate is the game-loop frequency in Hz. Optional.
 	TickRate int32 `toml:"tick_rate,omitempty" json:"tickRate,omitempty"`
@@ -121,8 +129,11 @@ type ShardResourceValues struct {
 // the docker backend (e.g. postgres, a headless service). Exactly one of Image
 // (pulled) or Path (built from project Go source) is set. Ignored by k8s.
 type GameService struct {
-	ID          string            `toml:"id"                    json:"id"`
-	Image       string            `toml:"image,omitempty"       json:"image,omitempty"`
+	ID    string `toml:"id"              json:"id"`
+	Image string `toml:"image,omitempty" json:"image,omitempty"`
+	// Path is the service's Go main package directory relative to world.toml.
+	// Must be a local relative path inside the project directory (no absolute
+	// paths or ".." traversal).
 	Path        string            `toml:"path,omitempty"        json:"path,omitempty"`
 	Env         map[string]string `toml:"env,omitempty"         json:"env,omitempty"`
 	Ports       []int             `toml:"ports,omitempty"       json:"ports,omitempty"`       // host port == container port

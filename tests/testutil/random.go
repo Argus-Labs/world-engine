@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"cmp"
+	"fmt"
 	"hash/fnv"
 	"maps"
 	"math/rand/v2"
@@ -21,11 +22,17 @@ func init() { //nolint:gochecknoinits // intentionally using init to set seed
 	Seed = uint64(time.Now().UnixNano())
 
 	if envSeed := os.Getenv("TEST_SEED"); envSeed != "" {
-		parsed, err := strconv.ParseUint(envSeed, 0, 64)
-		if err == nil { // Only set using the env if it's valid
-			Seed = parsed
-		}
+		Seed = parseSeed(envSeed)
 	}
+}
+
+func parseSeed(raw string) uint64 {
+	parsed, err := strconv.ParseUint(raw, 0, 64)
+	if err != nil {
+		panic(fmt.Sprintf("testutil: invalid TEST_SEED %q: %v", raw, err))
+	}
+
+	return parsed
 }
 
 func NewRand(t *testing.T) *rand.Rand {
@@ -115,7 +122,7 @@ func RandOpWeights(r *rand.Rand, ops []string) OpWeights {
 
 	weights := make(map[string]uint64, numEnabled)
 	for i := range numEnabled {
-		weights[shuffled[i]] = uint64(1 + r.IntN(100)) //nolint:gosec // not gonna happen
+		weights[shuffled[i]] = 1 + r.Uint64N(100)
 	}
 
 	return weights
@@ -129,6 +136,10 @@ func RandWeightedOp(r *rand.Rand, ops OpWeights) string {
 	var total uint64
 	for _, op := range names {
 		total += ops[op]
+	}
+
+	if total == 0 {
+		panic("testutil: RandWeightedOp requires at least one operation with positive weight")
 	}
 
 	pick := r.Uint64N(total)

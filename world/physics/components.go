@@ -161,6 +161,10 @@ func isFinite(f float64) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
+func isFiniteVec(v Vec2) bool {
+	return isFinite(v.X) && isFinite(v.Y)
+}
+
 // validateVec2 checks that both components of v are finite and within limit of zero.
 func validateVec2(field string, v Vec2, limit float64) error {
 	if !isFinite(v.X) || !isFinite(v.Y) {

@@ -3,12 +3,12 @@ package root
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 
 	"github.com/charmbracelet/bubbles/key"
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
 
@@ -59,7 +59,7 @@ func (c *LogsCmd) Run(ctx context.Context) error {
 
 func (c *LogsCmd) stream(ctx context.Context, rt *local.Runtime) error {
 	if c.Tail < 0 || c.Tail > 2000 {
-		return eris.New("--tail must be between 1 and 2000")
+		return errors.New("--tail must be between 1 and 2000")
 	}
 
 	opts := status.LogsOpts{TailLines: c.Tail, Follow: c.Follow, MissingIsError: true}
@@ -180,11 +180,11 @@ func runShardLogSelectionLoop(
 
 		err = logtail.Run(ctx, streamer, reloadFn, extras)
 		if err != nil {
-			if eris.Is(err, context.Canceled) {
+			if errors.Is(err, context.Canceled) {
 				return clierr.NewSilent(err)
 			}
 
-			return eris.Wrap(err, "tail logs")
+			return fmt.Errorf("tail logs: %w", err)
 		}
 	}
 }

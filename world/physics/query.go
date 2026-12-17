@@ -18,7 +18,9 @@ import (
 // A query sees the world as the last step left it. What the game has written to the tables
 // since then is not in it until the next step. The exception is the tick after the shard dropped
 // the world (see the package documentation): the first query builds a new one from the tables as
-// they are at that moment, with what the tick has written so far. The shard also drops the world
+// they are at that moment, with what the tick has written so far. A refused query (degenerate
+// geometry, non-finite inputs, or overflowing extents/displacements) returns an empty result
+// immediately without building the Box2D world. The shard also drops the world
 // in the middle of a tick, when a command is rejected after its query built it, whatever the
 // command wrote: the next query that tick builds it again (see the package documentation for the
 // cost).
@@ -73,8 +75,8 @@ type OverlapHit struct {
 }
 
 // CircleSweepRequest moves a circle of the given radius from Start to End in world space.
-// MaxFraction stops the sweep that far along; zero means the whole way. A nil Filter means every
-// solid shape.
+// MaxFraction stops the sweep that far along; values outside (0, 1] (including zero and NaN)
+// mean 1 (the whole way). A nil Filter means every solid shape.
 type CircleSweepRequest struct {
 	Start       Vec2
 	End         Vec2
@@ -156,59 +158,70 @@ func castCallback(id box2d.ShapeID, point, normal box2d.Vec2, fraction float64, 
 	return fraction
 }
 
-// Raycast returns the closest shape the ray from req.Origin to req.End hits. A ray of no length
-// hits nothing.
+// Raycast returns the closest shape the ray from req.Origin to req.End hits. A ray of no length,
+// with non-finite endpoints, or whose End-Origin displacement overflows float64 returns an empty
+// result immediately without triggering lazy Box2D world initialization.
 func (q Query) Raycast(req RaycastRequest) RaycastResult {
-	if req.Origin == req.End {
+	if !isFiniteVec(req.Origin) || !isFiniteVec(req.End) || req.Origin == req.End {
+		return RaycastResult{}
+	}
+
+	translation := box2d.Vec2{X: req.End.X - req.Origin.X, Y: req.End.Y - req.Origin.Y}
+	if !isFinite(translation.X) || !isFinite(translation.Y) {
 		return RaycastResult{}
 	}
 
 	e := q.world()
 	filter, includeSensors := filterOf(req.Filter)
 
-	saved := e.cast
 	e.cast = castHit{engine: e, includeSensors: includeSensors}
 
 	origin := box2d.Vec2{X: req.Origin.X, Y: req.Origin.Y}
-	translation := box2d.Vec2{X: req.End.X - req.Origin.X, Y: req.End.Y - req.Origin.Y}
 	e.world.CastRay(origin, translation, filter, castCallback, &e.cast)
 
 	result := e.cast.result
-	e.cast = saved
+	e.cast = castHit{}
 
 	return result
 }
 
 // CircleSweep returns the first shape a circle of req.Radius touches on its way from req.Start to
-// req.End. A radius that is not positive and a sweep of no length hit nothing.
+// req.End. A non-positive or non-finite radius, non-finite endpoints, a sweep of no length, or a
+// scaled displacement that overflows float64 returns an empty result immediately without
+// triggering lazy Box2D world initialization. MaxFraction values outside (0, 1], including NaN,
+// are treated as 1.
 func (q Query) CircleSweep(req CircleSweepRequest) CircleSweepResult {
-	if req.Radius <= 0 || req.Start == req.End {
+	if !isFinite(req.Radius) || req.Radius <= 0 || !isFiniteVec(req.Start) || !isFiniteVec(req.End) ||
+		req.Start == req.End {
 		return CircleSweepResult{}
 	}
 
 	maxFraction := req.MaxFraction
-	if maxFraction <= 0 || maxFraction > 1 {
+	if !(maxFraction > 0 && maxFraction <= 1) {
 		maxFraction = 1
+	}
+
+	translation := box2d.Vec2{
+		X: (req.End.X - req.Start.X) * maxFraction,
+		Y: (req.End.Y - req.Start.Y) * maxFraction,
+	}
+	if !isFinite(translation.X) || !isFinite(translation.Y) {
+		return CircleSweepResult{}
 	}
 
 	e := q.world()
 	filter, includeSensors := filterOf(req.Filter)
 
-	saved := e.cast
 	e.cast = castHit{engine: e, includeSensors: includeSensors}
 
 	// A circle is a one-point proxy with a radius.
 	e.proxy.Points[0] = box2d.Vec2{X: req.Start.X, Y: req.Start.Y}
 	e.proxy.Count = 1
 	e.proxy.Radius = req.Radius
-	translation := box2d.Vec2{
-		X: (req.End.X - req.Start.X) * maxFraction,
-		Y: (req.End.Y - req.Start.Y) * maxFraction,
-	}
 	e.world.CastShape(&e.proxy, translation, filter, castCallback, &e.cast)
 
 	result := e.cast.result
-	e.cast = saved
+	e.cast = castHit{}
 
 	return CircleSweepResult(result)
 }
@@ -236,17 +249,23 @@ func overlapCallback(id box2d.ShapeID, ctx any) bool {
 
 // OverlapAABB returns the shapes that overlap the box between req.Min and req.Max, each once,
 // in order of entity and then shape index. The shapes themselves are tested, not their bounding
-// boxes. A box of no area overlaps nothing. The result is a new slice, never nil.
+// boxes. A box of no area, with non-finite corners, or whose extent (max-min) overflows float64
+// (including ±math.MaxFloat64 and ±Inf) returns an empty slice immediately without triggering
+// lazy Box2D world initialization. The result is a new slice, never nil.
 func (q Query) OverlapAABB(req AABBOverlapRequest) []OverlapHit {
-	if req.Min.X == req.Max.X || req.Min.Y == req.Max.Y {
+	if !isFiniteVec(req.Min) || !isFiniteVec(req.Max) || req.Min.X == req.Max.X || req.Min.Y == req.Max.Y {
+		return []OverlapHit{}
+	}
+
+	lower := box2d.Vec2{X: min(req.Min.X, req.Max.X), Y: min(req.Min.Y, req.Max.Y)}
+	upper := box2d.Vec2{X: max(req.Min.X, req.Max.X), Y: max(req.Min.Y, req.Max.Y)}
+
+	if !isFinite(upper.X-lower.X) || !isFinite(upper.Y-lower.Y) {
 		return []OverlapHit{}
 	}
 
 	e := q.world()
 	filter, includeSensors := filterOf(req.Filter)
-
-	lower := box2d.Vec2{X: min(req.Min.X, req.Max.X), Y: min(req.Min.Y, req.Max.Y)}
-	upper := box2d.Vec2{X: max(req.Min.X, req.Max.X), Y: max(req.Min.Y, req.Max.Y)}
 
 	e.proxy.Points[0] = lower
 	e.proxy.Points[1] = box2d.Vec2{X: upper.X, Y: lower.Y}
@@ -255,13 +274,12 @@ func (q Query) OverlapAABB(req AABBOverlapRequest) []OverlapHit {
 	e.proxy.Count = 4
 	e.proxy.Radius = 0
 
-	saved := e.overlap
-	e.overlap = overlapCollector{engine: e, includeSensors: includeSensors, hits: saved.hits[:0]}
+	e.overlap = overlapCollector{engine: e, includeSensors: includeSensors, hits: e.overlap.hits[:0]}
 
 	e.world.OverlapShape(&e.proxy, filter, overlapCallback, &e.overlap)
 
 	hits := e.overlap.hits
-	e.overlap = overlapCollector{hits: hits}
+	e.overlap = overlapCollector{hits: hits[:0]}
 
 	// Box2D reports shapes in the order of its tree, and a chain slot once per segment.
 	slices.SortFunc(hits, func(a, b OverlapHit) int {

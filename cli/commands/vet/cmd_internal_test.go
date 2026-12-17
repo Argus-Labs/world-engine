@@ -63,7 +63,7 @@ func vet(t *testing.T, cmd Cmd) (string, error) {
 
 	var out bytes.Buffer
 
-	err := cmd.run(context.Background(), &out)
+	err := cmd.run(t.Context(), &out)
 
 	return out.String(), err
 }
@@ -125,7 +125,7 @@ func TestVetReportFormat(t *testing.T) {
 	assert.Contains(t, out, "report mode: findings do not fail the run")
 
 	// What the library prints for the same run, byte for byte.
-	result, err := worldvet.Run(context.Background(), worldvet.Options{}, seededPkg)
+	result, err := worldvet.Run(t.Context(), worldvet.Options{}, seededPkg)
 	require.NoError(t, err)
 
 	var want bytes.Buffer
@@ -221,4 +221,19 @@ func TestVetDefaultsToEveryPackageOfTheDirectory(t *testing.T) {
 	assert.Zero(t, report.Total)
 	assert.Empty(t, report.Findings)
 	assert.Contains(t, out, `"findings": []`, "an empty list, not null")
+}
+
+func TestVetCanceledExitsWithInterrupted(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var out bytes.Buffer
+
+	err := (&Cmd{Packages: []string{seededPkg}}).run(ctx, &out)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(err))
+	assert.False(t, clierr.ShouldPrint(err))
+	assert.Empty(t, out.String())
 }

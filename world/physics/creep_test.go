@@ -30,8 +30,8 @@ func creepGroups() []world.Identity {
 // buildCreepScene is a scene with nothing in it but things at rest: four stacks of ten boxes, a
 // pyramid eight boxes wide, balls on the ground, and boxes held by friction on a 15 degree ramp.
 // With sleep false no body in it ever falls asleep.
-func buildCreepScene(t testing.TB, s *world.World, sleep bool) {
-	t.Helper()
+func buildCreepScene(tb testing.TB, s *world.World, sleep bool) {
+	tb.Helper()
 
 	resting := func(shape physics.ColliderShape) physics.PhysicsBody2D {
 		pb := body(physics.BodyTypeDynamic, shape)
@@ -40,11 +40,11 @@ func buildCreepScene(t testing.TB, s *world.World, sleep bool) {
 		return pb
 	}
 
-	matrixSpawn(t, s, matrixWorld, vec(0, -0.5), vec(0, 0), body(physics.BodyTypeStatic, box(60, 0.5)))
+	matrixSpawn(tb, s, matrixWorld, vec(0, -0.5), vec(0, 0), body(physics.BodyTypeStatic, box(60, 0.5)))
 
 	for _, x := range []float64{-20, -14, 14, 20} {
 		for level := range 10 {
-			matrixSpawn(t, s, creepStack, vec(x, 0.5+float64(level)), vec(0, 0), resting(box(0.5, 0.5)))
+			matrixSpawn(tb, s, creepStack, vec(x, 0.5+float64(level)), vec(0, 0), resting(box(0.5, 0.5)))
 		}
 	}
 
@@ -52,12 +52,12 @@ func buildCreepScene(t testing.TB, s *world.World, sleep bool) {
 	for row := range base {
 		for col := range base - row {
 			x := (float64(col) - float64(base-row-1)/2) * 1.05
-			matrixSpawn(t, s, creepPyramid, vec(x, 0.5+float64(row)), vec(0, 0), resting(box(0.5, 0.5)))
+			matrixSpawn(tb, s, creepPyramid, vec(x, 0.5+float64(row)), vec(0, 0), resting(box(0.5, 0.5)))
 		}
 	}
 
 	for i := range 6 {
-		matrixSpawn(t, s, creepBall, vec(30+2*float64(i), 0.4), vec(0, 0), resting(circle(0.4)))
+		matrixSpawn(tb, s, creepBall, vec(30+2*float64(i), 0.4), vec(0, 0), resting(circle(0.4)))
 	}
 
 	const tilt = 15 * math.Pi / 180
@@ -66,7 +66,7 @@ func buildCreepScene(t testing.TB, s *world.World, sleep bool) {
 		physics.Transform2D{Position: vec(-40, 3), Rotation: tilt},
 		physics.Velocity2D{},
 		body(physics.BodyTypeStatic, withFriction(box(8, 0.5), 0.9)))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	sin, cos := math.Sincos(tilt)
 
@@ -78,7 +78,7 @@ func buildCreepScene(t testing.TB, s *world.World, sleep bool) {
 			physics.Transform2D{Position: at, Rotation: tilt},
 			physics.Velocity2D{},
 			resting(withFriction(box(0.5, 0.5), 0.9)))
-		require.NoError(t, err)
+		require.NoError(tb, err)
 	}
 }
 

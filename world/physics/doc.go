@@ -71,7 +71,9 @@
 //
 // A system that queries before the step, on the tick after the world was dropped, makes the
 // rebuild happen then: its query sees the tables as they are at that moment, where on any other
-// tick it sees the world as the last step left it. The step that follows applies what was written
+// tick it sees the world as the last step left it. A refused query (degenerate geometry,
+// non-finite inputs, or overflowing extents/displacements) returns an empty result immediately
+// without triggering that rebuild. The step that follows applies what was written
 // in between, as always. A world built by a query inside a command that is then rejected is
 // dropped with the command, whatever the command wrote, and the next query builds it again. It may
 // hold the command's writes; and even when it does not, the writes after it would reach Box2D

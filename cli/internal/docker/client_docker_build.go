@@ -7,6 +7,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -25,7 +26,6 @@ import (
 	"github.com/moby/moby/client"
 	"github.com/moby/patternmatcher/ignorefile"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/rotisserie/eris"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/sync/errgroup"
 
@@ -119,7 +119,7 @@ func groupShardBuilds(services []service.Service) (map[string]*shardBuild, []str
 
 		shardPath, ok := s.BuildArgs[service.ShardPathBuildArg]
 		if !ok || strings.TrimSpace(shardPath) == "" {
-			return nil, nil, eris.Errorf(
+			return nil, nil, fmt.Errorf(
 				"world service %s is missing %s build arg",
 				s.Name,
 				service.ShardPathBuildArg,
@@ -165,7 +165,7 @@ func (c *Client) BuildWorldImages(
 	progress = synchronized(progress)
 
 	if c.cfg == nil {
-		return eris.New("docker client missing config; cannot determine project root")
+		return errors.New("docker client missing config; cannot determine project root")
 	}
 
 	builds, order, err := groupShardBuilds(services)
@@ -183,7 +183,7 @@ func (c *Client) BuildWorldImages(
 
 	userIgnores, err := c.readDockerignore(ctx, c.cfg.RootDir)
 	if err != nil {
-		return eris.Wrap(err, "failed to read .dockerignore")
+		return fmt.Errorf("failed to read .dockerignore: %w", err)
 	}
 
 	ignorePatterns := slices.Concat(defaultBuildIgnores(), userIgnores)
@@ -198,7 +198,7 @@ func (c *Client) BuildWorldImages(
 		worldDockerfileName,
 	)
 	if err != nil {
-		err = eris.Wrap(err, "failed to build context tarball")
+		err = fmt.Errorf("failed to build context tarball: %w", err)
 		// Every image shares this context, so every image row failed.
 		for _, image := range order {
 			notify(progress, Progress{Name: image, State: StateBuilding, Err: itemErr(ctx, err)})
@@ -269,19 +269,19 @@ func (c *Client) buildSingleWorldWithDocker(
 
 	resp, err := c.client.ImageBuild(ctx, bytes.NewReader(buildContext), opts)
 	if err != nil {
-		return eris.Wrapf(err, "failed to start docker build for %s", sb.image)
+		return fmt.Errorf("failed to start docker build for %s: %w", sb.image, err)
 	}
 	defer closeAndLog(ctx, c.logger, "build response body", resp.Body)
 
 	if err := drainBuildResponse(ctx, resp.Body, sb.image); err != nil {
-		return eris.Wrapf(err, "failed to build World shard image %s", sb.image)
+		return fmt.Errorf("failed to build World shard image %s: %w", sb.image, err)
 	}
 
 	// Authoritative success check: the daemon must actually have a tag at the
 	// expected name. This guards against silent successes if BuildKit ever
 	// returns a clean event stream without producing the image.
 	if _, err := c.client.ImageInspect(ctx, sb.image); err != nil {
-		return eris.Wrapf(err, "build for %s returned success but image is not present", sb.image)
+		return fmt.Errorf("build for %s returned success but image is not present: %w", sb.image, err)
 	}
 
 	c.logger.InfoContext(ctx, "built and tagged shard image", "tag", sb.image)
@@ -384,12 +384,12 @@ func addLocalDependencies(ctx context.Context, tw *tar.Writer, root string) erro
 	}
 
 	if err != nil {
-		return eris.Wrap(err, "read project go.mod")
+		return fmt.Errorf("read project go.mod: %w", err)
 	}
 
 	mod, err := modfile.Parse(path, data, nil)
 	if err != nil {
-		return eris.Wrap(err, "parse project go.mod")
+		return fmt.Errorf("parse project go.mod: %w", err)
 	}
 
 	if !slices.ContainsFunc(mod.Replace, func(r *modfile.Replace) bool {
@@ -400,7 +400,7 @@ func addLocalDependencies(ctx context.Context, tw *tar.Writer, root string) erro
 
 	stage, err := os.MkdirTemp("", "world-build-*")
 	if err != nil {
-		return eris.Wrap(err, "create temporary build directory")
+		return fmt.Errorf("create temporary build directory: %w", err)
 	}
 	defer os.RemoveAll(stage)
 
@@ -414,7 +414,7 @@ func addLocalDependencies(ctx context.Context, tw *tar.Writer, root string) erro
 			return ctx.Err()
 		}
 
-		return eris.Wrapf(err, "go mod vendor for Docker: %s", strings.TrimSpace(string(out)))
+		return fmt.Errorf("go mod vendor for Docker: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 
 	return tw.AddFS(os.DirFS(stage))
@@ -484,38 +484,43 @@ func drainBuildResponse(ctx context.Context, body io.Reader, imageName string) e
 	var output buildOutput
 
 	decoder := json.NewDecoder(body)
-	for decoder.More() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 
 		var event buildEvent
 		if err := decoder.Decode(&event); err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
+			if errors.Is(err, io.EOF) || ctx.Err() != nil {
+				return ctx.Err()
 			}
 
-			return eris.Wrapf(err, "decode build event for %s", imageName)
+			return fmt.Errorf("decode build event for %s: %w", imageName, err)
 		}
 
-		if event.ID == buildKitTraceID {
-			var payload []byte
-			if json.Unmarshal(event.Aux, &payload) == nil {
-				output.add(payload)
-			}
+		if err := applyBuildEvent(&output, event, imageName); err != nil {
+			return err
+		}
+	}
+}
 
-			continue
+func applyBuildEvent(output *buildOutput, event buildEvent, imageName string) error {
+	if event.ID == buildKitTraceID {
+		var payload []byte
+		if json.Unmarshal(event.Aux, &payload) == nil {
+			output.add(payload)
 		}
 
-		if event.ErrorDetail != nil && event.ErrorDetail.Message != "" {
-			return eris.Errorf("build error for %s: %s%s", imageName, event.ErrorDetail.Message, output.tail())
-		}
+		return nil
+	}
 
-		if event.Error != "" {
-			return eris.Errorf("build error for %s: %s%s", imageName, event.Error, output.tail())
-		}
+	if event.ErrorDetail != nil && event.ErrorDetail.Message != "" {
+		return fmt.Errorf("build error for %s: %s%s", imageName, event.ErrorDetail.Message, output.tail())
+	}
+
+	if event.Error != "" {
+		return fmt.Errorf("build error for %s: %s%s", imageName, event.Error, output.tail())
 	}
 
 	return nil

@@ -1,7 +1,6 @@
 package world
 
 import (
-	"fmt"
 	"iter"
 	"reflect"
 	"slices"
@@ -55,6 +54,10 @@ func (Send[T]) bindField(b *systemBinder, field reflect.Value) error {
 		return err
 	}
 
+	if err := b.checkNotInit("Send[" + sig.entry.Type.String() + "]"); err != nil {
+		return err
+	}
+
 	b.access.addSend(sig.entry)
 	b.addSignalOut(sig)
 	field.Set(reflect.ValueOf(Send[T]{sig: sig}))
@@ -90,6 +93,10 @@ func (Recv[T]) bindField(b *systemBinder, field reflect.Value) error {
 		return err
 	}
 
+	if err := b.checkNotInit("Recv[" + sig.entry.Type.String() + "]"); err != nil {
+		return err
+	}
+
 	b.access.addRecv(sig.entry)
 	field.Set(reflect.ValueOf(Recv[T]{sig: sig}))
 
@@ -97,19 +104,7 @@ func (Recv[T]) bindField(b *systemBinder, field reflect.Value) error {
 }
 
 func lookupSignal[T any](s *World) (*signal[T], error) {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := s.signalsByType[goType]
-	if !ok {
-		return nil, fmt.Errorf("%w: signal %s", ErrUndeclaredType, goType.String())
-	}
-
-	sig, ok := raw.(*signal[T])
-	if !ok {
-		return nil, fmt.Errorf("%w: signal %s type mismatch", ErrInvalidType, goType.String())
-	}
-
-	return sig, nil
+	return lookupByType[T, *signal[T]](s.signalsByType, "signal")
 }
 
 // SignalsOf returns the signals of type T sent during the most recent tick, in stream order. It is
@@ -122,14 +117,13 @@ func SignalsOf[T any](s *World) []T {
 		return nil
 	}
 
-	return append([]T(nil), sig.items...)
+	return slices.Clone(sig.items)
 }
 
 // anySignal is a signal stream whose type the caller does not know.
 type anySignal interface {
 	inputTarget
 	outBuffer
-	schema() *SchemaEntry
 	// publish makes everything sent so far visible to receivers.
 	publish()
 	reset()
@@ -144,10 +138,9 @@ type signal[T any] struct {
 	visible int
 }
 
-func (s *signal[T]) schema() *SchemaEntry { return s.entry }
-func (s *signal[T]) senders() Senders     { return s.entry.From }
-func (s *signal[T]) mark() int            { return len(s.items) }
-func (s *signal[T]) publish()             { s.visible = len(s.items) }
+func (s *signal[T]) senders() Senders { return s.entry.From }
+func (s *signal[T]) mark() int        { return len(s.items) }
+func (s *signal[T]) publish()         { s.visible = len(s.items) }
 
 func (s *signal[T]) truncate(n int) {
 	clear(s.items[n:])

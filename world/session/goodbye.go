@@ -289,7 +289,9 @@ func goodbyeFor(cause error) (worldv2.GoodbyeReason, bool) {
 // clientDone is closed when the client's half of the stream has ended, however it did; it is nil
 // for a stream whose request was over before the session began (Subscribe), which is said goodbye
 // to and waits for nothing.
-func (s *Server) farewell(sess *session, send func(*Message) error, clientDone <-chan struct{}) {
+func (s *Server) farewell(
+	ctx context.Context, sess *session, send func(*Message) error, clientDone <-chan struct{},
+) {
 	cause := context.Cause(sess.ctx)
 
 	reason, told := goodbyeFor(cause)
@@ -317,6 +319,11 @@ func (s *Server) farewell(sess *session, send func(*Message) error, clientDone <
 		counters.unwritten.Add(1)
 
 		return
+	}
+
+	// No further write happens until the handler returns and leave() arms the teardown deadline.
+	if deadline := streamWriteDeadlineFromContext(ctx); deadline != nil {
+		deadline.pause()
 	}
 
 	if clientDone == nil {
@@ -377,7 +384,7 @@ func (s *Server) farewell(sess *session, send func(*Message) error, clientDone <
 func (s *Server) goodbyeWait(sess *session) time.Duration {
 	wait := s.opts.GoodbyeWait
 	if wait > 0 && (sess.buffered() > 0 || errors.Is(context.Cause(sess.ctx), errClosing)) {
-		return min(wait, s.opts.TeardownGrace)
+		return min(wait, s.teardownGrace())
 	}
 
 	return wait

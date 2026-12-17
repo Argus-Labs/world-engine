@@ -233,7 +233,7 @@ func subscribeSender(
 	t.Helper()
 
 	service := worldv2connect.NewSessionServiceClient(httpClient, h.http.URL, options...)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 
 	header := http.Header{}
 	header.Set(session.DevPlayerIDHeader, player)

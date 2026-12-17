@@ -96,7 +96,7 @@ func TestManagementListenDefaultsToLoopback(t *testing.T) {
 	assert.Equal(t, "127.0.0.1:5001", got.ManagementListen)
 	assert.Equal(t, server.DefaultDebugStateLimit, got.DebugStateLimit)
 
-	for _, address := range []string{"127.0.0.1:0", "127.0.0.2:5001", "localhost:5001", "[::1]:5001"} {
+	for _, address := range []string{"127.0.0.1:0", "127.0.0.2:5001", "localhost:5001", "LOCALHOST:5001", "[::1]:5001"} {
 		opts.ManagementListen = address
 
 		_, err := server.Normalized(opts)

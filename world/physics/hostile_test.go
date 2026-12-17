@@ -752,3 +752,77 @@ func TestHostile(t *testing.T) {
 		})
 	}
 }
+
+// TestHostileQueriesAndGravity checks that non-finite query inputs return empty results without
+// panicking Box2D, and non-finite Config.Gravity is rejected at world initialization rather than
+// panicking during the first tick.
+func TestHostileQueriesAndGravity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("non-finite gravity fails world creation", func(t *testing.T) {
+		t.Parallel()
+
+		for _, g := range []physics.Vec2{
+			vec(math.NaN(), 0),
+			vec(0, math.NaN()),
+			vec(math.Inf(1), 0),
+			vec(0, math.Inf(-1)),
+		} {
+			_, err := world.New(physics.Module(physics.Config{Gravity: g}))
+			require.ErrorIs(t, err, world.ErrInvalidOption, "gravity %v", g)
+			assert.Contains(t, err.Error(), "Config.Gravity must be finite")
+			assert.NotContains(t, err.Error(), "returned nil")
+		}
+	})
+
+	t.Run("non-finite queries return empty safely", func(t *testing.T) {
+		t.Parallel()
+
+		h := newWorld(t, withZeroGravity())
+		target := h.spawn("box", 5, 0, body(physics.BodyTypeStatic, box(1, 1)))
+		h.tickN(1)
+
+		all := &physics.QueryFilter{CategoryBits: catAll, MaskBits: maskAll}
+
+		h.query(func(q physics.Query) {
+			for _, req := range []physics.RaycastRequest{
+				{Origin: vec(math.NaN(), 0), End: vec(10, 0), Filter: all},
+				{Origin: vec(0, 0), End: vec(math.NaN(), 0), Filter: all},
+				{Origin: vec(math.Inf(-1), 0), End: vec(10, 0), Filter: all},
+				{Origin: vec(0, 0), End: vec(math.Inf(1), 0), Filter: all},
+				{Origin: vec(-math.MaxFloat64, 0), End: vec(math.MaxFloat64, 0), Filter: all},
+			} {
+				assert.False(t, q.Raycast(req).Hit, "raycast %+v", req)
+			}
+
+			for _, req := range []physics.CircleSweepRequest{
+				{Start: vec(0, 0), End: vec(10, 0), Radius: math.NaN(), Filter: all},
+				{Start: vec(0, 0), End: vec(10, 0), Radius: math.Inf(1), Filter: all},
+				{Start: vec(math.NaN(), 0), End: vec(10, 0), Radius: 0.5, Filter: all},
+				{Start: vec(0, 0), End: vec(math.Inf(1), 0), Radius: 0.5, Filter: all},
+				{Start: vec(-math.MaxFloat64, 0), End: vec(math.MaxFloat64, 0), Radius: 0.5, Filter: all},
+			} {
+				assert.False(t, q.CircleSweep(req).Hit, "circle sweep %+v", req)
+			}
+
+			// NaN MaxFraction clamps to 1 rather than reaching Box2D as NaN.
+			hit := q.CircleSweep(physics.CircleSweepRequest{
+				Start: vec(0, 0), End: vec(10, 0), Radius: 0.5, MaxFraction: math.NaN(), Filter: all,
+			})
+			assert.True(t, hit.Hit)
+			assert.Equal(t, target, hit.Entity)
+
+			for _, req := range []physics.AABBOverlapRequest{
+				{Min: vec(math.NaN(), 0), Max: vec(10, 10), Filter: all},
+				{Min: vec(0, 0), Max: vec(10, math.NaN()), Filter: all},
+				{Min: vec(math.Inf(-1), -1), Max: vec(10, 1), Filter: all},
+				{Min: vec(-1, -1), Max: vec(math.Inf(1), 1), Filter: all},
+				{Min: vec(-math.MaxFloat64, -1), Max: vec(math.MaxFloat64, 1), Filter: all},
+			} {
+				hits := q.OverlapAABB(req)
+				assert.NotNil(t, hits, "OverlapAABB must never return nil")
+				assert.Empty(t, hits, "overlap %+v", req)
+			}
+		})
+	})
+}

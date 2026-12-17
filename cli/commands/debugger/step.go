@@ -41,7 +41,7 @@ func (c *StepCmd) Validate() error {
 
 func (c *StepCmd) Run(ctx context.Context) error {
 	telemetry.PosthogCaptureEvent("step-world-command", map[string]any{
-		"instances": c.Instances,
+		telemetryInstancesKey: c.Instances,
 	})
 
 	return c.run(ctx, "step", debug.StepTicks(c.count()))

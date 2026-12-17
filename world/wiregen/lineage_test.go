@@ -177,3 +177,42 @@ func TestReleasedLockReadsGit(t *testing.T) {
 		require.ErrorIs(t, err, wiregen.ErrRevision, spec)
 	}
 }
+
+// TestReleasedLockHandlesDashPrefixedRefAndSpacedPath exercises git cat-file --end-of-options
+// with a dash-prefixed ref so it cannot be interpreted as a git option, and verifies leading
+// whitespace in a repository subdirectory path is preserved.
+func TestReleasedLockHandlesDashPrefixedRefAndSpacedPath(t *testing.T) {
+	t.Parallel()
+
+	repo := newGitRepo(t)
+
+	lock, err := wire.ParseLock("version 1\nepoch 1\n\npublic component shop.Price = 1 {\n  Value fixed = 1\n}\n")
+	require.NoError(t, err)
+
+	repo.commit("shard/world.lock", lock)
+	repo.commit(" spaced/world.lock", lock)
+	repo.run("update-ref", "refs/tags/-p", "HEAD")
+	repo.run("tag", "v1")
+
+	lockPath := filepath.Join(repo.dir, "shard", "world.lock")
+
+	released, where, err := wiregen.ReleasedLock(t.Context(), "", lockPath, "-p")
+	require.NoError(t, err)
+	require.NotNil(t, released)
+	assert.Equal(t, "-p:shard/world.lock", where)
+	assert.Equal(t, lock.Revision(), released.Revision())
+
+	released, where, err = wiregen.ReleasedLock(t.Context(), repo.dir, lockPath, "-p:shard/world.lock")
+	require.NoError(t, err)
+	require.NotNil(t, released)
+	assert.Equal(t, "-p:shard/world.lock", where)
+	assert.Equal(t, lock.Revision(), released.Revision())
+
+	spacedLockPath := filepath.Join(repo.dir, " spaced", "world.lock")
+
+	released, where, err = wiregen.ReleasedLock(t.Context(), "", spacedLockPath, "v1")
+	require.NoError(t, err)
+	require.NotNil(t, released)
+	assert.Equal(t, "v1: spaced/world.lock", where)
+	assert.Equal(t, lock.Revision(), released.Revision())
+}

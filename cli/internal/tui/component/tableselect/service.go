@@ -3,9 +3,9 @@ package tableselect
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/tui/kit/program"
@@ -13,7 +13,7 @@ import (
 
 var (
 	// ErrNoItems indicates there were no items to select from.
-	ErrNoItems = eris.New("no items to select from")
+	ErrNoItems = errors.New("no items to select from")
 )
 
 // RunWithHotkeys runs the picker with caller-defined shortcuts. It returns an
@@ -46,7 +46,7 @@ func RunWithHotkeys(
 
 	out, ok := m.(*Model)
 	if !ok {
-		return -1, "", eris.New("failed to cast paginated select model")
+		return -1, "", errors.New("failed to cast paginated select model")
 	}
 
 	if out.Canceled {
@@ -54,7 +54,7 @@ func RunWithHotkeys(
 	}
 
 	if out.Aborted {
-		return -1, "", clierr.NewSilent(eris.New("selection aborted"))
+		return -1, "", clierr.NewSilent(errors.New("selection aborted"))
 	}
 
 	return out.Cursor, out.HotkeyAction, nil
@@ -67,5 +67,5 @@ func classifyRunError(err error) error {
 		return context.Canceled
 	}
 
-	return eris.Wrap(err, "failed to run paginated select UI")
+	return fmt.Errorf("failed to run paginated select UI: %w", err)
 }

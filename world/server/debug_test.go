@@ -1,9 +1,11 @@
 package server_test
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -477,4 +479,97 @@ func TestDebugServiceRefusesOversizedRequests(t *testing.T) {
 	// A request within the limit is served.
 	_, err = debug.GetState(t.Context(), request(&worldv2.GetStateRequest{OmitJson: true}))
 	require.NoError(t, err)
+}
+
+// TestStepCancelsPromptlyOnShutdownAndRPCCancel: a large Step checks both the RPC context and
+// the server's shutdown signal between ticks so SIGTERM or caller cancellation aborts promptly.
+func TestStepCancelsPromptlyOnShutdownAndRPCCancel(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rpc cancel", func(t *testing.T) {
+		t.Parallel()
+
+		var ran atomic.Int32
+
+		slowTick := world.Module("slow", world.System(slowStepSystem{ran: &ran}))
+		mods := game(1, slowTick)
+		opts := options(t, t.TempDir(), mods)
+		opts.Debug = true
+
+		r := boot(t, opts, mods)
+		r.host.StartPaused()
+		r.start()
+
+		debug, closeDebug := debugClient(r)
+		defer closeDebug()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		stepErr := make(chan error, 1)
+
+		go func() {
+			_, err := debug.Step(ctx, request(&worldv2.StepRequest{Ticks: 10_000}))
+			stepErr <- err
+		}()
+
+		require.Eventually(t, func() bool { return ran.Load() >= 3 }, 5*time.Second, time.Millisecond)
+
+		start := time.Now()
+
+		cancel()
+
+		requireCode(t, connect.CodeCanceled, <-stepErr)
+
+		// Follow-up Pause through d.between proves the server-side Step loop itself aborted.
+		_, err := debug.Pause(t.Context(), request(&worldv2.PauseRequest{}))
+		require.NoError(t, err)
+		assert.Less(t, time.Since(start), 5*time.Second)
+		assert.Less(t, ran.Load(), int32(10_000))
+	})
+
+	t.Run("server shutdown", func(t *testing.T) {
+		t.Parallel()
+
+		var ran atomic.Int32
+
+		slowTick := world.Module("slow", world.System(slowStepSystem{ran: &ran}))
+		mods := game(1, slowTick)
+		opts := options(t, t.TempDir(), mods)
+		opts.Debug = true
+
+		r := boot(t, opts, mods)
+		r.host.StartPaused()
+		r.start()
+
+		debug, closeDebug := debugClient(r)
+		defer closeDebug()
+
+		stepErr := make(chan error, 1)
+
+		go func() {
+			_, err := debug.Step(t.Context(), request(&worldv2.StepRequest{Ticks: 10_000}))
+			stepErr <- err
+		}()
+
+		require.Eventually(t, func() bool { return ran.Load() >= 3 }, 5*time.Second, time.Millisecond)
+
+		start := time.Now()
+
+		require.NoError(t, r.stop())
+		assert.Less(t, time.Since(start), 5*time.Second, "shutdown must interrupt a long Step promptly")
+
+		err := <-stepErr
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+	})
+}
+
+type slowStepSystem struct {
+	ran *atomic.Int32
+}
+
+func (s slowStepSystem) Run(world.Tick) {
+	s.ran.Add(1)
+	time.Sleep(2 * time.Millisecond)
 }

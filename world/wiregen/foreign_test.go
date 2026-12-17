@@ -166,8 +166,10 @@ func (g *frameworkGame) generate() *wiregen.Result {
 func (g *frameworkGame) stale() []string {
 	g.t.Helper()
 
-	names := []string{}
-	for _, path := range g.generate().Stale() {
+	stale := g.generate().Stale()
+
+	names := make([]string, 0, len(stale))
+	for _, path := range stale {
 		names = append(names, filepath.Base(path))
 	}
 

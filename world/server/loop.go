@@ -22,6 +22,8 @@ type loop struct {
 	requests chan func()
 	// stopped is closed when the loop has ended.
 	stopped chan struct{}
+	// stopping is closed when Serve's context is cancelled.
+	stopping <-chan struct{}
 	// wake holds a token whenever the journal's writer has made more of the log durable since the
 	// loop last looked, so links can advance between ticks. Capacity 1.
 	wake chan struct{}
@@ -47,6 +49,7 @@ type loop struct {
 // run is the tick loop. It returns when ctx ends, or with the error that stopped the shard.
 func (h *Server) run(ctx context.Context, first chan<- struct{}) (err error) {
 	l := &h.loop
+	l.stopping = ctx.Done()
 
 	defer close(l.stopped)
 
@@ -396,7 +399,7 @@ func (h *Server) between(ctx context.Context, f func()) error {
 	case <-l.stopped:
 		return errStopped
 	case <-ctx.Done():
-		return ctx.Err() //nolint:wrapcheck // the caller's own context
+		return ctx.Err()
 	}
 
 	select {

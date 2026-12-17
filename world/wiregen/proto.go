@@ -3,6 +3,7 @@ package wiregen
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -179,12 +180,27 @@ func protoMessage(t *wire.Type, name, pkg string) (*ProtoMessage, error) {
 		msg.Fields = append(msg.Fields, field)
 	}
 
+	mapEntries := make(map[string]string)
+
+	for _, f := range msg.Fields {
+		if f.Key == nil {
+			continue
+		}
+
+		mapEntries[camelCase(f.Name, true)+"Entry"] = f.Name
+	}
+
 	jsonNames := make(map[string]string, len(t.Fields))
 
 	for _, f := range t.Fields {
 		if _, clash := b.wrappers[f.Name]; clash {
 			return nil, fmt.Errorf("%w: %s has a field named %s, which is also the name of a wrapper message",
 				ErrProto, t.Name, f.Name)
+		}
+
+		if owner, clash := mapEntries[f.Name]; clash {
+			return nil, fmt.Errorf("%w: %s has a field named %s, which clashes with the map entry message of %s",
+				ErrProto, t.Name, f.Name, owner)
 		}
 
 		// A protobuf compiler refuses two fields of a message that share a JSON name, which is
@@ -198,23 +214,59 @@ func protoMessage(t *wire.Type, name, pkg string) (*ProtoMessage, error) {
 		jsonNames[key] = f.Name
 	}
 
-	msg.qualifyShadowed(b.wrappers)
+	msg.qualifyShadowed(nil)
 
 	return msg, nil
 }
 
-// qualifyShadowed spells a reference to a top-level message in full when a wrapper nested in the
-// same message has its name, because the bare name would then mean the wrapper.
-func (m *ProtoMessage) qualifyShadowed(wrappers map[string]struct{}) {
+// qualifyShadowed spells a reference to a top-level message in full when a nested wrapper or
+// synthesized map-entry message in the current or an enclosing message has its name, because the
+// bare name would then resolve to that nested type instead of the top-level message.
+func (m *ProtoMessage) qualifyShadowed(outer map[string]struct{}) {
+	scope := m.extendedShadowScope(outer)
+
 	for _, f := range m.Fields {
-		if _, shadowed := wrappers[f.Type.local]; shadowed && f.Type.Message != "" && !f.Type.wrapper {
+		if _, shadowed := scope[f.Type.local]; shadowed && f.Type.Message != "" && !f.Type.wrapper {
 			f.Type.local = "." + f.Type.Message
 		}
 	}
 
 	for _, nested := range m.Nested {
-		nested.qualifyShadowed(wrappers)
+		nested.qualifyShadowed(scope)
 	}
+}
+
+func (m *ProtoMessage) extendedShadowScope(outer map[string]struct{}) map[string]struct{} {
+	scope := outer
+	copied := false
+	ensureOwned := func() {
+		if copied {
+			return
+		}
+
+		scope = maps.Clone(outer)
+		if scope == nil {
+			scope = make(map[string]struct{})
+		}
+
+		copied = true
+	}
+
+	for _, nested := range m.Nested {
+		ensureOwned()
+
+		scope[nested.Name] = struct{}{}
+	}
+
+	for _, f := range m.Fields {
+		if f.Key != nil {
+			ensureOwned()
+
+			scope[camelCase(f.Name, true)+"Entry"] = struct{}{}
+		}
+	}
+
+	return scope
 }
 
 type protoBuilder struct {

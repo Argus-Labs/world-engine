@@ -32,17 +32,10 @@ func NewSilent(err error) error {
 	return &SilentError{err: err}
 }
 
-// IsSilent checks if an error is marked as silent and shouldn't be printed.
-// [errors.As], not eris.As: kong wraps every command error in [errors.Join],
-// which eris can't see into.
+// IsSilent reports whether err contains a *SilentError in its error tree.
 func IsSilent(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	var silentErr *SilentError
-
-	return errors.As(err, &silentErr)
+	_, ok := errors.AsType[*SilentError](err)
+	return ok
 }
 
 // ShouldPrint reports whether any failure still needs a diagnostic. A silent

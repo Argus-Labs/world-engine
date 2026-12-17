@@ -28,6 +28,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -168,9 +169,18 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		}
 	}
 
-	if err = l.stop(); err != nil {
-		fmt.Fprintln(errOut, "livehost:", err)
+	scanErr := lines.Err()
+	stopErr := l.stop()
 
+	if scanErr != nil {
+		fmt.Fprintln(errOut, "livehost: read input:", scanErr)
+	}
+
+	if stopErr != nil {
+		fmt.Fprintln(errOut, "livehost:", stopErr)
+	}
+
+	if scanErr != nil || stopErr != nil {
 		return server.ExitFailed
 	}
 
@@ -187,13 +197,14 @@ func (l *live) start(out io.Writer) error {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	l.host, l.cancel, l.done = h, cancel, make(chan error, 1)
+	done := make(chan error, 1)
+	l.host, l.cancel, l.done = h, cancel, done
 
-	go func() { l.done <- h.Serve(ctx) }()
+	go func() { done <- h.Serve(ctx) }()
 
 	_, port, err := net.SplitHostPort(h.Addr().String())
 	if err != nil {
-		return fmt.Errorf("read the host's address: %w", err)
+		return errors.Join(fmt.Errorf("read the host's address: %w", err), l.stop())
 	}
 
 	fmt.Fprintf(
@@ -208,11 +219,18 @@ func (l *live) start(out io.Writer) error {
 	return nil
 }
 
-// stop shuts the host down cleanly.
+// stop shuts the host down cleanly. Calling stop on a host that is not running is a no-op.
 func (l *live) stop() error {
-	l.cancel()
+	if l.done == nil {
+		return nil
+	}
 
-	if err := <-l.done; err != nil {
+	cancel, done := l.cancel, l.done
+	l.host, l.cancel, l.done = nil, nil, nil
+
+	cancel()
+
+	if err := <-done; err != nil {
 		return fmt.Errorf("serve the host: %w", err)
 	}
 
@@ -224,22 +242,43 @@ func (l *live) serve(out io.Writer, fields []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
 
-	switch {
-	case fields[0] == "restart" && len(fields) == 1:
+	switch fields[0] {
+	case "restart":
+		if len(fields) != 1 {
+			break
+		}
+
 		if err := l.stop(); err != nil {
 			return err
 		}
 
 		return l.start(out)
-	case fields[0] == "mirror" && len(fields) == 2: //nolint:mnd // the verb and its argument
+	case "mirror":
+		if len(fields) != 2 {
+			break
+		}
+
 		return l.mirror(ctx, out, fields[1])
-	case fields[0] == "attack" && len(fields) == 4: //nolint:mnd // the verb and its arguments
+	case "attack":
+		if len(fields) != 4 {
+			break
+		}
+
 		return l.attack(ctx, out, fields[1], fields[2], fields[3])
-	case fields[0] == "stats" && len(fields) == 1:
+	case "stats":
+		if len(fields) != 1 {
+			break
+		}
+
+		if l.host == nil {
+			return errors.New("host is not running")
+		}
+
 		s := l.host.SessionStats()
 		fmt.Fprintf(out, "stats opened=%d superseded=%d admitted=%d duplicate=%d",
 			s.Opened, s.Superseded, s.Admitted, s.Duplicate)
-		fmt.Fprintf(out, " replayed=%d restarted=%d orphaned=%d stale=%d", s.Replayed, s.Restarted, s.Orphaned, s.Stale)
+		fmt.Fprintf(out, " replayed=%d restarted=%d orphaned=%d stale=%d",
+			s.Replayed, s.Restarted, s.Orphaned, s.Stale)
 		fmt.Fprintf(out, " closed=%d flooded=%d lagged=%d", s.Closed, s.Flooded, s.Lagged)
 
 		g := l.host.Goodbyes()
@@ -261,6 +300,10 @@ type probeSession struct {
 
 // open opens a session as the identity and applies it up to the end of its baseline.
 func (l *live) open(ctx context.Context, identity string) (*probeSession, error) {
+	if l.host == nil {
+		return nil, errors.New("host is not running")
+	}
+
 	httpClient, closeIdle := session.NewH2CClient()
 	ctx, cancel := context.WithCancel(ctx)
 	mirror := sync.NewMirror(l.host.Catalog())
@@ -320,6 +363,10 @@ func (l *live) mirror(ctx context.Context, out io.Writer, identity string) error
 }
 
 func (l *live) attack(ctx context.Context, out io.Writer, identity, target, amount string) error {
+	if l.host == nil {
+		return errors.New("host is not running")
+	}
+
 	entity, err := strconv.ParseUint(target, 10, 64)
 	if err != nil {
 		return fmt.Errorf("the entity: %w", err)

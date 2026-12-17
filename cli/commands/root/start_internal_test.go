@@ -132,7 +132,7 @@ func (f *fakePlatform) callOrder() []string {
 func bringUpWith(t *testing.T, platform *fakePlatform, builder *fakeShardBuilder, deploy func() error) error {
 	t.Helper()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()
@@ -250,4 +250,45 @@ func TestBringUp_ASuccessfulStartStopsNothing(t *testing.T) {
 
 	assert.Equal(t, 1, calls, "deploy runs once")
 	assert.Equal(t, []string{"IsRunning", "StartPlatform"}, platform.callOrder())
+}
+
+func TestRunLogSelectionWithEdge_CancelsPickerOnEdgeFailure(t *testing.T) {
+	t.Parallel()
+
+	edgeErr := make(chan error, 1)
+	pickerStarted := make(chan struct{})
+	boom := errors.New("listener closed unexpectedly")
+
+	go func() {
+		<-pickerStarted
+
+		edgeErr <- boom
+	}()
+
+	err := runLogSelectionWithEdge(t.Context(), edgeErr, func(pickCtx context.Context) error {
+		close(pickerStarted)
+		<-pickCtx.Done()
+
+		return pickCtx.Err()
+	})
+	require.ErrorIs(t, err, boom)
+	assert.Contains(t, err.Error(), "edge proxy stopped")
+	assert.NotErrorIs(t, err, context.Canceled)
+}
+
+func TestRunLogSelectionWithEdge_PreservesAlreadyReadyEdgeFailure(t *testing.T) {
+	t.Parallel()
+
+	boom := errors.New("edge exited immediately")
+
+	for range 100 {
+		edgeErr := make(chan error, 1)
+		edgeErr <- boom
+
+		err := runLogSelectionWithEdge(t.Context(), edgeErr, func(context.Context) error {
+			return nil
+		})
+		require.ErrorIs(t, err, boom)
+		assert.Contains(t, err.Error(), "edge proxy stopped")
+	}
 }

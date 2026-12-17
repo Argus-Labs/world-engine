@@ -56,3 +56,31 @@ command game.SetScore = 3 {
 	require.NoError(t, result.AddTypeScript(dir, "game", project))
 	assert.Empty(t, result.Stale())
 }
+
+func TestTypeScriptEscapesProjectStringsAsJSON(t *testing.T) {
+	t.Parallel()
+
+	lock, err := wire.ParseLock("version 1\nepoch 1\n\npublic component game.Score = 1 {\n  Points uint64 = 1\n}\n")
+	require.NoError(t, err)
+
+	result := &wiregen.Result{Lock: lock}
+	project := wiregen.ClientProject{
+		ShardID: "s-\a-\v",
+		GameID:  "studio/<😀>",
+		AuthURL: "https://auth.example.com/login?a=1&b=2",
+	}
+	require.NoError(t, result.AddTypeScript(t.TempDir(), "game", project))
+
+	src := string(result.Files[0].Content)
+	assert.Contains(
+		t,
+		src,
+		`shardId: "s-\u0007-\u000b", gameId: "studio/<😀>", authUrl: "https://auth.example.com/login?a=1&b=2"`,
+	)
+	assert.NotContains(t, src, `\a`)
+	assert.NotContains(t, src, `\v`)
+	assert.NotContains(t, src, `\U`)
+	assert.NotContains(t, src, `\u0026`)
+	assert.NotContains(t, src, `\u003c`)
+	assert.NotContains(t, src, `\u003e`)
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 
 	"github.com/moby/moby/api/types/container"
@@ -256,13 +257,9 @@ func ProjectDBContainerName(project string) string {
 // hasConfigDBService reports whether world.toml declares a config_db service
 // (the legacy, hand-declared project DB).
 func hasConfigDBService(worldToml worldtoml.Config) bool {
-	for _, svc := range worldToml.Services {
-		if svc.ConfigDB {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(worldToml.Services, func(svc worldtoml.GameService) bool {
+		return svc.ConfigDB
+	})
 }
 
 // NeedsAutoProjectDB reports whether world start runs the shared "<project>-db"
@@ -272,6 +269,16 @@ func NeedsAutoProjectDB(worldToml worldtoml.Config) bool {
 	return !hasConfigDBService(worldToml)
 }
 
+// ProjectDBHostDSN formats the host-reachable Postgres URL shown in `world start` endpoints.
+func ProjectDBHostDSN(hostAddr, project string) string {
+	return fmt.Sprintf("postgres://%s:%s@%s/%s", configDBUser, configDBPassword, hostAddr, project)
+}
+
+func formatPostgresDSN(host, project string) string {
+	addr := net.JoinHostPort(host, strconv.Itoa(defaultConfigDBPort))
+	return ProjectDBHostDSN(addr, project) + "?sslmode=disable"
+}
+
 // ShardDBDSN is every shard's (and db = true service's) DB_DSN: the config_db
 // service when declared, else "<project>-db". Never "".
 func ShardDBDSN(worldToml worldtoml.Config) string {
@@ -279,16 +286,7 @@ func ShardDBDSN(worldToml worldtoml.Config) string {
 		return dsn
 	}
 
-	return autoProjectDBDSN(worldToml.Project)
-}
-
-func autoProjectDBDSN(project string) string {
-	addr := net.JoinHostPort(ProjectDBContainerName(project), strconv.Itoa(defaultConfigDBPort))
-
-	return fmt.Sprintf(
-		"postgres://%s:%s@%s/%s?sslmode=disable",
-		configDBUser, configDBPassword, addr, project,
-	)
+	return formatPostgresDSN(ProjectDBContainerName(worldToml.Project), worldToml.Project)
 }
 
 // configDBDSN returns the DSN of the first config_db [[services]] entry, or "".
@@ -302,15 +300,7 @@ func configDBDSN(worldToml worldtoml.Config) string {
 		// The DSN connects in-network to the container's Postgres port (5432), not
 		// any host-published port; validateServices pins a declared config_db port to
 		// 5432, so the host binding and the DSN stay consistent.
-		host := GameServiceContainerName(worldToml.Project, svc.ID)
-
-		return fmt.Sprintf(
-			"postgres://%s:%s@%s/%s?sslmode=disable",
-			configDBUser,
-			configDBPassword,
-			net.JoinHostPort(host, strconv.Itoa(defaultConfigDBPort)),
-			worldToml.Project,
-		)
+		return formatPostgresDSN(GameServiceContainerName(worldToml.Project, svc.ID), worldToml.Project)
 	}
 
 	return ""
