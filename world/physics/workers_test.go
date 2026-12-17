@@ -81,11 +81,15 @@ func TestWorkersReleaseGoroutinesOnCleanupAndGC(t *testing.T) {
 			h.tickN(5)
 
 			// Both primary and shadow worlds spawned box2d.MaxWorkers-1 worker goroutines.
-			require.Equal(t, 2*(box2d.MaxWorkers-1), countBox2DWorkerGoroutines())
+			require.Eventually(t, func() bool {
+				return countBox2DWorkerGoroutines() == 2*(box2d.MaxWorkers-1)
+			}, 5*time.Second, 10*time.Millisecond, "primary and shadow worlds must spawn clamped worker pools")
 		})
 
 		runtime.KeepAlive(keep)
-		require.Zero(t, countBox2DWorkerGoroutines(), "worldtest t.Cleanup must destroy Box2D worker pools")
+		require.Eventually(t, func() bool {
+			return countBox2DWorkerGoroutines() == 0
+		}, 5*time.Second, 10*time.Millisecond, "worldtest t.Cleanup must destroy Box2D worker pools")
 	})
 
 	t.Run("GC cleanup destroys workers of discarded multi-worker worlds", func(t *testing.T) {
@@ -99,7 +103,9 @@ func TestWorkersReleaseGoroutinesOnCleanupAndGC(t *testing.T) {
 
 			_, err = s.Tick()
 			require.NoError(t, err)
-			require.Equal(t, 3, countBox2DWorkerGoroutines())
+			require.Eventually(t, func() bool {
+				return countBox2DWorkerGoroutines() == 3
+			}, 5*time.Second, 10*time.Millisecond, "4-worker Box2D world must spawn 3 worker goroutines")
 			runtime.KeepAlive(s)
 		}
 

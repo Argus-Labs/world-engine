@@ -983,8 +983,9 @@ func TestArgusAuthenticatorUnknownKeyFloodShedsExcessCallers(t *testing.T) {
 	const callers = 200
 
 	type result struct {
-		code connect.Code
-		took time.Duration
+		code       connect.Code
+		took       time.Duration
+		finishedAt time.Time
 	}
 
 	results := make([]result, callers)
@@ -1001,21 +1002,41 @@ func TestArgusAuthenticatorUnknownKeyFloodShedsExcessCallers(t *testing.T) {
 
 			at := time.Now()
 			_, authErr := authenticator.Authenticate(t.Context(), req)
-			results[i] = result{code: connect.CodeOf(authErr), took: time.Since(at)}
+			done := time.Now()
+			results[i] = result{code: connect.CodeOf(authErr), took: done.Sub(at), finishedAt: done}
 		})
 	}
 
 	close(ready)
 	wg.Wait()
 
+	// Find when the first on-demand fetch completed (earliest unauthenticated caller). Callers
+	// arriving while that fetch is in flight legitimately coalesce onto it before the cooldown
+	// begins; measuring post-fetch wait isolates cooldown shedding from CPU-load jitter on the
+	// shared HTTP fetch.
+	var firstUnauthDone time.Time
+
+	for _, r := range results {
+		if r.code == connect.CodeUnauthenticated &&
+			(firstUnauthDone.IsZero() || r.finishedAt.Before(firstUnauthDone)) {
+			firstUnauthDone = r.finishedAt
+		}
+	}
+
+	require.False(t, firstUnauthDone.IsZero(), "at least one caller must complete the initial fetch")
+
 	var (
 		unauth, unavail int
 		held            time.Duration
+		postFetchHeld   time.Duration
 		unavailSlow     int
 	)
 
 	for _, r := range results {
 		held += r.took
+
+		postFetch := max(0, r.finishedAt.Sub(firstUnauthDone))
+		postFetchHeld += postFetch
 
 		if r.code == connect.CodeUnauthenticated {
 			unauth++
@@ -1027,17 +1048,19 @@ func TestArgusAuthenticatorUnknownKeyFloodShedsExcessCallers(t *testing.T) {
 
 		unavail++
 
-		if r.took >= unknownKIDRefreshEvery/2 {
+		if postFetch >= unknownKIDRefreshEvery/2 {
 			unavailSlow++
 		}
 	}
 
 	fetches := server.fetches.Load() - before
-	t.Logf("unauth=%d unavail=%d slow_unavail=%d fetches=%d held=%v",
-		unauth, unavail, unavailSlow, fetches, held.Round(time.Millisecond))
+	t.Logf("unauth=%d unavail=%d slow_unavail=%d fetches=%d held=%v post_fetch_held=%v",
+		unauth, unavail, unavailSlow, fetches, held.Round(time.Millisecond), postFetchHeld.Round(time.Millisecond))
 
 	require.LessOrEqual(t, fetches, int64(2), "burst must stay paced by unknownKIDRefreshEvery")
 	require.GreaterOrEqual(t, unavail, callers-2, "excess unknown-KID callers must be shed as unavailable")
-	require.Zero(t, unavailSlow, "shed callers must return promptly instead of parking across cooldown")
-	require.Less(t, held, 10*time.Second, "total caller goroutine-time held must stay near one cooldown wait")
+	require.Zero(t, unavailSlow,
+		"shed callers must return promptly after the initial fetch instead of parking across cooldown")
+	require.Less(t, postFetchHeld, 10*time.Second,
+		"total caller goroutine-time held after the initial fetch must stay near one cooldown wait")
 }

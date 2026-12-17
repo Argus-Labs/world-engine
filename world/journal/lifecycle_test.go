@@ -98,10 +98,10 @@ func TestSnapshotFailureDoesNotLeaveOrphanMarker(t *testing.T) {
 func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 	t.Parallel()
 
-	ctx := testContext(t)
-
 	t.Run("pre-start failure rolls back shard binding", func(t *testing.T) {
 		t.Parallel()
+
+		ctx := testContext(t)
 
 		storage := journal.NewMemStorage()
 		first := newLab(t)
@@ -144,6 +144,8 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 	t.Run("post-start failure stops writer goroutine and rolls back", func(t *testing.T) {
 		t.Parallel()
 
+		ctx := testContext(t)
+
 		errSnap := errors.New("snapshot write failed")
 		storage := newGate()
 		storage.fail(gateSnapshot, errSnap)
@@ -167,6 +169,8 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 
 	t.Run("retry Recover after post-start rerun failure with queued snapshot", func(t *testing.T) {
 		t.Parallel()
+
+		ctx := testContext(t)
 
 		const every = 4
 
@@ -263,6 +267,8 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 	t.Run("rollback suppresses spurious context.Canceled OnError", func(t *testing.T) {
 		t.Parallel()
 
+		ctx := testContext(t)
+
 		const every = 4
 
 		killed := seedCutRerunLog(t)
@@ -306,6 +312,8 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 
 	t.Run("retry Recover resets pendingSeq so stalled tick is not reported durable", func(t *testing.T) {
 		t.Parallel()
+
+		ctx := testContext(t)
 
 		const every = 4
 
@@ -374,6 +382,8 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 
 		t.Run("concurrent Close", func(t *testing.T) {
 			t.Parallel()
+
+			ctx := testContext(t)
 
 			killed := seedCutRerunLog(t)
 			storage := &blockingAppendStorage{
@@ -446,6 +456,8 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 
 		t.Run("concurrent Sync", func(t *testing.T) {
 			t.Parallel()
+
+			ctx := testContext(t)
 
 			killed := seedCutRerunLog(t)
 			storage := &blockingAppendStorage{

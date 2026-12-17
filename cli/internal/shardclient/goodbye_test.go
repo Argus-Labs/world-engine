@@ -159,12 +159,40 @@ func TestSendCanceledWhileAwaitingReply(t *testing.T) {
 	assert.NotErrorIs(t, err, shardclient.ErrNoReply)
 }
 
+// triggeredDeadlineContext is a [context.Context] that expires with [context.DeadlineExceeded]
+// once expire is called, letting tests fire a reply timeout deterministically after a barrier.
+type triggeredDeadlineContext struct {
+	done chan struct{}
+	once sync.Once
+}
+
+func newTriggeredDeadlineContext() *triggeredDeadlineContext {
+	return &triggeredDeadlineContext{done: make(chan struct{})}
+}
+
+func (c *triggeredDeadlineContext) expire() { c.once.Do(func() { close(c.done) }) }
+
+func (*triggeredDeadlineContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func (c *triggeredDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *triggeredDeadlineContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (*triggeredDeadlineContext) Value(any) any { return nil }
+
 // TestSendDeadlineExceededHasClearMessage verifies a reply timeout wraps
 // [context.DeadlineExceeded] with a clear message instead of a bare context error.
 func TestSendDeadlineExceededHasClearMessage(t *testing.T) {
 	t.Parallel()
 
-	shard := &hangingShard{}
+	shard := &hangingShard{inAwait: make(chan struct{})}
 	mux := http.NewServeMux()
 	mux.Handle(worldv2connect.NewSessionServiceHandler(shard))
 	mux.Handle(worldv2connect.NewDebugServiceHandler(shard))
@@ -175,8 +203,22 @@ func TestSendDeadlineExceededHasClearMessage(t *testing.T) {
 	client := shardclient.New(server.URL, shardclient.Management{URL: server.URL})
 	desc := &shardclient.Description{IntrospectResponse: &worldv2.IntrospectResponse{}}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-	defer cancel()
+	ctx := newTriggeredDeadlineContext()
+	testDone := t.Context().Done()
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		select {
+		case <-shard.inAwait:
+			ctx.expire()
+		case <-testDone:
+			ctx.expire()
+		}
+	})
+	t.Cleanup(func() {
+		ctx.expire()
+		wg.Wait()
+	})
 
 	_, err := client.Send(ctx, desc, "tester", 1, nil, shardclient.AsPlayer("tester"))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
