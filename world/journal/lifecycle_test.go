@@ -837,6 +837,156 @@ func TestCloseDoubleBeforeRecoverWakesBackpressureAndCancelsIO(t *testing.T) {
 			t.Fatal("writer IO context was not canceled on Close timeout")
 		}
 	})
+
+	t.Run("close timeout during slow AppendSegment skips sync, snapshot, and OnError", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := testContext(t)
+		storage := &slowCloseStorage{
+			MemStorage:    journal.NewMemStorage(),
+			appendEntered: make(chan struct{}),
+			appendRelease: make(chan struct{}),
+			syncEntered:   make(chan struct{}),
+			syncRelease:   make(chan struct{}),
+		}
+
+		var reported errorLog
+
+		l := newLab(t)
+		opts := l.options()
+		opts.SnapshotEvery = 100
+		opts.OnError = reported.add
+
+		j, driver, _ := l.start(t, storage, opts)
+
+		_, err := driver.Tick()
+		require.NoError(t, err)
+		require.NoError(t, j.Sync(ctx))
+
+		snapsBefore := j.Stats().Snapshots
+		lastSnapBefore := j.Stats().LastSnapshot
+
+		storage.holdAppend.Store(true)
+		require.NoError(t, driver.Snapshot())
+
+		<-storage.appendEntered
+
+		closeCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+
+		require.ErrorIs(t, j.Close(closeCtx), context.DeadlineExceeded)
+		close(storage.appendRelease)
+
+		require.Eventually(t, func() bool { return j.Stats().SnapshotErrors > 0 }, 3*time.Second, time.Millisecond)
+		assert.Zero(t, storage.syncCallsAfterHold.Load(), "SyncSegment must not run after writer cancel")
+		assert.Zero(t, storage.snapCallsAfterHold.Load(), "WriteSnapshot must not run after writer cancel")
+		assert.Equal(t, snapsBefore, j.Stats().Snapshots, "skipped snapshot must not increment Snapshots")
+		assert.Equal(t, lastSnapBefore, j.Stats().LastSnapshot, "skipped snapshot must not update LastSnapshot")
+		assert.Empty(t, reported.all(), "Close timeout must not report spurious context.Canceled OnError")
+	})
+
+	t.Run("close timeout during slow SyncSegment skips snapshot and stops loop", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := testContext(t)
+		storage := &slowCloseStorage{
+			MemStorage:    journal.NewMemStorage(),
+			appendEntered: make(chan struct{}),
+			appendRelease: make(chan struct{}),
+			syncEntered:   make(chan struct{}),
+			syncRelease:   make(chan struct{}),
+		}
+
+		var reported errorLog
+
+		l := newLab(t)
+		opts := l.options()
+		opts.SnapshotEvery = 100
+		opts.OnError = reported.add
+
+		j, driver, _ := l.start(t, storage, opts)
+
+		_, err := driver.Tick()
+		require.NoError(t, err)
+		require.NoError(t, j.Sync(ctx))
+
+		snapsBefore := j.Stats().Snapshots
+		lastSnapBefore := j.Stats().LastSnapshot
+
+		storage.holdSync.Store(true)
+		require.NoError(t, driver.Snapshot())
+
+		<-storage.syncEntered
+
+		// Queue another tick so r.pending is non-empty when SyncSegment finishes after Close cancels.
+		_, err = driver.Tick()
+		require.NoError(t, err)
+
+		closeCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+
+		require.ErrorIs(t, j.Close(closeCtx), context.DeadlineExceeded)
+		close(storage.syncRelease)
+
+		require.Eventually(t, func() bool { return j.Stats().SnapshotErrors > 0 }, 3*time.Second, time.Millisecond)
+		assert.Zero(t, storage.appendCallsAfterSyncHold.Load(), "writer loop must not start another batch after cancel")
+		assert.Zero(t, storage.snapCallsAfterHold.Load(), "WriteSnapshot must not run after writer cancel")
+		assert.Equal(t, snapsBefore, j.Stats().Snapshots, "skipped snapshot must not increment Snapshots")
+		assert.Equal(t, lastSnapBefore, j.Stats().LastSnapshot, "skipped snapshot must not update LastSnapshot")
+		assert.Empty(t, reported.all(), "Close timeout must not report spurious context.Canceled OnError")
+	})
+}
+
+type slowCloseStorage struct {
+	*journal.MemStorage
+
+	holdAppend               atomic.Bool
+	holdSync                 atomic.Bool
+	syncHeld                 atomic.Bool
+	appendOnce               sync.Once
+	syncOnce                 sync.Once
+	appendEntered            chan struct{}
+	appendRelease            chan struct{}
+	syncEntered              chan struct{}
+	syncRelease              chan struct{}
+	syncCallsAfterHold       atomic.Int32
+	snapCallsAfterHold       atomic.Int32
+	appendCallsAfterSyncHold atomic.Int32
+}
+
+func (s *slowCloseStorage) AppendSegment(ctx context.Context, id uint64, data []byte) error {
+	if s.syncHeld.Load() {
+		s.appendCallsAfterSyncHold.Add(1)
+	}
+
+	if s.holdAppend.Load() {
+		s.appendOnce.Do(func() { close(s.appendEntered) })
+		<-s.appendRelease
+	}
+
+	return s.MemStorage.AppendSegment(ctx, id, data)
+}
+
+func (s *slowCloseStorage) SyncSegment(ctx context.Context, id uint64) error {
+	if s.holdAppend.Load() {
+		s.syncCallsAfterHold.Add(1)
+	}
+
+	if s.holdSync.Load() {
+		s.syncHeld.Store(true)
+		s.syncOnce.Do(func() { close(s.syncEntered) })
+		<-s.syncRelease
+	}
+
+	return s.MemStorage.SyncSegment(ctx, id)
+}
+
+func (s *slowCloseStorage) WriteSnapshot(ctx context.Context, tick uint64, data []byte) error {
+	if s.holdAppend.Load() || s.holdSync.Load() {
+		s.snapCallsAfterHold.Add(1)
+	}
+
+	return s.MemStorage.WriteSnapshot(ctx, tick, data)
 }
 
 // TestAppendRejectsOversizedFrame verifies P0-5: records exceeding the frame length limit are

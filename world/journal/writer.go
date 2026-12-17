@@ -92,39 +92,27 @@ func (w *writer) loop(ctx context.Context) {
 
 func (w *writer) runBatch(ctx context.Context, b *batch) bool {
 	j := w.j
-	r := w.run
 
 	err := w.writeLog(ctx, b)
 	w.spare, w.spareCuts, w.spareChecks = b.log[:0], b.cuts[:0], b.checks[:0]
 
 	var snapErr error
-
-	if err == nil && ctx.Err() == nil {
-		// The log is as durable as it gets, so the watermark moves now and not after the
-		// snapshot that came with the batch is stored: whoever waits for a tick to be durable
-		// does not wait for a snapshot's write as well.
-		r.synced.Store(b.seq)
-
-		if j.opts.OnDurable != nil {
-			j.opts.OnDurable()
-		}
-
-		if b.snap.has {
-			snapErr = w.writeSnapshot(ctx, b.snap)
-		}
+	if err == nil {
+		snapErr = w.afterLogWrite(ctx, b)
 	}
 
 	aborted, failErr := w.finishBatch(b, err, snapErr)
+	canceled := ctx.Err() != nil
 
 	if err != nil {
-		if !aborted {
+		if !aborted && (!canceled || !errors.Is(err, context.Canceled)) {
 			j.report(failErr)
 		}
 
 		return false
 	}
 
-	if aborted {
+	if aborted || canceled {
 		return false
 	}
 
@@ -133,6 +121,31 @@ func (w *writer) runBatch(ctx context.Context, b *batch) bool {
 	}
 
 	return true
+}
+
+func (w *writer) afterLogWrite(ctx context.Context, b *batch) error {
+	if err := ctx.Err(); err != nil {
+		if b.snap.has {
+			return err
+		}
+
+		return nil
+	}
+
+	// The log is as durable as it gets, so the watermark moves now and not after the
+	// snapshot that came with the batch is stored: whoever waits for a tick to be durable
+	// does not wait for a snapshot's write as well.
+	w.run.synced.Store(b.seq)
+
+	if w.j.opts.OnDurable != nil {
+		w.j.opts.OnDurable()
+	}
+
+	if b.snap.has {
+		return w.writeSnapshot(ctx, b.snap)
+	}
+
+	return nil
 }
 
 func (w *writer) finishBatch(b *batch, err, snapErr error) (bool, error) {
@@ -299,6 +312,10 @@ func (w *writer) appendLog(parent context.Context, data []byte) error {
 		return nil
 	}
 
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
 	ctx, cancel := w.j.ioContextIn(parent)
 	defer cancel()
 
@@ -315,6 +332,10 @@ func (w *writer) appendLog(parent context.Context, data []byte) error {
 func (w *writer) sync(parent context.Context) error {
 	if !w.dirty {
 		return nil
+	}
+
+	if err := parent.Err(); err != nil {
+		return err
 	}
 
 	ctx, cancel := w.j.ioContextIn(parent)
