@@ -78,6 +78,10 @@ const reconnectWait = time.Second
 // invalidNATSURL replaces a NATS URL that cannot be parsed, since the raw string may hold credentials.
 const invalidNATSURL = "<invalid NATS URL>"
 
+// errInvalidNATSURL replaces any [*url.Error] so neither the raw URL nor its inner error
+// (which can echo password fragments on malformed URLs) can surface in logs or error text.
+var errInvalidNATSURL = errors.New("invalid NATS URL")
+
 // Project resolves the address namespace shared by the systems and the link.
 func Project() string {
 	if project := os.Getenv("WORLD_PROJECT"); project != "" {
@@ -209,37 +213,10 @@ func (l *Link) Recovered(shard *world.World, history uint64, durable world.TickN
 
 	safeURL := redactNATSURL(rawURL)
 	log := l.opts.Log
-	loggedURL := func(nc *nats.Conn) string {
-		if nc != nil {
-			if connected := redactNATSServerURL(nc.ConnectedUrl()); connected != "" {
-				return connected
-			}
-		}
-
-		return safeURL
-	}
 
 	// The connection is made in the background and remade whenever it is lost: the link holds
 	// what it could not publish and tries again.
-	conn, err := nats.Connect(rawURL,
-		nats.Name(string(l.opts.Address)),
-		nats.MaxReconnects(-1),
-		nats.ReconnectWait(reconnectWait),
-		nats.RetryOnFailedConnect(true),
-		nats.ConnectHandler(func(nc *nats.Conn) {
-			log.Info().Str("url", loggedURL(nc)).Msg("connected to NATS")
-		}),
-		nats.ReconnectHandler(func(nc *nats.Conn) {
-			log.Info().Str("url", loggedURL(nc)).Msg("reconnected to NATS")
-		}),
-		nats.DisconnectErrHandler(func(nc *nats.Conn, err error) {
-			// A connection that the link closed itself reports no error.
-			if err != nil {
-				log.Warn().Err(err).Str("url", loggedURL(nc)).
-					Msg("disconnected from NATS; posted messages wait in the outbox")
-			}
-		}),
-	)
+	conn, err := nats.Connect(rawURL, l.natsOptions(safeURL)...)
 	if err != nil {
 		return fmt.Errorf("shardlink: connect to NATS at %s: %w", safeURL, sanitizeURLError(err))
 	}
@@ -364,10 +341,46 @@ func (l *Link) Drop(to world.Address) error {
 	return nil
 }
 
-// sanitizeURLError strips raw URLs from [*url.Error] so embedded credentials cannot surface in error text.
+// natsOptions builds the nats.Connect options for the link, redacting any credentials from
+// URLs and URL errors logged by connection lifecycle handlers.
+func (l *Link) natsOptions(safeURL string) []nats.Option {
+	log := l.opts.Log
+	loggedURL := func(nc *nats.Conn) string {
+		if nc != nil {
+			if connected := redactNATSServerURL(nc.ConnectedUrl()); connected != "" {
+				return connected
+			}
+		}
+
+		return safeURL
+	}
+
+	return []nats.Option{
+		nats.Name(string(l.opts.Address)),
+		nats.MaxReconnects(-1),
+		nats.ReconnectWait(reconnectWait),
+		nats.RetryOnFailedConnect(true),
+		nats.ConnectHandler(func(nc *nats.Conn) {
+			log.Info().Str("url", loggedURL(nc)).Msg("connected to NATS")
+		}),
+		nats.ReconnectHandler(func(nc *nats.Conn) {
+			log.Info().Str("url", loggedURL(nc)).Msg("reconnected to NATS")
+		}),
+		nats.DisconnectErrHandler(func(nc *nats.Conn, err error) {
+			// A connection that the link closed itself reports no error.
+			if err != nil {
+				log.Warn().Err(sanitizeURLError(err)).Str("url", loggedURL(nc)).
+					Msg("disconnected from NATS; posted messages wait in the outbox")
+			}
+		}),
+	}
+}
+
+// sanitizeURLError replaces any [*url.Error] with a fixed error so neither raw URLs nor inner
+// parse errors (which may echo password fragments) can surface in error text.
 func sanitizeURLError(err error) error {
-	if urlErr, ok := errors.AsType[*url.Error](err); ok {
-		return &url.Error{Op: urlErr.Op, URL: redactNATSServerURL(urlErr.URL), Err: urlErr.Err}
+	if _, ok := errors.AsType[*url.Error](err); ok {
+		return errInvalidNATSURL
 	}
 
 	return err
@@ -403,7 +416,7 @@ func redactNATSServerURL(s string) string {
 	}
 
 	u, err := url.Parse(s)
-	if err != nil || u.Opaque != "" || u.Host == "" {
+	if err != nil || u.Opaque != "" || u.Host == "" || u.Fragment != "" {
 		return invalidNATSURL
 	}
 
