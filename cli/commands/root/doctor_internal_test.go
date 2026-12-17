@@ -3,8 +3,10 @@ package root
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,4 +87,49 @@ func TestRunDoctor_MissingDependencyPrintsAndExitsFailed(t *testing.T) {
 	assert.Contains(t, out.String(), "ok   Present")
 	assert.Contains(t, out.String(), "fail Missing")
 	assert.Contains(t, out.String(), "install missing")
+}
+
+func TestRunDoctor_TimedOutDependencyReportsTimeoutInsteadOfInstallHelp(t *testing.T) {
+	t.Parallel()
+
+	slowGo := dependency.Dependency{
+		Name:    "Go",
+		Help:    "Go is required... install Go",
+		Timeout: 50 * time.Millisecond,
+		CmdFactory: func(c context.Context) *exec.Cmd {
+			return exec.CommandContext(c, "sleep", "10")
+		},
+	}
+
+	t.Run("text", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		err := runDoctor(t.Context(), &out, false, slowGo)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.True(t, clierr.IsSilent(err))
+		assert.Equal(t, clierr.ExitFailed, clierr.ExitCode(err))
+		assert.Contains(t, out.String(), "fail Go")
+		assert.Contains(t, out.String(), "timed out")
+		assert.NotContains(t, out.String(), "install Go")
+	})
+
+	t.Run("json", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		err := runDoctor(t.Context(), &out, true, slowGo)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+
+		var got []dependencyResult
+		require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+		require.Len(t, got, 1)
+		assert.Equal(t, "Go", got[0].Name)
+		assert.False(t, got[0].OK)
+		assert.True(t, got[0].TimedOut)
+		assert.Contains(t, got[0].Hint, "timed out")
+		assert.NotContains(t, got[0].Hint, "install Go")
+	})
 }

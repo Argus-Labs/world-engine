@@ -3,6 +3,7 @@ package dependency
 import (
 	"context"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -254,4 +255,60 @@ func TestCheck_CanceledMidRunSurfacesCancellation(t *testing.T) {
 	err := Check(ctx, deps...)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.False(t, thirdCalled)
+}
+
+func TestGoDependencySetsGOTOOLCHAINLocal(t *testing.T) {
+	t.Setenv("GOTOOLCHAIN", "auto")
+
+	cmd := Go.CmdFactory(t.Context())
+	last := ""
+
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, "GOTOOLCHAIN=") {
+			last = kv
+		}
+	}
+
+	assert.Equal(t, "GOTOOLCHAIN=local", last)
+}
+
+func TestCheckAll_TimedOutStatusReportsTimeoutHint(t *testing.T) {
+	t.Parallel()
+
+	dep := Dependency{
+		Name:    "Go",
+		Help:    "Go is required... install Go",
+		Timeout: 50 * time.Millisecond,
+		CmdFactory: func(ctx context.Context) *exec.Cmd {
+			return exec.CommandContext(ctx, "sleep", "10")
+		},
+	}
+
+	statuses, err := CheckAll(t.Context(), dep)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Len(t, statuses, 1)
+	assert.False(t, statuses[0].Installed)
+	assert.True(t, statuses[0].TimedOut())
+	assert.Contains(t, statuses[0].Hint(), "timed out")
+	assert.NotContains(t, statuses[0].Hint(), "install Go")
+}
+
+func TestCheck_RespectsParentContextCancellationBeforeInternalTimeout(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	dep := Dependency{
+		Name:    "slow-cmd",
+		Timeout: 10 * time.Second,
+		CmdFactory: func(c context.Context) *exec.Cmd {
+			return exec.CommandContext(c, "sleep", "10")
+		},
+	}
+
+	start := time.Now()
+	err := dep.Check(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 2*time.Second, "must derive from parent ctx, not wait internal timeout")
 }

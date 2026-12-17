@@ -25,8 +25,14 @@ var (
 Learn how to install Git: https://github.com/git-guides/install-git`,
 	}
 	Go = Dependency{
-		Name:       "Go",
-		CmdFactory: func(ctx context.Context) *exec.Cmd { return exec.CommandContext(ctx, "go", "version") },
+		Name: "Go",
+		CmdFactory: func(ctx context.Context) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, "go", "version")
+			// Never trigger an automatic Go toolchain download during a fast version probe.
+			cmd.Env = append(cmd.Environ(), "GOTOOLCHAIN=local")
+
+			return cmd
+		},
 		Help: `Go is required to build and run World Engine game shards.
 Learn how to install Go: https://go.dev/doc/install`,
 	}
@@ -48,17 +54,48 @@ type Dependency struct {
 	Name       string
 	CmdFactory CmdFactory
 	Help       string
+	// Timeout overrides the default probe timeout when positive.
+	Timeout time.Duration
 }
 
-// Status pairs a Dependency with whether its check succeeded.
+func (d Dependency) timeout() time.Duration {
+	if d.Timeout > 0 {
+		return d.Timeout
+	}
+
+	return checkTimeout
+}
+
+// Status pairs a Dependency with whether its check succeeded and any failure error.
 type Status struct {
 	Dependency
 
 	Installed bool
+	Err       error
+}
+
+// TimedOut reports whether the dependency probe exceeded its internal timeout.
+func (s Status) TimedOut() bool {
+	return errors.Is(s.Err, context.DeadlineExceeded)
+}
+
+// Hint returns user-facing guidance for a failed dependency check. When the probe
+// timed out it explains the timeout rather than telling the user to install the tool.
+func (s Status) Hint() string {
+	if s.Installed {
+		return ""
+	}
+
+	if s.TimedOut() {
+		return fmt.Sprintf("Check for %s timed out after %s; verify it is responsive and not stalled.",
+			s.Name, s.timeout())
+	}
+
+	return s.Help
 }
 
 func (d Dependency) Check(ctx context.Context) error {
-	return d.checkWithTimeout(ctx, checkTimeout)
+	return d.checkWithTimeout(ctx, d.timeout())
 }
 
 func (d Dependency) checkWithTimeout(ctx context.Context, timeout time.Duration) error {
@@ -123,6 +160,7 @@ func CheckAll(ctx context.Context, deps ...Dependency) ([]Status, error) {
 		statuses = append(statuses, Status{
 			Dependency: dep,
 			Installed:  err == nil,
+			Err:        err,
 		})
 		errs = errors.Join(errs, err)
 	}

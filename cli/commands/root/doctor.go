@@ -18,9 +18,10 @@ type DoctorCmd struct {
 }
 
 type dependencyResult struct {
-	Name string `json:"name"`
-	OK   bool   `json:"ok"`
-	Hint string `json:"hint,omitempty"`
+	Name     string `json:"name"`
+	OK       bool   `json:"ok"`
+	TimedOut bool   `json:"timedOut,omitempty"`
+	Hint     string `json:"hint,omitempty"`
 }
 
 func (c *DoctorCmd) Run(ctx context.Context) error {
@@ -42,12 +43,12 @@ func runDoctor(ctx context.Context, out io.Writer, jsonOut bool, deps ...depende
 
 	results := make([]dependencyResult, len(statuses))
 	for i, s := range statuses {
-		result := dependencyResult{Name: s.Name, OK: s.Installed}
-		if !s.Installed {
-			result.Hint = s.Help
+		results[i] = dependencyResult{
+			Name:     s.Name,
+			OK:       s.Installed,
+			TimedOut: s.TimedOut(),
+			Hint:     s.Hint(),
 		}
-
-		results[i] = result
 	}
 
 	if jsonOut {
