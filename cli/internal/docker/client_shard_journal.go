@@ -33,6 +33,11 @@ var ErrNoShardJournal = errors.New("the shard container keeps no journal volume"
 // or the caller gave up on it.
 const shardModeRemoveTimeout = 30 * time.Second
 
+// shardModeCopyDrainTimeout bounds waiting for stdcopy.StdCopy to unwind on cancellation or error
+// after the container is removed and the attached stream is closed, so a blocked stdout/stderr
+// writer (such as a stalled pager pipe) cannot hang Ctrl-C.
+const shardModeCopyDrainTimeout = 2 * time.Second
+
 // ShardJournal is the journal `world start` keeps for one shard instance, in the instance's
 // volume, and what last ran on it: the image of the instance's container, under the
 // container's environment.
@@ -158,8 +163,15 @@ func runShardMode(
 
 	id := created.ID
 
+	var (
+		attached     client.ContainerAttachResult
+		attachedOpen bool
+		copyDone     chan struct{}
+	)
+
 	defer func() {
-		// The caller's context may be gone: the container goes all the same.
+		// Remove the container before draining output so a stalled stdout/stderr writer
+		// cannot block cleanup or leak the replay container.
 		removeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shardModeRemoveTimeout)
 		defer cancel()
 
@@ -167,25 +179,32 @@ func runShardMode(
 		if removeErr != nil && !cerrdefs.IsNotFound(removeErr) {
 			err = errors.Join(err, fmt.Errorf("remove the %s container %s: %w", mode, id, removeErr))
 		}
+
+		if attachedOpen {
+			attached.Close()
+		}
+
+		drainShardModeOutput(copyDone, err == nil && ctx.Err() == nil)
 	}()
 
 	// Attached and waited on before it starts, so that neither its first lines nor its exit are
 	// missed.
-	attached, err := api.ContainerAttach(ctx, id, client.ContainerAttachOptions{
+	attached, err = api.ContainerAttach(ctx, id, client.ContainerAttachOptions{
 		Stream: true, Stdout: true, Stderr: true,
 	})
 	if err != nil {
 		return fmt.Errorf("attach to the %s container: %w", mode, err)
 	}
 
+	attachedOpen = true
+
 	wait := api.ContainerWait(ctx, id, client.ContainerWaitOptions{Condition: container.WaitConditionNextExit})
 
 	if _, err := api.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
-		attached.Close()
 		return fmt.Errorf("start the %s container of %s: %w", mode, j.ImageName, err)
 	}
 
-	copyDone := make(chan struct{})
+	copyDone = make(chan struct{})
 
 	var copyErr error
 
@@ -193,13 +212,6 @@ func runShardMode(
 		defer close(copyDone)
 
 		_, copyErr = stdcopy.StdCopy(stdout, stderr, attached.Reader)
-	}()
-
-	// Close the attached stream and join the demux goroutine before returning on any path so
-	// callers can safely inspect stdout/stderr buffers without racing against stdcopy.
-	defer func() {
-		attached.Close()
-		<-copyDone
 	}()
 
 	var status int64
@@ -230,4 +242,26 @@ func runShardMode(
 	}
 
 	return nil
+}
+
+// drainShardModeOutput waits for stdcopy.StdCopy to exit. On normal completion it joins
+// unconditionally so callers reading stdout/stderr buffers never race; on cancellation or error
+// it bounds the wait so a blocked stdout/stderr writer cannot hang cleanup.
+func drainShardModeOutput(copyDone <-chan struct{}, waitUnbounded bool) {
+	if copyDone == nil {
+		return
+	}
+
+	if waitUnbounded {
+		<-copyDone
+		return
+	}
+
+	timer := time.NewTimer(shardModeCopyDrainTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-copyDone:
+	case <-timer.C:
+	}
 }
