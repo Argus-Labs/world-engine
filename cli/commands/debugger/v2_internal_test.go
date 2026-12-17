@@ -2,6 +2,7 @@ package debugger
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/alecthomas/kong"
@@ -33,7 +34,7 @@ func TestDebugFlags(t *testing.T) {
 	// With no flags the live commands target world dev, and a step is one tick.
 	cmd, err := parse(t, "step")
 	require.NoError(t, err)
-	assert.Equal(t, Connection{Protocol: "auto"}, cmd.Step.Connection)
+	assert.Equal(t, Endpoint{}, cmd.Step.Endpoint)
 	assert.Equal(t, uint32(1), cmd.Step.count())
 	assert.Empty(t, cmd.Step.Instances)
 
@@ -44,28 +45,23 @@ func TestDebugFlags(t *testing.T) {
 		"http://127.0.0.1:5001",
 		"--token",
 		"s3cret",
-		"--protocol",
-		"v2",
 		"--ticks",
 		"40",
 	)
 	require.NoError(t, err)
 	assert.Equal(
 		t,
-		Connection{URL: "http://127.0.0.1:5001", Token: "s3cret", Protocol: "v2"},
-		cmd.Step.Connection,
+		Endpoint{URL: "http://127.0.0.1:5001", Token: "s3cret"},
+		cmd.Step.Endpoint,
 	)
 	assert.Equal(t, uint32(40), cmd.Step.count())
 	assert.Empty(t, cmd.Step.Instances)
 
-	// Every command takes the connection flags.
+	// Every command takes the endpoint flags.
 	for _, verb := range []string{"pause", "resume", "reset"} {
-		_, err = parse(t, verb, "--url", "http://127.0.0.1:5000", "--token", "s3cret", "--protocol", "v1")
+		_, err = parse(t, verb, "--url", "http://127.0.0.1:5001", "--token", "s3cret")
 		require.NoError(t, err, verb)
 	}
-
-	_, err = parse(t, "pause", "--protocol", "v3")
-	require.ErrorContains(t, err, `--protocol must be one of "auto","v1","v2"`)
 }
 
 func TestConnectionTargets(t *testing.T) {
@@ -91,12 +87,10 @@ func TestConnectionTargets(t *testing.T) {
 	// Without a URL the shards are the ones world.toml declares.
 	_, err = noContainers.targets(t.Context())
 	require.ErrorContains(t, err, "world.toml")
-
-	require.ErrorContains(t, (&Connection{Protocol: "v3"}).run(t.Context(), "pause", debug.Pause), "protocol must be")
 }
 
-// TestDebugCommandsOnAV2Shard: `world pause|step|resume|reset --url` drive a shard on the
-// new runtime at its management listener, which the command finds out by asking it.
+// TestDebugCommandsOnAV2Shard verifies that `world pause|step|resume|reset --url` drive a World
+// shard at its management listener.
 func TestDebugCommandsOnAV2Shard(t *testing.T) {
 	t.Parallel()
 
@@ -124,7 +118,7 @@ func TestDebugCommandsOnAV2Shard(t *testing.T) {
 	assert.Equal(t, at+40, stepped)
 	assert.True(t, paused)
 
-	one := parsed("step", "--protocol", "v2").Step
+	one := parsed("step").Step
 	require.NoError(t, one.run(ctx, "step", debug.StepTicks(one.count())))
 
 	stepped, _ = shard.Tick()
@@ -142,23 +136,11 @@ func TestDebugCommandsOnAV2Shard(t *testing.T) {
 	running, paused := shard.Tick()
 	assert.False(t, paused)
 	shard.WaitForTick(running + 5)
-
-	// Forced to the first Cardinal's service, which this shard does not serve, the command fails.
-	wrong := parsed("pause", "--protocol", "v1").Pause
-	require.ErrorContains(
-		t,
-		wrong.run(ctx, "pause", debug.Pause),
-		"1 of 1 instance(s) failed to pause",
-	)
-
-	_, paused = shard.Tick()
-	assert.False(t, paused)
 }
 
-// TestDebugCommandsOnTheManagementListener: `world pause --url` reaches a shard on the new
-// runtime at its management listener and not at the address players reach, and takes the
-// listener's token from --token or from WORLD_MANAGEMENT_TOKEN; without it the shard refuses
-// it. Not parallel: it sets the variable.
+// TestDebugCommandsOnTheManagementListener verifies that `world pause --url` reaches a World shard
+// at its management listener and not at the player address, and takes the listener's token from
+// --token or WORLD_MANAGEMENT_TOKEN. Not parallel: it sets the variable.
 func TestDebugCommandsOnTheManagementListener(t *testing.T) {
 	t.Setenv(shardclient.TokenEnv, "")
 
@@ -209,9 +191,8 @@ func TestDebugCommandsOnTheManagementListener(t *testing.T) {
 	require.True(t, paused())
 }
 
-// TestDebugCommandsOnAWorldsShard: with --docker the CLI reaches an instance of the
-// world at the management listener its container publishes, with the token the container keeps,
-// and not through the edge, which a shard on the new runtime serves no debug service on.
+// TestDebugCommandsOnAWorldsShard verifies that with --docker the CLI reaches an instance at the
+// management listener its container publishes, with the container's token.
 func TestDebugCommandsOnAWorldsShard(t *testing.T) {
 	t.Setenv(shardclient.TokenEnv, "")
 
@@ -223,9 +204,8 @@ project = "demo"
 id = "game"
 `))
 
-	world := Connection{
-		Docker:   true,
-		Protocol: "auto",
+	world := Endpoint{
+		Docker: true,
 		management: func(_ context.Context, project, instance string) (shardclient.Management, error) {
 			require.Equal(t, "demo", project)
 			require.Equal(t, "game", instance)
@@ -246,9 +226,9 @@ id = "game"
 	require.False(t, paused)
 }
 
-// TestDebugOfAWorldsShardSaysWhyNothingAnswers: an instance whose management listener does not
-// answer, a shard that binds none without WORLD_DEBUG, is asked at its edge address as the
-// first Cardinal's, and when that serves no debug service either the error says both.
+// TestDebugOfAWorldsShardSaysWhyNothingAnswers verifies that failures on a Docker instance's
+// management listener explain the cause without leaking the bearer token, and that a container
+// without a published management listener tells the operator to restart with this CLI.
 func TestDebugOfAWorldsShardSaysWhyNothingAnswers(t *testing.T) {
 	t.Parallel()
 
@@ -259,20 +239,35 @@ func TestDebugOfAWorldsShardSaysWhyNothingAnswers(t *testing.T) {
 	closed.Stop()
 
 	at := shardclient.Management{URL: closed.ManagementURL, Token: "s3cr3t-token"}
-	client := debug.DialInstance(at, shard.URL, debug.ProtocolAuto)
+	ep := Endpoint{Docker: true}
 
-	_, err := debug.Pause(t.Context(), client, "game")
-	require.ErrorContains(t, err, "the shard serves no debug service: its management listener at "+closed.ManagementURL)
-	require.ErrorContains(t, err, "WORLD_DEBUG=true")
-	assert.NotContains(t, err.Error(), at.Token, "an error prints no token")
+	results := ep.runTargets(t.Context(), []debugTarget{
+		{instanceID: "game", url: at.URL, at: at, api: shard.URL},
+	}, debug.Pause)
+	require.Len(t, results, 1)
+	require.False(t, results[0].OK)
+	assert.Contains(t, results[0].Message, strings.TrimPrefix(closed.ManagementURL, "http://"))
+	assert.NotContains(t, results[0].Message, at.Token, "an error prints no token")
 
-	// A container from before the listener was published: the edge address alone.
-	_, err = debug.Pause(
-		t.Context(),
-		debug.DialInstance(shardclient.Management{}, shard.URL, debug.ProtocolAuto),
-		"game",
-	)
-	require.ErrorContains(t, err, "its container publishes no management listener")
+	// Pointed at the player address, which answers 404: explain where DebugService lives.
+	playerAt := shardclient.Management{URL: shard.URL, Token: "s3cr3t-token"}
+	results = ep.runTargets(t.Context(), []debugTarget{
+		{instanceID: "game", url: playerAt.URL, at: playerAt, api: shard.URL},
+	}, debug.Pause)
+	require.Len(t, results, 1)
+	require.False(t, results[0].OK)
+	assert.Contains(t, results[0].Message, "serves no debug service")
+	assert.Contains(t, results[0].Message, "WORLD_DEBUG=true")
+	assert.NotContains(t, results[0].Message, playerAt.Token, "an error prints no token")
+
+	// A container from before the listener was published: no management listener URL.
+	results = ep.runTargets(t.Context(), []debugTarget{
+		{instanceID: "game", url: shard.URL, api: shard.URL},
+	}, debug.Pause)
+	require.Len(t, results, 1)
+	require.False(t, results[0].OK)
+	assert.Contains(t, results[0].Message, "no management listener")
+	assert.Contains(t, results[0].Message, "start the world again with this CLI")
 
 	_, paused := shard.Tick()
 	assert.False(t, paused)

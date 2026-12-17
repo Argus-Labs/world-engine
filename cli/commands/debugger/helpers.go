@@ -33,8 +33,7 @@ type debugTarget struct {
 	// not, or the URL --url gave.
 	url string
 	// at and api are set for an instance of the world: its management listener with the token its
-	// container keeps, and its address through the edge, where a shard of the first Cardinal
-	// serves the service.
+	// container keeps, and its player API address through the edge.
 	at  shardclient.Management
 	api string
 }
@@ -43,8 +42,8 @@ type debugTarget struct {
 type managementLookup func(ctx context.Context, project, instance string) (shardclient.Management, error)
 
 // resolveTargets pairs selected instances with where their DebugService answers. An instance
-// whose management listener lookup cannot find (no container, or one an older CLI created) is
-// asked at its edge address only.
+// whose management listener lookup cannot find (no container, or one an older CLI created) has an
+// empty at.URL so callers can report that no management listener is published.
 func resolveTargets(
 	ctx context.Context, dir string, instanceIDs []string, lookup managementLookup,
 ) ([]debugTarget, error) {
@@ -99,13 +98,6 @@ func resolveTargets(
 	}
 
 	return targets, nil
-}
-
-// Connection selects the protocol used by the tick controls.
-type Connection struct {
-	Endpoint `embed:"" set:"dockerScope=Use every Docker instance in this project"`
-
-	Protocol string `help:"Debug protocol (v1 for Cardinal)" default:"auto" enum:"auto,v1,v2"`
 }
 
 // Endpoint selects a management listener or the Docker project's instances.
@@ -256,26 +248,20 @@ type targetResult struct {
 }
 
 // run runs action in parallel on the command's shards and reports results in target order.
-func (c *Connection) run(ctx context.Context, verb string, action debug.Action) error {
-	protocol, err := debug.ParseProtocol(c.Protocol)
-	if err != nil {
-		return err
-	}
-
+func (c *Endpoint) run(ctx context.Context, verb string, action debug.Action) error {
 	targets, err := c.targets(ctx)
 	if err != nil {
 		return err
 	}
 
-	results := c.runTargets(ctx, targets, protocol, action)
+	results := c.runTargets(ctx, targets, action)
 
 	return c.reportResults(results, verb)
 }
 
-func (c *Connection) runTargets(
+func (c *Endpoint) runTargets(
 	ctx context.Context,
 	targets []debugTarget,
-	protocol debug.Protocol,
 	action debug.Action,
 ) []targetResult {
 	results := make([]targetResult, len(targets))
@@ -283,13 +269,25 @@ func (c *Connection) runTargets(
 	var wg sync.WaitGroup
 	for i, target := range targets {
 		wg.Go(func() {
-			client := debug.Dial(shardclient.Management{URL: target.url, Token: c.Token}, protocol)
-			if target.api != "" {
-				// An instance of the world: the token is its container's.
-				client = debug.DialInstance(target.at, target.api, protocol)
+			if target.api != "" && target.at.URL == "" {
+				outcome := debug.Result{
+					Message: fmt.Sprintf(
+						"instance %q has no management listener; start the world again with this CLI",
+						target.instanceID,
+					),
+				}
+				results[i] = targetResult{Result: outcome, Instance: target.instanceID}
+
+				return
 			}
 
-			outcome, err := action(ctx, client, target.instanceID)
+			at := shardclient.Management{URL: target.url, Token: c.Token}
+			if target.api != "" {
+				// An instance of the world: the token is its container's.
+				at = target.at
+			}
+
+			outcome, err := action(ctx, at.Debug(), target.instanceID)
 			if err != nil {
 				outcome.Message = c.managementError(err).Error()
 			}
@@ -303,7 +301,7 @@ func (c *Connection) runTargets(
 	return results
 }
 
-func (c *Connection) reportResults(results []targetResult, verb string) error {
+func (c *Endpoint) reportResults(results []targetResult, verb string) error {
 	if c.JSON {
 		if err := json.NewEncoder(os.Stdout).Encode(results); err != nil {
 			return err

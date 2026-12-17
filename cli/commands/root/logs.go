@@ -10,8 +10,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/key"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
-
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
@@ -176,7 +174,7 @@ func runShardLogSelectionLoop(
 			continue
 		}
 
-		streamer, reloadFn, extras := dispatchLogTarget(rt, cfg, sel, onReload)
+		streamer, reloadFn, extras := dispatchLogTarget(rt, sel, onReload)
 
 		err = logtail.Run(ctx, streamer, reloadFn, extras)
 		if err != nil {
@@ -233,7 +231,6 @@ func handleReloadHotkey(
 // selected instance.
 func dispatchLogTarget(
 	rt *local.Runtime,
-	cfg *service.Config,
 	sel *logTarget,
 	onReload func(ctx context.Context, instanceIDs []string, purge bool) error,
 ) (logtail.StreamFn, func(context.Context, bool) error, []logtail.ExtraAction) {
@@ -272,41 +269,47 @@ func dispatchLogTarget(
 		return onReload(rctx, instanceIDsForReload, purge)
 	}
 
-	return streamer, reloadFn, debugActions(rt, cfg, sel)
+	return streamer, reloadFn, debugActions(rt, sel)
 }
 
-func debugActions(rt *local.Runtime, cfg *service.Config, sel *logTarget) []logtail.ExtraAction {
+func debugActions(rt *local.Runtime, sel *logTarget) []logtail.ExtraAction {
 	if sel == nil {
 		// There is no single instance to control when tailing all shards.
 		return nil
 	}
 
-	instance := sel.Instance
-	api := local.ShardAPIURL(cfg.WorldToml.Project, instance)
-
 	// Every key reads the instance's management listener and token from its container again: a
 	// reload recreates the container, with the token of the run that reloads it.
-	return debugActionsAt(func(ctx context.Context) cardinalv1connect.DebugServiceClient {
-		at, err := rt.ShardManagement(ctx, instance)
-		if err != nil {
-			at = shardclient.Management{}
-		}
-
-		return debug.DialInstance(at, api, debug.ProtocolAuto)
-	}, instance)
+	return debugActionsAt(rt.ShardManagement, sel.Instance)
 }
 
-// debugActionsAt returns the tail view's debug hotkeys for a shard instance, whose debug service
-// dial returns a client of. Each key asks the shard which debug service it speaks: the hotkeys
-// drive both World and legacy Cardinal shards, just like the live commands.
+// debugActionsAt returns the tail view's debug hotkeys for a shard instance, looking up its
+// management listener on each press.
 func debugActionsAt(
-	dial func(ctx context.Context) cardinalv1connect.DebugServiceClient, instance string,
+	lookup func(ctx context.Context, instance string) (shardclient.Management, error),
+	instance string,
 ) []logtail.ExtraAction {
 	bind := func(digit, label string, action debug.Action) logtail.ExtraAction {
 		return logtail.ExtraAction{
 			Binding: key.NewBinding(key.WithKeys(digit), key.WithHelp(digit, label)),
 			Run: func(ctx context.Context) (string, error) {
-				result, err := action(ctx, dial(ctx), instance)
+				at, err := lookup(ctx, instance)
+				if err != nil {
+					return "", fmt.Errorf(
+						"instance %q has no management listener; start the world again with this CLI: %w",
+						instance, err,
+					)
+				}
+
+				if at.URL == "" {
+					return "", fmt.Errorf(
+						"instance %q has no management listener; start the world again with this CLI",
+						instance,
+					)
+				}
+
+				result, err := action(ctx, at.Debug(), instance)
+
 				return result.Message, err
 			},
 		}

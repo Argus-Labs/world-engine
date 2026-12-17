@@ -9,11 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/edge"
@@ -77,17 +74,17 @@ func TestTheEdgeCarriesAShardOnTheWorldHost(t *testing.T) {
 	assert.Equal(t, "game.CreatePlayer", name)
 	assert.True(t, reply.OK(), "reply %s: %s", reply.CodeName(), reply.Message)
 
-	// The debug client asks the shard which service it speaks.
-	dbg := debug.Dial(shard.Management(), debug.ProtocolAuto)
+	// The debug service is reached on the shard's management listener.
+	dbg := shard.Management().Debug()
 
-	_, err = dbg.Pause(t.Context(), connect.NewRequest(&cardinalv1.PauseRequest{}))
+	_, err = debug.Pause(t.Context(), dbg, "game")
 	require.NoError(t, err)
 
 	_, paused, err := client.Status(t.Context())
 	require.NoError(t, err)
 	assert.True(t, paused)
 
-	_, err = dbg.Resume(t.Context(), connect.NewRequest(&cardinalv1.ResumeRequest{}))
+	_, err = debug.Resume(t.Context(), dbg, "game")
 	require.NoError(t, err)
 
 	_, paused, err = client.Status(t.Context())

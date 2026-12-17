@@ -2,14 +2,14 @@ package root
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
-
-	"github.com/argus-labs/world-engine/cli/internal/debug"
+	"github.com/argus-labs/world-engine/cli/internal/local"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 )
 
@@ -21,8 +21,10 @@ func TestDebugHotkeysOnAShardOnTheWorldHost(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{ManagementToken: "c0nta1ner"})
-	actions := debugActionsAt(func(context.Context) cardinalv1connect.DebugServiceClient {
-		return debug.DialInstance(shard.Management(), shard.URL, debug.ProtocolAuto)
+	actions := debugActionsAt(func(_ context.Context, instance string) (shardclient.Management, error) {
+		assert.Equal(t, "game", instance)
+
+		return shard.Management(), nil
 	}, "game")
 
 	run := func(label string) (string, error) {
@@ -63,4 +65,35 @@ func TestDebugHotkeysOnAShardOnTheWorldHost(t *testing.T) {
 
 	_, paused = shard.Tick()
 	assert.False(t, paused)
+}
+
+func TestDebugHotkeysReportMissingManagementListener(t *testing.T) {
+	t.Parallel()
+
+	// Lookup error surfaces with restart guidance and preserves the cause.
+	cause := errors.New("container missing")
+	errored := debugActionsAt(func(context.Context, string) (shardclient.Management, error) {
+		return shardclient.Management{}, cause
+	}, "game")
+	_, err := errored[0].Run(t.Context())
+	require.ErrorIs(t, err, cause)
+	require.ErrorContains(t, err, `instance "game" has no management listener`)
+	require.ErrorContains(t, err, "start the world again with this CLI")
+
+	// Empty management URL also reports restart guidance without dialing.
+	empty := debugActionsAt(func(context.Context, string) (shardclient.Management, error) {
+		return shardclient.Management{}, nil
+	}, "game")
+	_, err = empty[0].Run(t.Context())
+	require.ErrorContains(t, err, `instance "game" has no management listener`)
+	require.ErrorContains(t, err, "start the world again with this CLI")
+
+	// Tailing all shards has no single target to control; a single shard gets all 4 hotkeys.
+	var rt local.Runtime
+	assert.Nil(t, debugActions(&rt, nil))
+
+	streamer, reloadFn, extras := dispatchLogTarget(&rt, &logTarget{Instance: "game"}, nil)
+	assert.NotNil(t, streamer)
+	assert.NotNil(t, reloadFn)
+	assert.Len(t, extras, 4)
 }
