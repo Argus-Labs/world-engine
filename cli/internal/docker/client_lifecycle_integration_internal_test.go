@@ -122,7 +122,7 @@ func TestWaitForReady_CrashLoopRealDaemon(t *testing.T) {
 
 			startAt := time.Now()
 
-			require.NoError(t, dc.startContainer(ctx, svc, false), "start container")
+			require.NoError(t, dc.startContainer(ctx, svc), "start container")
 			t.Logf("startContainer took %s", time.Since(startAt))
 
 			start := time.Now()
