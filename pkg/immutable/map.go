@@ -645,13 +645,8 @@ func (m *Map[K, V]) UnmarshalJSON(data []byte) error {
 		}
 	}
 
-	tok, err := dec.Token()
-	if err != nil {
+	if _, err := dec.Token(); err != nil {
 		return fmt.Errorf("failed to decode immutable map end: %w", err)
-	}
-
-	if tok != json.Delim('}') {
-		return fmt.Errorf("immutable map: expected closing brace, got %v", tok)
 	}
 
 	decoded, err := sortedMap(entries)

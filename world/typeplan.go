@@ -72,7 +72,6 @@ func (b *planBuilder) plan(t reflect.Type) (*typePlan, error) {
 	b.plans[t] = p
 
 	if err := b.collect(p, t, 0); err != nil {
-		delete(b.plans, t)
 		return nil, err
 	}
 
