@@ -326,10 +326,7 @@ func (h *Server) openSessions() error {
 		return err
 	}
 
-	budget := h.opts.shutdownBudget()
-
 	sessions := h.opts.Sessions
-	sessions.TeardownGrace = budget.teardownGrace
 	sessions.Catalog = h.catalog
 	sessions.Builder = h.builder
 	sessions.Authenticator = h.opts.Authenticator

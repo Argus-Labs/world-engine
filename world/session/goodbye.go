@@ -384,7 +384,7 @@ func (s *Server) farewell(
 func (s *Server) goodbyeWait(sess *session) time.Duration {
 	wait := s.opts.GoodbyeWait
 	if wait > 0 && (sess.buffered() > 0 || errors.Is(context.Cause(sess.ctx), errClosing)) {
-		return min(wait, s.opts.TeardownGrace)
+		return min(wait, s.teardownGrace())
 	}
 
 	return wait

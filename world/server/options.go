@@ -559,8 +559,9 @@ type shutdownBudget struct {
 	drain time.Duration
 	// teardown is the end of the drain, after the sessions still writing are cut off.
 	teardown time.Duration
-	// teardownGrace is the effective write-teardown grace passed to session.Server, clamped to
-	// leave room inside teardown for handlers and the HTTP server to close within drain.
+	// teardownGrace is the shutdown-only write-teardown grace passed to
+	// session.Server.ShutdownWithGrace, clamped to leave room inside teardown for handlers and the
+	// HTTP server to close within drain without shortening normal-operation Sessions.TeardownGrace.
 	teardownGrace time.Duration
 	// journal is the journal's close, which writes the last snapshot.
 	journal time.Duration

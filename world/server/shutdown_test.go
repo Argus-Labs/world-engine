@@ -10,8 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"connectrpc.com/connect"
+
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	"github.com/argus-labs/world-engine/world/journal"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
 	"github.com/argus-labs/world-engine/world/sync"
@@ -256,6 +259,7 @@ func TestShortShutdownTimeoutClampsTeardownAndFinishesCleanly(t *testing.T) {
 	opts.ShutdownTimeout = 900 * time.Millisecond
 	opts.Sessions.TeardownGrace = 5 * time.Second
 	opts.SnapshotEvery = math.MaxUint32
+	opts.Sync = journal.SyncNone
 	opts.Sessions.LagLimit = time.Hour
 	opts.Sessions.QueueBytes = 1 << 30
 
@@ -311,4 +315,83 @@ func TestShortShutdownTimeoutClampsTeardownAndFinishesCleanly(t *testing.T) {
 
 	require.NoError(t, stopped)
 	assert.Less(t, took, 2*time.Second, "shutdown must enforce clamped teardown grace, not raw TeardownGrace")
+}
+
+// TestNormalOpKeepsConfiguredTeardownGraceUnderShortShutdownTimeout verifies that clamping
+// teardown grace for a short ShutdownTimeout only applies during shutdown: during normal
+// operation, a superseded session whose writer is blocked still gets the full configured
+// Sessions.TeardownGrace so a client resuming inside it receives CodeAborted ("superseded")
+// rather than an HTTP/2 stream reset.
+func TestNormalOpKeepsConfiguredTeardownGraceUnderShortShutdownTimeout(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1)
+	opts := options(t, t.TempDir(), mods)
+	opts.ShutdownTimeout = 900 * time.Millisecond
+	opts.Sessions.TeardownGrace = 5 * time.Second
+	opts.SnapshotEvery = math.MaxUint32
+	opts.Sync = journal.SyncNone
+	opts.Sessions.LagLimit = time.Hour
+	opts.Sessions.QueueBytes = 1 << 30
+
+	r := serve(t, opts, mods)
+
+	p := newPlayer(t, 0, r.url, r.host.Catalog())
+	p.window = 1 << 10
+
+	t.Cleanup(p.closeIdle)
+
+	parked, release := make(chan struct{}), make(chan struct{})
+	p.eachMessage = func(l *stream) {
+		select {
+		case <-parked:
+		default:
+			if l.live() {
+				close(parked)
+				<-release
+			}
+		}
+	}
+
+	old, err := p.open(nil)
+	require.NoError(t, err)
+
+	select {
+	case <-parked:
+	case <-time.After(30 * time.Second):
+		require.FailNow(t, "the session never went live")
+	}
+
+	queued := r.host.SessionStats().FrameBytes
+
+	for range 200 {
+		p.hit(old)
+	}
+
+	require.Eventually(t, func() bool {
+		return r.host.SessionStats().FrameBytes-queued > 16<<10
+	}, 30*time.Second, time.Millisecond)
+
+	// Open a replacement session for the same identity while the first session's writer is blocked.
+	before := r.host.SessionStats().Superseded
+	p.window = 0
+
+	second, err := p.open(nil)
+	require.NoError(t, err)
+
+	defer second.close()
+
+	require.Eventually(t, func() bool {
+		return r.host.SessionStats().Superseded > before
+	}, 30*time.Second, time.Millisecond)
+
+	// Resume reading after 1.5s: well past ShutdownTimeout (900ms) and its 300ms shutdown clamp,
+	// but well inside the configured Sessions.TeardownGrace (5s).
+	time.Sleep(1500 * time.Millisecond)
+	close(release)
+
+	ended := old.ended()
+	require.Error(t, ended)
+	assert.Equal(t, connect.CodeAborted, connect.CodeOf(ended), "unexpected end error: %v", ended)
+	assert.ErrorContains(t, ended, "superseded")
 }

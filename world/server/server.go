@@ -330,7 +330,7 @@ func (h *Server) shutdown() error {
 
 	// The sessions first: each gets the frames still queued for it, and then the end of its
 	// stream. The server can only shut down once they are gone.
-	if err := h.sessions.Shutdown(sessions); err != nil {
+	if err := h.sessions.ShutdownWithGrace(sessions, budget.teardownGrace); err != nil {
 		errs = append(errs, err)
 	}
 

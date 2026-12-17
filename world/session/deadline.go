@@ -133,6 +133,39 @@ func (d *streamWriteDeadline) leave(grace time.Duration) {
 	}
 }
 
+// shorten lowers the grace period of an active deadline during shutdown so a session that was
+// already tearing down under a longer normal-operation TeardownGrace does not outlive the
+// shutdown budget.
+func (d *streamWriteDeadline) shorten(grace time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.done || d.paused || d.timer == nil || grace >= d.grace {
+		return
+	}
+
+	d.grace = grace
+
+	since := d.left
+	if since.IsZero() && d.blockedSince != nil {
+		since = d.blockedSince()
+	}
+
+	if since.IsZero() {
+		d.timer.Reset(grace)
+		return
+	}
+
+	if wait := grace - time.Since(since); wait > 0 {
+		d.timer.Reset(wait)
+		return
+	}
+
+	d.timer.Stop()
+	// A deadline in the past fails the pending write immediately (HTTP/2 resets the stream).
+	_ = d.controller.SetWriteDeadline(time.Unix(1, 0))
+}
+
 // expire forces the writes to fail if one has been in progress for the grace period, or the
 // handler has been leaving for that long, and looks again later if not.
 func (d *streamWriteDeadline) expire() {

@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"net/http"
@@ -111,4 +112,64 @@ func TestStoppedReaderCannotHoldTheEndOfItsStream(t *testing.T) {
 			assert.Equal(t, whole[:held.read], got)
 		})
 	}
+}
+
+// TestShutdownTinyTeardownGraceWithStuckWriter verifies that Shutdown with an already-canceled
+// context and a tiny TeardownGrace (1 ms) gives the HTTP/2 reset and handler unwind enough cushion
+// to return nil cleanly instead of spuriously reporting open sessions.
+func TestShutdownTinyTeardownGraceWithStuckWriter(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, func(o *session.Options) {
+		o.QueueBytes = 256 << 20
+		o.LagLimit = time.Minute
+		o.TeardownGrace = time.Millisecond
+	})
+
+	stalled := h.open("alice", clientOptions{window: 64 << 10}).join()
+	resume := stalled.stall()
+	t.Cleanup(resume)
+
+	for n := uint64(1); n <= 20; n++ {
+		h.blast(n, 32<<10)
+		h.tick()
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	require.NoError(t, h.srv.Shutdown(ctx))
+}
+
+// TestShutdownWithGraceShortensAlreadyArmedTeardown verifies that ShutdownWithGrace tightens a
+// deadline that was already armed under the longer normal-operation TeardownGrace (e.g. a
+// superseded session whose writer stalled right before shutdown).
+func TestShutdownWithGraceShortensAlreadyArmedTeardown(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, func(o *session.Options) {
+		o.QueueBytes = 256 << 20
+		o.LagLimit = time.Minute
+		o.TeardownGrace = 10 * time.Second
+	})
+
+	stalled := h.open("alice", clientOptions{window: 64 << 10}).join()
+	resume := stalled.stall()
+	t.Cleanup(resume)
+
+	for n := uint64(1); n <= 20; n++ {
+		h.blast(n, 32<<10)
+		h.tick()
+	}
+
+	h.open("alice", clientOptions{}).join()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	began := time.Now()
+
+	require.NoError(t, h.srv.ShutdownWithGrace(ctx, 100*time.Millisecond))
+	assert.Less(t, time.Since(began), 2*time.Second,
+		"ShutdownWithGrace must shorten pre-existing teardown timers instead of waiting for TeardownGrace")
 }

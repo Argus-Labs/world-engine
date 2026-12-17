@@ -44,11 +44,15 @@ type Server struct {
 	lowestSpace uint64
 	// nextSpace is the next sequence space number to hand out and endSpace the one after the last
 	// of the block it is in.
-	nextSpace uint64    // Guarded by mu.
-	endSpace  uint64    // Guarded by mu.
-	inbox     []arrival // Guarded by mu.
-	spare     []arrival // Guarded by mu.
-	closing   bool      // Guarded by mu.
+	nextSpace uint64                            // Guarded by mu.
+	endSpace  uint64                            // Guarded by mu.
+	inbox     []arrival                         // Guarded by mu.
+	spare     []arrival                         // Guarded by mu.
+	closing   bool                              // Guarded by mu.
+	deadlines map[*streamWriteDeadline]struct{} // Guarded by mu.
+	// shutdownGrace is installed by ShutdownWithGrace to clamp teardown during shutdown without
+	// shortening normal-operation Options.TeardownGrace. Zero means use opts.TeardownGrace.
+	shutdownGrace atomic.Int64
 	// reserving serializes the calls of Options.ReserveSpaces.
 	reserving sync.Mutex
 
@@ -68,9 +72,10 @@ func New(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
-		opts:     opts,
-		sessions: make(map[world.Identity]*session),
-		spaces:   make(map[world.Identity]uint32),
+		opts:      opts,
+		sessions:  make(map[world.Identity]*session),
+		spaces:    make(map[world.Identity]uint32),
+		deadlines: make(map[*streamWriteDeadline]struct{}),
 	}
 
 	// A hello that cannot be encoded is found here, not by the first client.
@@ -291,11 +296,21 @@ func (s *Server) subscribe(
 	return s.serve(ctx, req.Msg.GetHello(), stream.Send, func(*session) <-chan struct{} { return nil })
 }
 
+// teardownGrace returns the active write-teardown grace: the shutdown override once Shutdown
+// installs a shorter one, otherwise Options.TeardownGrace.
+func (s *Server) teardownGrace() time.Duration {
+	if g := time.Duration(s.shutdownGrace.Load()); g > 0 {
+		return g
+	}
+
+	return s.opts.TeardownGrace
+}
+
 // leave tells the stream's deadline that its handler is returning: Connect writes the stream's end
 // next, and a client that does not read must not be able to hold the handler in that write.
 func (s *Server) leave(ctx context.Context) {
 	if deadline := streamWriteDeadlineFromContext(ctx); deadline != nil {
-		deadline.leave(s.opts.TeardownGrace)
+		deadline.leave(s.teardownGrace())
 	}
 }
 
@@ -371,8 +386,18 @@ func (s *Server) serve(
 	// itself, however long that takes a busy machine: forcing it would cost its client the status
 	// that says why it ended. The write of that status is watched from the handler's return.
 	if deadline := streamWriteDeadlineFromContext(ctx); deadline != nil {
+		s.mu.Lock()
+		s.deadlines[deadline] = struct{}{}
+		s.mu.Unlock()
+
+		defer func() {
+			s.mu.Lock()
+			delete(s.deadlines, deadline)
+			s.mu.Unlock()
+		}()
+
 		stop := context.AfterFunc(sess.ctx, func() {
-			deadline.expireWrites(s.opts.TeardownGrace, sess.blockedSince)
+			deadline.expireWrites(s.teardownGrace(), sess.blockedSince)
 		})
 		defer stop()
 	}
@@ -691,11 +716,25 @@ func (s *Server) Sessions() int {
 // call on. What each session's queue holds is written first, so a client receives every frame of
 // every tick the shard ran, in order, before its stream ends with CodeUnavailable; a session
 // still writing when ctx ends is cut off. Shutdown returns at the latest Options.TeardownGrace
-// plus up to a second (at most twice Options.TeardownGrace when it is shorter than a second)
-// after ctx ends: a cut-off session's blocked write is forced to fail after the grace.
+// plus a bounded cushion (up to a second) after ctx ends: a cut-off session's blocked write is
+// forced to fail after the grace.
 //
 // Call it when the tick loop has stopped, and shut the HTTP server down after it.
 func (s *Server) Shutdown(ctx context.Context) error {
+	return s.ShutdownWithGrace(ctx, s.opts.TeardownGrace)
+}
+
+// ShutdownWithGrace is [Server.Shutdown] with a shutdown-only teardown grace. When grace is
+// positive and shorter than Options.TeardownGrace, cut-off sessions and final stream writes use
+// grace while normal-operation teardowns (such as supersede and lag) keep Options.TeardownGrace
+// for the entire lifetime of the server.
+func (s *Server) ShutdownWithGrace(ctx context.Context, grace time.Duration) error {
+	if grace <= 0 || grace > s.opts.TeardownGrace {
+		grace = s.opts.TeardownGrace
+	}
+
+	s.shutdownGrace.Store(int64(grace))
+
 	s.mu.Lock()
 	s.closing = true
 
@@ -724,16 +763,32 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 
 	// Out of time: cut the sessions off, which the write deadline enforces on blocked writers,
-	// and the streams that wait for their clients after a goodbye.
+	// and the streams that wait for their clients after a goodbye. Also tighten any deadline
+	// already armed with a longer normal-operation TeardownGrace.
 	s.mu.Lock()
 	for _, sess := range s.sessions {
 		sess.end(errClosing)
 	}
+
+	deadlines := make([]*streamWriteDeadline, 0, len(s.deadlines))
+	for d := range s.deadlines {
+		deadlines = append(deadlines, d)
+	}
 	s.mu.Unlock()
+
+	for _, d := range deadlines {
+		d.shorten(grace)
+	}
 
 	s.byes.cutOff()
 
-	timer := time.NewTimer(s.opts.TeardownGrace + min(s.opts.TeardownGrace, time.Second))
+	// Keep at least a small scheduling cushion so tiny graces (e.g. 1 ms) leave room for HTTP/2
+	// stream reset and handler unwind without reporting false shutdown timeouts.
+	const minShutdownCushion = 100 * time.Millisecond
+
+	cushion := min(max(grace, minShutdownCushion), time.Second)
+
+	timer := time.NewTimer(grace + cushion)
 	defer timer.Stop()
 
 	select {
