@@ -18,7 +18,7 @@ The host reads the variables of package `internal/telemetry`:
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | none | A non-empty value overrides the generic trace endpoint. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | | Headers for the collector, such as an ingestion key |
 | `OTEL_TRACE_SAMPLE_RATE` | `1.0` | The share of ticks traced, from `0.0` to `1.0` |
-| `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error` (empty string or unsupported levels abort startup) |
+| `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error` (unset or empty uses `info`; unsupported levels such as `fatal`, `panic` or `disabled` abort startup) |
 | `LOG_FORMAT` | `json` | `json`, or `pretty` for a terminal |
 
 If you previously relied on the default in-cluster collector, set the trace
