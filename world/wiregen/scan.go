@@ -351,11 +351,13 @@ func (s *scanner) registration(name string, ident *ast.Ident, call *ast.CallExpr
 	return reg, nil
 }
 
-// isExternal reports whether a world.Signal call passes world.External.
+// isExternal reports whether a world.Signal call passes world.External. Every option argument
+// must be written directly as a typed constant (such as world.External or a constant alias) or a
+// direct world.From(...) call; runtime variables, variadic spreads, and helper calls are rejected
+// because the generator cannot statically tell whether an opaque world.Option carries External.
 func (s *scanner) isExternal(call *ast.CallExpr) (bool, error) {
 	if call.Ellipsis.IsValid() {
-		return false, fmt.Errorf("%w: %s: a signal's options must be written out, so that the generator can see "+
-			"whether it is External", ErrSource, s.position(call.Pos()))
+		return false, s.signalOptionErr(call.Pos())
 	}
 
 	external := false
@@ -367,14 +369,12 @@ func (s *scanner) isExternal(call *ast.CallExpr) (bool, error) {
 				continue
 			}
 
-			return false, fmt.Errorf("%w: %s: a signal's options must be written out, so that the generator can "+
-				"see whether it is External", ErrSource, s.position(arg.Pos()))
+			return false, s.signalOptionErr(arg.Pos())
 		}
 
 		tv := s.pkg.TypesInfo.Types[arg]
 		if tv.Value == nil {
-			return false, fmt.Errorf("%w: %s: a signal's options must be written out, so that the generator can "+
-				"see whether it is External", ErrSource, s.position(arg.Pos()))
+			return false, s.signalOptionErr(arg.Pos())
 		}
 
 		if s.isExternalConst(tv) {
@@ -383,6 +383,12 @@ func (s *scanner) isExternal(call *ast.CallExpr) (bool, error) {
 	}
 
 	return external, nil
+}
+
+func (s *scanner) signalOptionErr(pos token.Pos) error {
+	return fmt.Errorf("%w: %s: a signal's options must be written directly as world.External "+
+		"(or a constant) or world.From(...) rather than variables or helper calls, so that the "+
+		"generator can see whether it is External", ErrSource, s.position(pos))
 }
 
 // isExternalConst reports whether tv is a typed constant equal to world.External.

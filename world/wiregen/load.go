@@ -53,8 +53,10 @@ const (
 // has an Equal method. The price is that a manifest must be written so that it can be read:
 // world.Module called with a constant name, and every world.Component, Singleton, Queue,
 // Outbox, Command, Event and Signal call either inside that Module call or in a function reached
-// from the function that makes it. A component's or singleton's visibility, and whether a signal
-// is External, must be written out in the call as constants.
+// from the function that makes it. A component's or singleton's visibility must be written out as
+// a constant, and every option passed to world.Signal must be written directly as world.External
+// (or a typed constant equal to it) or a direct world.From(...) call rather than a runtime
+// variable or helper call.
 type Source struct {
 	// Decls are the registered types, sorted by wire name.
 	Decls []wire.Decl
