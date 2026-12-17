@@ -6,14 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"time"
 
 	"connectrpc.com/connect"
 	"github.com/rs/zerolog"
-	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
 	worldsync "github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
@@ -65,15 +62,6 @@ const (
 	// that accepts compression: most tick frames are small, and compressing each one costs more
 	// than it saves.
 	compressMinBytes = 1024
-	// readHeaderTimeout bounds how long a connection may take to send its request headers.
-	readHeaderTimeout = 10 * time.Second
-	// connectionProbe is how long an HTTP/2 connection may be silent before it is pinged, how
-	// long the ping may go unanswered, and how long a write to it may make no progress, before
-	// the connection is closed.
-	connectionProbe = 15 * time.Second
-	// tokenLen is the length of a reconnect token: the journal's history and the number of the
-	// sequence space.
-	tokenLen = 8 + 4
 )
 
 // Options configures a Server.
@@ -169,10 +157,42 @@ type Options struct {
 	Log zerolog.Logger
 }
 
-func (o *Options) validate() error {
+// ValidateLimits checks the numeric and duration bounds on Options without requiring runtime
+// wiring fields (Catalog, Builder, Authenticator, TickRate). Hosts call it before opening storage
+// or listeners so invalid deployment settings fail fast. Zero selects each default.
+func (o *Options) ValidateLimits() error {
 	switch {
 	case o.MaxSessions < 0:
-		return errors.New("transport: MaxSessions cannot be negative")
+		return errors.New("option MaxSessions (WORLD_MAX_SESSIONS) cannot be negative")
+	case o.QueueBytes < 0:
+		return errors.New("option QueueBytes (WORLD_QUEUE_BYTES) cannot be negative")
+	case o.LagLimit < 0:
+		return errors.New("option LagLimit (WORLD_LAG_LIMIT) cannot be negative")
+	case o.TeardownGrace < 0:
+		return errors.New("option TeardownGrace cannot be negative")
+	case o.RefusalWait < 0:
+		return errors.New("option RefusalWait cannot be negative")
+	case o.GoodbyeWaiters < 0:
+		return errors.New("option GoodbyeWaiters cannot be negative")
+	case math.IsNaN(o.CommandRate) || math.IsInf(o.CommandRate, 0):
+		return errors.New("option CommandRate (WORLD_COMMAND_RATE) must be finite")
+	case o.CommandBurst < 0:
+		return errors.New("option CommandBurst (WORLD_COMMAND_BURST) cannot be negative")
+	case o.MaxPending < 0 || o.MaxPending >= math.MaxInt32:
+		return errors.New("option MaxPending (WORLD_MAX_PENDING) must be between 0 and 2147483646")
+	case o.DedupeWindow < 0:
+		return errors.New("option DedupeWindow cannot be negative")
+	case o.Retention < 0:
+		return errors.New("option Retention cannot be negative")
+	case o.MaxMessageBytes < 0 || o.MaxMessageBytes > math.MaxInt32:
+		return errors.New("option MaxMessageBytes (WORLD_MAX_MESSAGE_BYTES) must be between 0 and 2147483647")
+	}
+
+	return nil
+}
+
+func (o *Options) validate() error {
+	switch {
 	case o.Catalog == nil:
 		return errors.New("transport: no catalog")
 	case o.Builder == nil:
@@ -181,28 +201,10 @@ func (o *Options) validate() error {
 		return errors.New("transport: no authenticator")
 	case o.TickRate <= 0:
 		return errors.New("transport: no tick rate")
-	case o.QueueBytes < 0:
-		return errors.New("transport: QueueBytes cannot be negative")
-	case o.LagLimit < 0:
-		return errors.New("transport: LagLimit cannot be negative")
-	case o.TeardownGrace < 0:
-		return errors.New("transport: TeardownGrace cannot be negative")
-	case o.RefusalWait < 0:
-		return errors.New("transport: RefusalWait cannot be negative")
-	case o.GoodbyeWaiters < 0:
-		return errors.New("transport: GoodbyeWaiters cannot be negative")
-	case math.IsNaN(o.CommandRate) || math.IsInf(o.CommandRate, 0):
-		return errors.New("transport: CommandRate must be finite")
-	case o.CommandBurst < 0:
-		return errors.New("transport: CommandBurst cannot be negative")
-	case o.MaxPending < 0 || o.MaxPending >= math.MaxInt32:
-		return errors.New("transport: MaxPending must be between 0 and 2147483646")
-	case o.DedupeWindow < 0:
-		return errors.New("transport: DedupeWindow cannot be negative")
-	case o.Retention < 0:
-		return errors.New("transport: Retention cannot be negative")
-	case o.MaxMessageBytes < 0 || o.MaxMessageBytes > math.MaxInt32:
-		return errors.New("transport: MaxMessageBytes must be between 0 and 2147483647")
+	}
+
+	if err := o.ValidateLimits(); err != nil {
+		return fmt.Errorf("transport: %w", err)
 	}
 
 	return nil
@@ -275,27 +277,6 @@ func orDefault[T int | time.Duration](v, def T) T {
 	return v
 }
 
-// hello returns the encoded ServerHello of a session that counts its commands in a sequence space.
-func (s *Server) hello(space uint32) ([]byte, error) {
-	hash := s.opts.Catalog.SchemaHash()
-
-	data, err := proto.Marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
-		Hello: &worldv2.ServerHello{
-			ProtocolEpoch:  s.opts.Catalog.Epoch(),
-			SchemaHash:     hash[:],
-			StreamEpoch:    s.opts.StreamEpoch,
-			Status:         worldv2.HelloStatus_HELLO_STATUS_OK,
-			TickRate:       uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
-			ReconnectToken: s.token(space),
-		},
-	}})
-	if err != nil {
-		return nil, fmt.Errorf("transport: encode the hello: %w", err)
-	}
-
-	return data, nil
-}
-
 // processHistory draws the history of a server with no journal: 64 random bits, and never zero.
 func processHistory() uint64 {
 	var raw [8]byte
@@ -307,40 +288,5 @@ func processHistory() uint64 {
 		if history := binary.BigEndian.Uint64(raw[:]); history != 0 {
 			return history
 		}
-	}
-}
-
-// token returns the reconnect token that names a sequence space. A space's number is never handed
-// out twice in one history of a journal, and the history is in the token, so a token names one
-// space for ever: after a restart too, which is what lets a client that kept it go on.
-func (s *Server) token(space uint32) []byte {
-	token := make([]byte, 0, tokenLen)
-	token = binary.BigEndian.AppendUint64(token, s.opts.History)
-
-	return binary.BigEndian.AppendUint32(token, space)
-}
-
-// tokenIs reports whether a client's reconnect token names the sequence space.
-func (s *Server) tokenIs(token []byte, space uint32) bool {
-	return len(token) == tokenLen &&
-		binary.BigEndian.Uint64(token) == s.opts.History && binary.BigEndian.Uint32(token[8:]) == space
-}
-
-// NewHTTPServer returns an HTTP server for handler that speaks HTTP/1.1 and unencrypted HTTP/2,
-// which the session streams need.
-//
-// A connection whose peer is gone without saying so, a phone that left its network, is found by
-// HTTP/2 pings and closed, which ends its sessions. The lag policy alone would not: it ends the
-// session, and the connection under it would stay.
-func NewHTTPServer(handler http.Handler) *http.Server {
-	return &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: readHeaderTimeout,
-		Protocols:         h2cProtocols(),
-		HTTP2: &http.HTTP2Config{
-			SendPingTimeout:  connectionProbe,
-			PingTimeout:      connectionProbe,
-			WriteByteTimeout: connectionProbe,
-		},
 	}
 }

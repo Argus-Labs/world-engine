@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -424,23 +423,8 @@ func (o *Options) checkDevByDefault() error {
 // A bad deployment setting should fail before authentication, journal
 // recovery or port binding. Zero selects each transport default.
 func (o *Options) checkSessionLimits() error {
-	s := &o.Sessions
-
-	switch {
-	case s.MaxSessions < 0:
-		return errors.New("host: WORLD_MAX_SESSIONS cannot be negative")
-	case s.MaxPending < 0 || s.MaxPending >= math.MaxInt32:
-		return errors.New("host: WORLD_MAX_PENDING must be between 0 and 2147483646")
-	case s.MaxMessageBytes < 0 || s.MaxMessageBytes > math.MaxInt32:
-		return errors.New("host: WORLD_MAX_MESSAGE_BYTES must be between 0 and 2147483647")
-	case math.IsNaN(s.CommandRate) || math.IsInf(s.CommandRate, 0):
-		return errors.New("host: WORLD_COMMAND_RATE must be finite")
-	case s.CommandBurst < 0:
-		return errors.New("host: WORLD_COMMAND_BURST cannot be negative")
-	case s.QueueBytes < 0:
-		return errors.New("host: WORLD_QUEUE_BYTES cannot be negative")
-	case s.LagLimit < 0:
-		return errors.New("host: WORLD_LAG_LIMIT cannot be negative")
+	if err := o.Sessions.ValidateLimits(); err != nil {
+		return fmt.Errorf("host: %w", err)
 	}
 
 	return nil

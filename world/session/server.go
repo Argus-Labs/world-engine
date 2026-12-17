@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -197,10 +198,7 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.Cl
 	}
 
 	// The stream's commands are read beside its writer.
-	var (
-		reading  chan struct{}
-		stopDrop func() bool
-	)
+	var reading chan struct{}
 
 	body := receivedFromContext(ctx)
 
@@ -209,7 +207,7 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.Cl
 
 		// From the session's end on, what the client sends is read and dropped, up to a bound.
 		if body != nil {
-			stopDrop = context.AfterFunc(sess.ctx, func() { body.stopAfter(s.dropBytes()) })
+			context.AfterFunc(sess.ctx, func() { body.stopAfter(s.dropBytes()) })
 		}
 
 		s.handlers.Go(func() {
@@ -220,10 +218,6 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.Cl
 
 		return reading
 	})
-
-	if stopDrop != nil {
-		stopDrop()
-	}
 
 	// The reader must be gone before the handler returns: Connect allows no Receive beside the end
 	// of a stream. Unless the client has already closed its half of the stream, it is waiting for
@@ -403,6 +397,47 @@ func (s *Server) serve(
 	s.farewell(ctx, sess, send, clientDone)
 
 	return err
+}
+
+// tokenLen is the length of a reconnect token: the journal's history and the number of the
+// sequence space.
+const tokenLen = 8 + 4
+
+// hello returns the encoded ServerHello of a session that counts its commands in a sequence space.
+func (s *Server) hello(space uint32) ([]byte, error) {
+	hash := s.opts.Catalog.SchemaHash()
+
+	data, err := proto.Marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
+		Hello: &worldv2.ServerHello{
+			ProtocolEpoch:  s.opts.Catalog.Epoch(),
+			SchemaHash:     hash[:],
+			StreamEpoch:    s.opts.StreamEpoch,
+			Status:         worldv2.HelloStatus_HELLO_STATUS_OK,
+			TickRate:       uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
+			ReconnectToken: s.token(space),
+		},
+	}})
+	if err != nil {
+		return nil, fmt.Errorf("transport: encode the hello: %w", err)
+	}
+
+	return data, nil
+}
+
+// token returns the reconnect token that names a sequence space. A space's number is never handed
+// out twice in one history of a journal, and the history is in the token, so a token names one
+// space for ever: after a restart too, which is what lets a client that kept it go on.
+func (s *Server) token(space uint32) []byte {
+	token := make([]byte, 0, tokenLen)
+	token = binary.BigEndian.AppendUint64(token, s.opts.History)
+
+	return binary.BigEndian.AppendUint32(token, space)
+}
+
+// tokenIs reports whether a client's reconnect token names the sequence space.
+func (s *Server) tokenIs(token []byte, space uint32) bool {
+	return len(token) == tokenLen &&
+		binary.BigEndian.Uint64(token) == s.opts.History && binary.BigEndian.Uint32(token[8:]) == space
 }
 
 // refuse answers a client the shard cannot serve: an UPDATE_REQUIRED hello that says why, and the
