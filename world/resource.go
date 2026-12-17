@@ -55,7 +55,23 @@ type Derived interface {
 // the world may tell to forget what it holds at any tick boundary, and when a command that built
 // it is rejected. newR is called once, when the world is built; R is usually a pointer type. See
 // [Derived] for what an implementation owes.
+//
+// Each resource in a module must have a distinct short type name (ignoring a leading pointer
+// indirection); registering two distinct resource types with the same short name in one module
+// returns [ErrDuplicateType].
 func Resource[R Derived](newR func() R) Part {
+	if newR == nil {
+		return resourcePart[R]{}
+	}
+
+	return resourcePart[R]{newR: func() (R, error) { return newR(), nil }}
+}
+
+// ResourceWithError declares a derived resource whose constructor validates configuration and may
+// fail during world initialization. A non-nil error returned by newR fails [New] and
+// [NewWithOptions] with that error. See [Resource] for uniqueness rules and [Derived] for the
+// invalidation contract.
+func ResourceWithError[R Derived](newR func() (R, error)) Part {
 	return resourcePart[R]{newR: newR}
 }
 
@@ -67,7 +83,7 @@ type resource struct {
 }
 
 type resourcePart[R Derived] struct {
-	newR func() R
+	newR func() (R, error)
 }
 
 func (resourcePart[R]) part() {}
@@ -92,7 +108,11 @@ func (p resourcePart[R]) install(b *worldBuilder, module moduleRef, _ *StageName
 		}
 	}
 
-	value := p.newR()
+	value, err := p.newR()
+	if err != nil {
+		return err
+	}
+
 	if v := reflect.ValueOf(value); !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
 		return fmt.Errorf("%w: the constructor of resource %s returned nil", ErrInvalidType, name)
 	}

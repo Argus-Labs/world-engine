@@ -50,7 +50,7 @@ func Module(cfg Config) world.ModuleDef {
 		world.Signal[TriggerBegin](),
 		world.Signal[TriggerEnd](),
 		// A new engine for every world built from this manifest: a test harness builds two.
-		world.Resource(func() *engine { return newEngine(cfg) }),
+		world.ResourceWithError(func() (*engine, error) { return newEngine(cfg) }),
 	)
 	parts = append(parts, systems...)
 

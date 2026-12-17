@@ -769,7 +769,9 @@ func TestHostileQueriesAndGravity(t *testing.T) {
 			vec(0, math.Inf(-1)),
 		} {
 			_, err := world.New(physics.Module(physics.Config{Gravity: g}))
-			require.ErrorIs(t, err, world.ErrInvalidType, "gravity %v", g)
+			require.ErrorIs(t, err, world.ErrInvalidOption, "gravity %v", g)
+			assert.Contains(t, err.Error(), "Config.Gravity must be finite")
+			assert.NotContains(t, err.Error(), "returned nil")
 		}
 	})
 

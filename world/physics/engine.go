@@ -111,9 +111,10 @@ type tables struct {
 	log        world.Log
 }
 
-func newEngine(cfg Config) *engine {
+func newEngine(cfg Config) (*engine, error) {
 	if !isFiniteVec(cfg.Gravity) {
-		return nil
+		return nil, fmt.Errorf("%w: physics2d: Config.Gravity must be finite, got (%v, %v)",
+			world.ErrInvalidOption, cfg.Gravity.X, cfg.Gravity.Y)
 	}
 
 	subSteps := cfg.SubSteps
@@ -125,7 +126,7 @@ func newEngine(cfg Config) *engine {
 		gravity:  box2d.Vec2{X: cfg.Gravity.X, Y: cfg.Gravity.Y},
 		subSteps: subSteps,
 		workers:  min(max(cfg.Workers, 0), box2d.MaxWorkers),
-	}
+	}, nil
 }
 
 // Invalidate implements world.Derived: it drops the Box2D world and everything known about it.
