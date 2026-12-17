@@ -105,10 +105,11 @@ const (
 	// keyfunc's default of one fetch per 5 min made 12 and let one token lock out a new key for 5
 	// min. Otherwise a shard fetches it hourly and once per rotation.
 	unknownKIDRefreshEvery = 2 * time.Second
-	// keyWait is how long a token with an unknown key ID waits for its fetch. It is longer than
-	// unknownKIDRefreshEvery, so a token that finds the last fetch just spent waits for the next
-	// one. Only when more callers queue ahead of it than keyWait covers is it put off, at once and
-	// without taking a fetch.
+	// keyWait is how long a token with an unknown key ID may wait for an in-flight or next
+	// scheduled JWKS fetch. It is longer than unknownKIDRefreshEvery, so a token that finds the
+	// last fetch just spent can wait for the next one. Concurrent callers share an in-flight
+	// fetch, at most one caller waits out the cooldown between fetches, and any other caller that
+	// would wait behind a scheduled cooldown or past keyWait is put off ("unavailable") at once.
 	keyWait = 3 * time.Second
 	// jwksTimeout bounds one fetch of the JWKS.
 	jwksTimeout = 3 * time.Second
@@ -128,16 +129,17 @@ type ArgusAuthenticator struct {
 	refresh    func() error
 	signatures *signatureCache
 	// refreshMu coalesces and paces on-demand JWKS fetches set off by tokens with unknown key IDs:
-	// concurrent callers share one in-flight fetch, and consecutive fetches are at least
-	// refreshEvery apart.
-	refreshMu    sync.Mutex
-	refreshEvery time.Duration
-	lastFetch    time.Time
-	inFlight     *refreshCall
-	closed       bool
-	refreshWG    sync.WaitGroup
-	log          zerolog.Logger
-	cancel       context.CancelFunc
+	// concurrent callers share one in-flight fetch, consecutive fetches are at least refreshEvery
+	// apart, and at most one caller waits out the cooldown between fetches.
+	refreshMu       sync.Mutex
+	refreshEvery    time.Duration
+	lastFetch       time.Time
+	inFlight        *refreshCall
+	cooldownWaiting bool
+	closed          bool
+	refreshWG       sync.WaitGroup
+	log             zerolog.Logger
+	cancel          context.CancelFunc
 }
 
 var _ Authenticator = (*ArgusAuthenticator)(nil)
@@ -233,22 +235,34 @@ type refreshStep struct {
 }
 
 // refreshKey coalesces concurrent unknown-KID lookups onto a single in-flight JWKS fetch and
-// paces consecutive fetches by refreshEvery, bounded by keyWait.
+// paces consecutive fetches by refreshEvery, bounded by keyWait. At most one caller waits out a
+// cooldown for the next fetch; any other caller arriving during cooldown is shed immediately with
+// errKeysUnavailable.
 //
 // A follower joining a fetch that was already in flight before it arrived accepts the key if that
-// fetch loads it, but on a miss retries for a fetch started after its arrival (or returns
-// errKeysUnavailable if keyWait expires) so a stale pre-rotation fetch never rejects a valid
-// rotated key as unauthenticated.
+// fetch loads it, but on a miss retries for a fetch started after its arrival (or is shed with
+// errKeysUnavailable) so a stale pre-rotation fetch never rejects a valid rotated key as
+// unauthenticated.
 func (a *ArgusAuthenticator) refreshKey(
 	ctx context.Context, local jwt.Keyfunc, token *jwt.Token,
 ) (any, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, keyWait)
 	defer cancel()
 
+	var holdingCooldown bool
+
+	defer func() {
+		if holdingCooldown {
+			a.refreshMu.Lock()
+			a.cooldownWaiting = false
+			a.refreshMu.Unlock()
+		}
+	}()
+
 	for {
-		step := a.joinOrStartRefresh(waitCtx, local, token)
+		step := a.joinOrStartRefresh(waitCtx, local, token, &holdingCooldown)
 		if step.call != nil {
-			key, err := a.awaitRefresh(waitCtx, step.call, step.leader, local, token)
+			key, err := awaitRefresh(waitCtx, step.call, step.leader, local, token)
 			if !errors.Is(err, errRetryRefresh) {
 				return key, err
 			}
@@ -266,35 +280,28 @@ func (a *ArgusAuthenticator) refreshKey(
 	}
 }
 
-// joinOrStartRefresh joins an in-flight refresh, returns a cooldown wait, or starts a fresh fetch
-// asynchronously so the leader also respects caller context cancellation.
+// joinOrStartRefresh joins an in-flight refresh, claims the single cooldown waiter slot (shedding
+// excess callers immediately), or starts a fresh fetch asynchronously so the leader also respects
+// caller context cancellation.
 func (a *ArgusAuthenticator) joinOrStartRefresh(
-	waitCtx context.Context, local jwt.Keyfunc, token *jwt.Token,
+	waitCtx context.Context, local jwt.Keyfunc, token *jwt.Token, holdingCooldown *bool,
 ) refreshStep {
 	a.refreshMu.Lock()
 	defer a.refreshMu.Unlock()
 
-	if call := a.inFlight; call != nil {
-		return refreshStep{call: call}
-	}
+	if step, done := a.tryReuseOrRejectLocked(waitCtx, local, token); done {
+		a.releaseCooldownLocked(holdingCooldown)
 
-	if key, err := local(token); !errors.Is(err, jwkset.ErrKeyNotFound) {
-		return refreshStep{key: key, err: err}
-	}
-
-	if err := waitCtx.Err(); err != nil {
-		return refreshStep{err: fmt.Errorf("%w: waiting for a refresh: %w", errKeysUnavailable, err)}
-	}
-
-	if a.closed {
-		return refreshStep{err: fmt.Errorf("%w: authenticator closed", errKeysUnavailable)}
+		return step
 	}
 
 	if !a.lastFetch.IsZero() {
 		if wait := a.refreshEvery - time.Since(a.lastFetch); wait > 0 {
-			return refreshStep{wait: wait}
+			return a.claimCooldownLocked(waitCtx, wait, holdingCooldown)
 		}
 	}
+
+	a.releaseCooldownLocked(holdingCooldown)
 
 	call := &refreshCall{done: make(chan struct{})}
 	a.inFlight = call
@@ -302,6 +309,58 @@ func (a *ArgusAuthenticator) joinOrStartRefresh(
 	a.refreshWG.Go(func() { a.runRefresh(call) })
 
 	return refreshStep{call: call, leader: true}
+}
+
+func (a *ArgusAuthenticator) tryReuseOrRejectLocked(
+	waitCtx context.Context, local jwt.Keyfunc, token *jwt.Token,
+) (refreshStep, bool) {
+	if a.inFlight != nil {
+		return refreshStep{call: a.inFlight}, true
+	}
+
+	if key, err := local(token); !errors.Is(err, jwkset.ErrKeyNotFound) {
+		return refreshStep{key: key, err: err}, true
+	}
+
+	if err := waitCtx.Err(); err != nil {
+		return refreshStep{err: fmt.Errorf("%w: waiting for a refresh: %w", errKeysUnavailable, err)}, true
+	}
+
+	if a.closed {
+		return refreshStep{err: fmt.Errorf("%w: authenticator closed", errKeysUnavailable)}, true
+	}
+
+	return refreshStep{}, false
+}
+
+func (a *ArgusAuthenticator) claimCooldownLocked(
+	waitCtx context.Context, wait time.Duration, holdingCooldown *bool,
+) refreshStep {
+	if deadline, ok := waitCtx.Deadline(); ok && wait > time.Until(deadline) {
+		a.releaseCooldownLocked(holdingCooldown)
+
+		return refreshStep{
+			err: fmt.Errorf("%w: waiting for a refresh: %w", errKeysUnavailable, context.DeadlineExceeded),
+		}
+	}
+
+	if !*holdingCooldown {
+		if a.cooldownWaiting {
+			return refreshStep{err: fmt.Errorf("%w: refresh already scheduled", errKeysUnavailable)}
+		}
+
+		a.cooldownWaiting = true
+		*holdingCooldown = true
+	}
+
+	return refreshStep{wait: wait}
+}
+
+func (a *ArgusAuthenticator) releaseCooldownLocked(holdingCooldown *bool) {
+	if *holdingCooldown {
+		a.cooldownWaiting = false
+		*holdingCooldown = false
+	}
 }
 
 func (a *ArgusAuthenticator) runRefresh(call *refreshCall) {
@@ -317,7 +376,7 @@ func (a *ArgusAuthenticator) runRefresh(call *refreshCall) {
 	call.err = a.refresh()
 }
 
-func (a *ArgusAuthenticator) awaitRefresh(
+func awaitRefresh(
 	waitCtx context.Context, call *refreshCall, leader bool, local jwt.Keyfunc, token *jwt.Token,
 ) (any, error) {
 	select {
@@ -342,18 +401,13 @@ func (a *ArgusAuthenticator) awaitRefresh(
 }
 
 func waitCooldown(waitCtx context.Context, wait time.Duration) error {
-	if deadline, ok := waitCtx.Deadline(); ok && wait > time.Until(deadline) {
-		return context.DeadlineExceeded
-	}
-
 	timer := time.NewTimer(wait)
+	defer timer.Stop()
 
 	select {
 	case <-timer.C:
 		return nil
 	case <-waitCtx.Done():
-		timer.Stop()
-
 		return waitCtx.Err()
 	}
 }

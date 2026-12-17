@@ -964,3 +964,80 @@ func TestArgusAuthenticatorLeaderRespectsContextCancel(t *testing.T) {
 	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(authErr), "error: %v", authErr)
 	require.Less(t, elapsed, jwksTimeout/2, "canceled leader must return promptly instead of waiting out jwksTimeout")
 }
+
+// TestArgusAuthenticatorUnknownKeyFloodShedsExcessCallers: a burst of concurrent unknown-KID
+// tokens must shed excess callers immediately with CodeUnavailable instead of parking every
+// caller across the refresh cooldown.
+func TestArgusAuthenticatorUnknownKeyFloodShedsExcessCallers(t *testing.T) {
+	t.Parallel()
+
+	pubA, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	_, junk, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+
+	server := newMutableJWKSServer(t, ed25519JWK("key-a", pubA))
+	authenticator := startArgus(t, server.URL)
+	before := server.fetches.Load()
+
+	const callers = 200
+
+	type result struct {
+		code connect.Code
+		took time.Duration
+	}
+
+	results := make([]result, callers)
+	ready := make(chan struct{})
+
+	var wg sync.WaitGroup
+
+	for i := range callers {
+		token := signGameTokenWithKID(t, junk, fmt.Sprintf("junk-%d", i), gameClaims("mallory"))
+		req := requestWithBearer(t, token)
+
+		wg.Go(func() {
+			<-ready
+
+			at := time.Now()
+			_, authErr := authenticator.Authenticate(t.Context(), req)
+			results[i] = result{code: connect.CodeOf(authErr), took: time.Since(at)}
+		})
+	}
+
+	close(ready)
+	wg.Wait()
+
+	var (
+		unauth, unavail int
+		held            time.Duration
+		unavailSlow     int
+	)
+
+	for _, r := range results {
+		held += r.took
+
+		if r.code == connect.CodeUnauthenticated {
+			unauth++
+
+			continue
+		}
+
+		require.Equal(t, connect.CodeUnavailable, r.code, "unexpected connect code")
+
+		unavail++
+
+		if r.took >= unknownKIDRefreshEvery/2 {
+			unavailSlow++
+		}
+	}
+
+	fetches := server.fetches.Load() - before
+	t.Logf("unauth=%d unavail=%d slow_unavail=%d fetches=%d held=%v",
+		unauth, unavail, unavailSlow, fetches, held.Round(time.Millisecond))
+
+	require.LessOrEqual(t, fetches, int64(2), "burst must stay paced by unknownKIDRefreshEvery")
+	require.GreaterOrEqual(t, unavail, callers-2, "excess unknown-KID callers must be shed as unavailable")
+	require.Zero(t, unavailSlow, "shed callers must return promptly instead of parking across cooldown")
+	require.Less(t, held, 10*time.Second, "total caller goroutine-time held must stay near one cooldown wait")
+}
