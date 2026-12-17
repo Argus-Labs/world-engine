@@ -2,8 +2,11 @@ package vet_test
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/argus-labs/world-engine/world/vet"
@@ -229,4 +232,101 @@ func TestRunChecksEveryBuild(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, other.Builds, 2)
 	assert.Equal(t, "plan9/386", other.Builds[0])
+}
+
+func writeTestModule(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	goMod := []byte("module example.com/cgotest\n\ngo 1.24\n")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), goMod, 0o600))
+
+	for name, src := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+	}
+
+	return dir
+}
+
+func TestRunReportsCgo(t *testing.T) {
+	t.Parallel()
+
+	t.Run("quoted import C and world:allow suppression", func(t *testing.T) {
+		t.Parallel()
+
+		dir := writeTestModule(t, map[string]string{
+			"plain.go": "package cgopkg\n\nfunc Plain() int { return 1 }\n",
+			"cgo.go": "package cgopkg\n\n" +
+				"/*\nint answer(void) { return 42; }\n*/\n" +
+				"import \"C\"\n\n" +
+				"func Answer() int { return int(C.answer()) }\n",
+			"allowed.go": "//world:allow nondet host bridge outside simulation\n" +
+				"package cgopkg\n\n" +
+				"/*\nint allowed(void) { return 7; }\n*/\n" +
+				"import \"C\"\n\n" +
+				"func Allowed() int { return int(C.allowed()) }\n",
+		})
+
+		res, err := vet.Run(t.Context(), vet.Options{Dir: dir, Enforce: true}, ".")
+		require.NoError(t, err)
+		require.ErrorIs(t, res.Err(), vet.ErrFindings)
+		assert.Equal(t, 1, res.ExitCode())
+		assert.Equal(t, []string{"nondet cgo.go:6"}, rulePositions(res))
+		assert.Contains(t, res.Findings[0].Message, "cgo runs C code")
+		assert.Contains(t, res.Findings[0].Suggestion, "C code")
+
+		var report bytes.Buffer
+		require.NoError(t, res.WriteReport(&report))
+		assert.Contains(t, report.String(), `cgo.go:6:8: cgo runs C code`)
+		assert.Contains(t, report.String(), `| import "C"`)
+	})
+
+	t.Run("cgo-only package also checks Go body without synthetic cache findings", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := exec.CommandContext(t.Context(), "go", "env", "CGO_ENABLED").Output()
+		require.NoError(t, err)
+
+		if strings.TrimSpace(string(out)) != "1" {
+			t.Skip("CGO_ENABLED is not 1")
+		}
+
+		dir := writeTestModule(t, map[string]string{
+			"cgo.go": "package cgoonly\n\n" +
+				"/*\nint answer(void) { return 42; }\n*/\n" +
+				"import \"C\"\n" +
+				"import \"time\"\n\n" +
+				"func Answer() int {\n" +
+				"\t_ = time.Now()\n" +
+				"\treturn int(C.answer())\n" +
+				"}\n",
+		})
+
+		res, err := vet.Run(t.Context(), vet.Options{Dir: dir, Enforce: true}, ".")
+		require.NoError(t, err)
+		require.ErrorIs(t, res.Err(), vet.ErrFindings)
+		assert.Equal(t, []string{"nondet cgo.go:6", "nondet cgo.go:10"}, rulePositions(res))
+	})
+
+	t.Run("raw string import C", func(t *testing.T) {
+		t.Parallel()
+
+		dir := writeTestModule(t, map[string]string{
+			"plain.go": "package rawcgo\n\nfunc Plain() int { return 1 }\n",
+			"raw.go": "//go:build plan9\n\n" +
+				"package rawcgo\n\n" +
+				"import `C`\n\n" +
+				"func Raw() int { return 0 }\n",
+		})
+
+		res, err := vet.Run(t.Context(), vet.Options{
+			Dir:     dir,
+			Enforce: true,
+			Targets: []vet.Target{{Name: "plan9", GOOS: "plan9", GOARCH: "386"}},
+		}, ".")
+		require.NoError(t, err)
+		require.ErrorIs(t, res.Err(), vet.ErrFindings)
+		assert.Equal(t, []string{"nondet raw.go:5"}, rulePositions(res))
+		assert.Contains(t, res.Findings[0].Message, "cgo runs C code")
+	})
 }

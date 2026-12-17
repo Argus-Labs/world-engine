@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/build"
+	"go/parser"
 	"go/token"
 	"maps"
 	"os"
@@ -169,6 +171,13 @@ func checkBuild(ctx context.Context, res *Result, build Target, patterns []strin
 		}
 
 		findings = append(findings, assemblyFindings(pkg)...)
+
+		cgo, cgoErr := cgoFindings(pkg, build)
+		if cgoErr != nil {
+			return nil, cgoErr
+		}
+
+		findings = append(findings, cgo...)
 	}
 
 	for _, f := range findings {
@@ -329,6 +338,98 @@ func assemblyFindings(pkg *packages.Package) []Finding {
 	}
 
 	return findings
+}
+
+// cgoFindings reports imports of "C" (including raw-string `C`) in pkg's original non-test Go
+// files for target. go/packages parses cgo-preprocessed CompiledGoFiles, which strip import "C",
+// and cross builds disable cgo so cgo files land in IgnoredFiles. Checking the original source
+// files closes both gaps while still honoring //world:allow nondet directives.
+func cgoFindings(pkg *packages.Package, target Target) ([]Finding, error) {
+	compiled := make(map[string]struct{}, len(pkg.CompiledGoFiles))
+	for _, f := range pkg.CompiledGoFiles {
+		compiled[f] = struct{}{}
+	}
+
+	var candidates []string
+
+	for _, f := range pkg.GoFiles {
+		if _, ok := compiled[f]; !ok && isNonTestGoFile(f) {
+			candidates = append(candidates, f)
+		}
+	}
+
+	if len(pkg.IgnoredFiles) > 0 {
+		bctx := build.Default
+		bctx.GOOS = target.GOOS
+		bctx.GOARCH = target.GOARCH
+		bctx.CgoEnabled = true
+
+		for _, f := range pkg.IgnoredFiles {
+			if !isNonTestGoFile(f) {
+				continue
+			}
+
+			if matched, err := bctx.MatchFile(filepath.Dir(f), filepath.Base(f)); err == nil && matched {
+				candidates = append(candidates, f)
+			}
+		}
+	}
+
+	var findings []Finding
+
+	for _, path := range candidates {
+		fileFindings, err := cgoFileFindings(path)
+		if err != nil {
+			return nil, err
+		}
+
+		findings = append(findings, fileFindings...)
+	}
+
+	return findings, nil
+}
+
+func isNonTestGoFile(path string) bool {
+	return filepath.Ext(path) == ".go" && !strings.HasSuffix(path, "_test.go")
+}
+
+func cgoFileFindings(path string) ([]Finding, error) {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("vet: reading %s: %w", path, err)
+	}
+
+	fset := token.NewFileSet()
+
+	file, err := parser.ParseFile(fset, path, src, parser.ParseComments)
+	if err != nil {
+		return nil, fmt.Errorf("vet: parsing %s: %w", path, err)
+	}
+
+	imps := cgoImports(file)
+	if len(imps) == 0 {
+		return nil, nil
+	}
+
+	allow := &allowances{fset: fset, lines: map[lineKey][]string{}}
+	allow.collect(file, fset.File(file.Pos()), src)
+
+	var findings []Finding
+
+	for _, imp := range imps {
+		if allow.allowed(RuleNondet, imp.Pos()) {
+			continue
+		}
+
+		findings = append(findings, Finding{
+			Rule:       RuleNondet,
+			Pos:        fset.Position(imp.Pos()),
+			Message:    msgCgo,
+			Suggestion: fixCgo,
+		})
+	}
+
+	return findings, nil
 }
 
 func sortFindings(findings []Finding) {

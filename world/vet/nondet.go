@@ -22,6 +22,7 @@ const (
 	fixRuntime = "do not let scheduler or machine facts into state"
 	fixAddress = "an address is different on every run: never store or order by one"
 	fixCgo     = "C code is outside every determinism check: keep it out of simulation packages"
+	msgCgo     = "cgo runs C code the determinism checks cannot see"
 )
 
 // nondetSource says which package-level names of one package are sources of nondeterminism.
@@ -176,11 +177,22 @@ func runNondet(pass *analysis.Pass, allow *analysis.Analyzer) (any, error) {
 
 // reportCgo reports an import of "C", including raw-string imports such as `C`.
 func reportCgo(rep *reporter, file *ast.File) {
+	for _, imp := range cgoImports(file) {
+		rep.report(imp, msgCgo, fixCgo)
+	}
+}
+
+// cgoImports returns every import spec in file whose unquoted path is "C".
+func cgoImports(file *ast.File) []*ast.ImportSpec {
+	var found []*ast.ImportSpec
+
 	for _, imp := range file.Imports {
 		if path, err := strconv.Unquote(imp.Path.Value); err == nil && path == "C" {
-			rep.report(imp, "cgo runs C code the determinism checks cannot see", fixCgo)
+			found = append(found, imp)
 		}
 	}
+
+	return found
 }
 
 // hashWrites returns the selectors in file that call an io method on a hash: a [hash.Hash] is an
