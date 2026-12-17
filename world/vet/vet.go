@@ -180,6 +180,18 @@ func checkBuild(ctx context.Context, res *Result, build Target, patterns []strin
 		findings = append(findings, cgo...)
 	}
 
+	excludedPaths := make([]string, 0, len(excluded))
+	for _, pkg := range excluded {
+		excludedPaths = append(excludedPaths, pkg.PkgPath)
+
+		cgo, cgoErr := cgoFindings(pkg, build)
+		if cgoErr != nil {
+			return nil, cgoErr
+		}
+
+		findings = append(findings, cgo...)
+	}
+
 	for _, f := range findings {
 		if key := keyOf(f); !seen[key] {
 			seen[key] = true
@@ -190,7 +202,7 @@ func checkBuild(ctx context.Context, res *Result, build Target, patterns []strin
 
 	res.Builds = append(res.Builds, buildName(build))
 
-	return excluded, nil
+	return excludedPaths, nil
 }
 
 // sourceBuilds returns the build selections the source analyzers check: each target's, and the
@@ -265,9 +277,9 @@ func analyze(pkgs []*packages.Package) ([]Finding, error) {
 
 // loadPackages loads and type-checks the non-test files of the matched packages, as build selects
 // them. Dependencies come from export data, so only the named packages are parsed. A package build
-// includes no file of is left out, and its import path returned in excluded.
+// includes no file of is returned in excluded so its ignored cgo files can still be inspected.
 func loadPackages(ctx context.Context, dir string, build Target, patterns []string) (
-	[]*packages.Package, []string, error,
+	[]*packages.Package, []*packages.Package, error,
 ) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
@@ -289,13 +301,13 @@ func loadPackages(ctx context.Context, dir string, build Target, patterns []stri
 
 	var (
 		loaded   []*packages.Package
-		excluded []string
+		excluded []*packages.Package
 		problems []string
 	)
 
 	for _, pkg := range pkgs {
 		if len(pkg.GoFiles) == 0 && len(pkg.IgnoredFiles) > 0 {
-			excluded = append(excluded, pkg.PkgPath)
+			excluded = append(excluded, pkg)
 
 			continue
 		}

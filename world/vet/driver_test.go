@@ -329,4 +329,43 @@ func TestRunReportsCgo(t *testing.T) {
 		assert.Equal(t, []string{"nondet raw.go:5"}, rulePositions(res))
 		assert.Contains(t, res.Findings[0].Message, "cgo runs C code")
 	})
+
+	t.Run("cross-target cgo-only file beside pure Go target", func(t *testing.T) {
+		t.Parallel()
+
+		// Target-split package: pure Go on amd64, cgo-only on arm64 (excluded on cross-build).
+		archDir := writeTestModule(t, map[string]string{
+			"plain_amd64.go": "package splitcgo\n\nfunc Value() int { return 1 }\n",
+			"cgo_arm64.go": "package splitcgo\n\n" +
+				"/*\nint value(void) { return 2; }\n*/\n" +
+				"import \"C\"\n\n" +
+				"func Value() int { return int(C.value()) }\n",
+		})
+
+		res, err := vet.Run(t.Context(), vet.Options{Dir: archDir, Enforce: true}, ".")
+		require.NoError(t, err)
+		require.ErrorIs(t, res.Err(), vet.ErrFindings)
+		assert.Equal(t, 1, res.ExitCode())
+		assert.Equal(t, []string{"nondet cgo_arm64.go:6"}, rulePositions(res))
+		assert.Contains(t, res.Findings[0].Message, "cgo runs C code")
+
+		// Always cross-compiled target (plan9/386) so the excluded-package cgo path is exercised
+		// regardless of host GOOS/GOARCH.
+		plan9Dir := writeTestModule(t, map[string]string{
+			"plain.go": "//go:build !plan9\n\npackage splitcgo\n\nfunc Value() int { return 1 }\n",
+			"cgo_plan9.go": "//go:build plan9\n\npackage splitcgo\n\n" +
+				"import \"C\"\n\n" +
+				"func Value() int { return 2 }\n",
+		})
+
+		plan9Res, err := vet.Run(t.Context(), vet.Options{
+			Dir:     plan9Dir,
+			Enforce: true,
+			Targets: []vet.Target{{Name: "plan9", GOOS: "plan9", GOARCH: "386"}},
+		}, ".")
+		require.NoError(t, err)
+		require.ErrorIs(t, plan9Res.Err(), vet.ErrFindings)
+		assert.Equal(t, []string{"nondet cgo_plan9.go:5"}, rulePositions(plan9Res))
+		assert.Contains(t, plan9Res.Findings[0].Message, "cgo runs C code")
+	})
 }
