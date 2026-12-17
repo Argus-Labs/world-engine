@@ -10,14 +10,13 @@ import (
 
 	"github.com/charmbracelet/bubbles/key"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
-
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
 	"github.com/argus-labs/world-engine/cli/internal/local"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/status"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/logtail"
@@ -279,45 +278,37 @@ func debugActions(rt *local.Runtime, sel *logTarget) []logtail.ExtraAction {
 		return nil
 	}
 
-	instance := sel.Instance
-
 	// Every key reads the instance's management listener and token from its container again: a
 	// reload recreates the container, with the token of the run that reloads it.
-	return debugActionsAt(func(ctx context.Context) (worldv2connect.DebugServiceClient, error) {
-		at, err := rt.ShardManagement(ctx, instance)
-		if err != nil {
-			return nil, fmt.Errorf(
-				"instance %q has no management listener; start the world again with this CLI: %w",
-				instance, err,
-			)
-		}
-
-		if at.URL == "" {
-			return nil, fmt.Errorf(
-				"instance %q has no management listener; start the world again with this CLI",
-				instance,
-			)
-		}
-
-		return at.Debug(), nil
-	}, instance)
+	return debugActionsAt(rt.ShardManagement, sel.Instance)
 }
 
-// debugActionsAt returns the tail view's debug hotkeys for a shard instance, whose debug service
-// dial returns a client of.
+// debugActionsAt returns the tail view's debug hotkeys for a shard instance, looking up its
+// management listener on each press.
 func debugActionsAt(
-	dial func(ctx context.Context) (worldv2connect.DebugServiceClient, error), instance string,
+	lookup func(ctx context.Context, instance string) (shardclient.Management, error),
+	instance string,
 ) []logtail.ExtraAction {
 	bind := func(digit, label string, action debug.Action) logtail.ExtraAction {
 		return logtail.ExtraAction{
 			Binding: key.NewBinding(key.WithKeys(digit), key.WithHelp(digit, label)),
 			Run: func(ctx context.Context) (string, error) {
-				client, err := dial(ctx)
+				at, err := lookup(ctx, instance)
 				if err != nil {
-					return "", err
+					return "", fmt.Errorf(
+						"instance %q has no management listener; start the world again with this CLI: %w",
+						instance, err,
+					)
 				}
 
-				result, err := action(ctx, client, instance)
+				if at.URL == "" {
+					return "", fmt.Errorf(
+						"instance %q has no management listener; start the world again with this CLI",
+						instance,
+					)
+				}
+
+				result, err := action(ctx, at.Debug(), instance)
 
 				return result.Message, err
 			},
