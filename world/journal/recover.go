@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/argus-labs/world-engine/world"
 )
@@ -96,7 +97,9 @@ func (p *replayer) fence(ctx context.Context, view *logView, snapshot uint64) er
 }
 
 // Recover restores sim to the latest recorded state and makes the journal ready to
-// be appended to. It runs once, before anything else is done with the journal.
+// be appended to. Once a recovery succeeds, Recover runs once (later calls return ErrRecovered).
+// If Recover fails, any partially started writer and per-run state are rolled back so the journal
+// remains unrecovered and may be retried, audited, or closed cleanly.
 //
 // It loads the newest snapshot that can be loaded and replays the log from there to its end,
 // checking every tick against the outcome the log records: its commit record, with the digest and
@@ -149,14 +152,14 @@ func (j *Journal) Recover(sim *world.World) (Recovery, error) {
 		return rec, err
 	}
 
-	j.types = types
-	j.header = segmentHeader{
+	header := segmentHeader{
 		every:    j.opts.SnapshotEvery,
 		tickRate: uint32(j.opts.World.TickRate), //nolint:gosec // validated by world.TickInterval <= MaxTickRate
 		epoch:    j.catalog.Epoch(), genesis: j.genesis(),
 		schema: j.catalog.SchemaHash(), config: ConfigHash(sim, j.opts.ModuleConfig),
 		simVersion: j.opts.SimVersion,
 	}
+	run := newJournalRun(types, header)
 
 	muted := sim.Replaying()
 
@@ -166,7 +169,7 @@ func (j *Journal) Recover(sim *world.World) (Recovery, error) {
 	p := j.replayer(sim, types)
 	p.eng.j = j
 
-	w := &writer{j: j, types: writerTypes}
+	w := &writer{j: j, run: run, types: writerTypes}
 
 	err = j.recover(context.Background(), p, w, &rec)
 	rec.Tick = sim.TickNum()
@@ -182,66 +185,50 @@ func (j *Journal) Recover(sim *world.World) (Recovery, error) {
 // rollbackRecover tears down any writer started during a failed Recover and restores the journal
 // to an unrecovered state so callers do not leak goroutines and can cleanly close, audit, or retry.
 func (j *Journal) rollbackRecover() {
-	if j.started.Load() {
-		j.mu.Lock()
-		j.abortWriter = true
-		j.pending = j.pending[:0]
-		j.cuts = j.cuts[:0]
-		j.checks = j.checks[:0]
-		j.wake = false
+	var (
+		done   chan struct{}
+		cancel context.CancelFunc
+	)
 
-		if j.snap.has {
-			j.recycle(j.snap.data[:0])
-			j.snap = snapshotJob{}
-		}
+	j.mu.Lock()
+	if r := j.run; r != nil {
+		r.aborted = true
+		r.pending = nil
+		r.cuts = nil
+		r.checks = nil
+		r.wake = false
+		r.snap = snapshotJob{}
 
-		j.syncDone = j.syncReq
-		cancel := j.writerCancel
-		j.writerCancel = nil
-		done := j.done
-
-		if cancel != nil {
-			cancel()
-		}
+		cancel = r.writerCancel
+		r.writerCancel = nil
+		done = r.done
 
 		j.work.Signal()
 		j.change.Broadcast()
-		j.mu.Unlock()
+	}
+	j.mu.Unlock()
 
-		<-done
-
-		j.mu.Lock()
-		j.abortWriter = false
-		j.err = nil
-		j.pending = j.pending[:0]
-		j.pendingSeq = 0
-		j.cuts = j.cuts[:0]
-		j.checks = j.checks[:0]
-		j.wake = false
-		j.snap = snapshotJob{}
-		j.snapReq = 0
-		j.snapDone = 0
-		j.snapErr = nil
-		j.syncReq = 0
-		j.syncDone = 0
-		j.done = make(chan struct{})
-		j.started.Store(false)
-		j.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 
+	if done != nil {
+		timer := time.NewTimer(j.opts.IOTimeout)
+
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+
+	j.mu.Lock()
+	j.run = nil
+	j.started.Store(false)
+	j.change.Broadcast()
+	j.mu.Unlock()
+
 	j.shard.Store(nil)
-	j.types = nil
-	j.seq = 0
-	j.synced.Store(0)
-	clear(j.bounds)
-	j.bounds = j.bounds[:0]
-	j.committed = 0
-	j.durable = 0
-	j.hasSnap = false
-	j.snapTick = 0
-	j.rotate = false
-	j.segBytes = 0
-	j.lastRecord = 0
 }
 
 func (j *Journal) recover(ctx context.Context, p *replayer, w *writer, rec *Recovery) error {
@@ -292,7 +279,7 @@ func (j *Journal) recover(ctx context.Context, p *replayer, w *writer, rec *Reco
 	}
 
 	// A snapshot of the state the shard was loaded at is in storage already.
-	j.snapTick, j.hasSnap = env.tick, true
+	w.run.snapTick, w.run.hasSnap = env.tick, true
 
 	if tail != nil {
 		if err := j.rerun(p, tail, rec); err != nil {
@@ -307,7 +294,7 @@ func (j *Journal) recover(ctx context.Context, p *replayer, w *writer, rec *Reco
 		return err
 	}
 
-	j.durable = shard.TickNum()
+	w.run.durable = shard.TickNum()
 
 	return nil
 }
@@ -358,7 +345,7 @@ func (j *Journal) begin(ctx context.Context, p *replayer, w *writer, view *logVi
 	}
 
 	j.mu.Lock()
-	err = j.snapErr
+	err = w.run.snapErr
 	j.mu.Unlock()
 
 	return err
@@ -422,15 +409,23 @@ func (j *Journal) start(ctx context.Context, w *writer, view *logView, snapshot,
 	}
 
 	tick := j.shard.Load().TickNum()
-	j.committed, j.durable, j.lastRecord = tick, tick, base
+	r := w.run
+	r.committed, r.durable, r.lastRecord = tick, tick, base
 
 	writerCtx, writerCancel := context.WithCancel(context.Background())
 
 	j.mu.Lock()
-	j.writerCancel = writerCancel
-	j.mu.Unlock()
+	if j.closing {
+		j.mu.Unlock()
+		writerCancel()
 
+		return ErrClosed
+	}
+
+	r.writerCancel = writerCancel
+	j.run = r
 	j.started.Store(true)
+	j.mu.Unlock()
 
 	go w.loop(writerCtx)
 

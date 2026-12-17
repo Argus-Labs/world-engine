@@ -201,10 +201,7 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 			failErr:        errBoom,
 		}
 
-		var (
-			reported errorLog
-			failing  atomic.Bool
-		)
+		var failing atomic.Bool
 
 		failing.Store(true)
 
@@ -212,12 +209,18 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 		opts := attempt1.options()
 		opts.SnapshotEvery = every
 		opts.IOTimeout = 2 * time.Second
-		opts.OnError = reported.add
-		opts.OnRecoveredTick = func(res world.TickResult) {
-			// OnRecoveredTick runs strictly after rerun() committed tick 4 and queued its
-			// snapshot (snapReq=1, snapDone=0). Release AppendSegment #2 to fail batch 1 now.
-			if res.Tick == every && failing.CompareAndSwap(true, false) {
+		// SnapshotExtra runs before commitSnapshot stages the snapshot, guaranteeing the writer
+		// already took batch 1 (without the snapshot) before tick 4's snapshot is queued with
+		// snapReq=1, snapDone=0.
+		opts.SnapshotExtra = func(dst []byte, _ *world.TickResult) []byte {
+			if failing.Load() {
 				<-storage.enteredFail
+			}
+
+			return dst
+		}
+		opts.OnRecoveredTick = func(res world.TickResult) {
+			if res.Tick == every && failing.CompareAndSwap(true, false) {
 				close(storage.waitBeforeFail)
 			}
 		}
@@ -228,10 +231,8 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 		_, err = j.Recover(attempt1.shard)
 		require.ErrorIs(t, err, errBoom)
 
-		// No spurious context.Canceled should have been reported during rollback.
-		for _, repErr := range reported.all() {
-			require.NotErrorIs(t, repErr, context.Canceled)
-		}
+		// Rollback must reset all per-run stats cleanly.
+		assert.Equal(t, journal.Stats{}, j.Stats())
 
 		// Retrying Recover on a fresh shard must succeed promptly without deadlocking on stale
 		// snapReq/syncReq counters or reporting a stale Durable() watermark.
@@ -244,13 +245,385 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 		driver, err := journal.NewDriver(j, attempt2.shard)
 		require.NoError(t, err)
 
-		_, err = driver.Tick()
-		require.NoError(t, err)
+		for i := 1; i <= 3; i++ {
+			_, err = driver.Tick()
+			require.NoError(t, err)
+
+			d := driver.Durable()
+			require.GreaterOrEqual(t, d, world.TickNum(every), "watermark regressed below recovered tick")
+			require.LessOrEqual(t, d, world.TickNum(every+i))
+		}
+
 		require.NoError(t, j.Sync(ctx))
-		assert.Equal(t, world.TickNum(every+1), driver.Durable())
+		assert.Equal(t, world.TickNum(every+3), driver.Durable())
 
 		require.NoError(t, driver.Close(ctx))
 	})
+
+	t.Run("rollback suppresses spurious context.Canceled OnError", func(t *testing.T) {
+		t.Parallel()
+
+		const every = 4
+
+		killed := seedCutRerunLog(t)
+		storage := &cancelOnAppendStorage{
+			MemStorage:   killed,
+			holdOnAppend: 2,
+			entered:      make(chan struct{}),
+			canceled:     make(chan struct{}),
+		}
+
+		var reported errorLog
+
+		attempt := newLab(t)
+		opts := attempt.options()
+		opts.SnapshotEvery = every
+		opts.IOTimeout = 10 * time.Second
+		opts.OnError = reported.add
+		// Block until the writer is inside AppendSegment #2 waiting on ctx.Done(), then fail
+		// snapshot finalization immediately so rollbackRecover cancels the in-flight writer.
+		opts.SnapshotExtra = func(_ []byte, _ *world.TickResult) []byte {
+			<-storage.entered
+			return nil
+		}
+
+		j, err := journal.Open(storage, opts)
+		require.NoError(t, err)
+
+		_, err = j.Recover(attempt.shard)
+		require.Error(t, err)
+
+		select {
+		case <-storage.canceled:
+		default:
+			t.Fatal("writer AppendSegment never observed context cancellation")
+		}
+
+		require.Empty(t, reported.all(), "aborted writer must not report spurious OnError")
+		assert.Equal(t, journal.Stats{}, j.Stats())
+		require.NoError(t, j.Close(ctx))
+	})
+
+	t.Run("retry Recover resets pendingSeq so stalled tick is not reported durable", func(t *testing.T) {
+		t.Parallel()
+
+		const every = 4
+
+		killed := seedCutRerunLog(t)
+		storage := &watermarkStorage{
+			MemStorage:    killed,
+			snapEntered:   make(chan struct{}),
+			snapRelease:   make(chan struct{}),
+			snapFinished:  make(chan struct{}),
+			appendEntered: make(chan struct{}),
+			appendRelease: make(chan struct{}),
+		}
+
+		attempt1 := newLab(t)
+		opts := attempt1.options()
+		opts.SnapshotEvery = every
+		opts.IOTimeout = 150 * time.Millisecond
+
+		j, err := journal.Open(storage, opts)
+		require.NoError(t, err)
+
+		recErr := make(chan error, 1)
+
+		go func() {
+			_, rErr := j.Recover(attempt1.shard)
+			recErr <- rErr
+		}()
+
+		// Writer synced attempt 1's rerun record+commit (synced=2) and is now stalled in WriteSnapshot.
+		<-storage.snapEntered
+		require.ErrorIs(t, <-recErr, context.DeadlineExceeded)
+
+		close(storage.snapRelease)
+		<-storage.snapFinished
+
+		assert.Equal(t, journal.Stats{}, j.Stats())
+
+		attempt2 := newLab(t)
+		rec, err := j.Recover(attempt2.shard)
+		require.NoError(t, err)
+		require.Equal(t, world.TickNum(every), rec.Tick)
+		require.Equal(t, world.TickNum(every), j.Durable())
+
+		driver, err := journal.NewDriver(j, attempt2.shard)
+		require.NoError(t, err)
+
+		storage.holdAppend.Store(true)
+
+		_, err = driver.Tick()
+		require.NoError(t, err)
+
+		<-storage.appendEntered
+		require.Equal(t, world.TickNum(every), driver.Durable(),
+			"tick %d must not be reported durable while writer is stalled on AppendSegment", every+1)
+
+		close(storage.appendRelease)
+		require.NoError(t, j.Sync(ctx))
+		require.Equal(t, world.TickNum(every+1), driver.Durable())
+		require.NoError(t, driver.Close(ctx))
+	})
+
+	t.Run("concurrent Close and Sync during failing Recover return promptly", func(t *testing.T) {
+		t.Parallel()
+
+		const every = 4
+
+		t.Run("concurrent Close", func(t *testing.T) {
+			t.Parallel()
+
+			killed := seedCutRerunLog(t)
+			storage := &blockingAppendStorage{
+				MemStorage: killed,
+				holdOn:     2,
+				entered:    make(chan struct{}),
+				release:    make(chan struct{}),
+			}
+
+			staged := make(chan struct{})
+
+			var once sync.Once
+
+			attempt := newLab(t)
+			opts := attempt.options()
+			opts.SnapshotEvery = every
+			opts.IOTimeout = 150 * time.Millisecond
+			opts.SnapshotExtra = func(dst []byte, _ *world.TickResult) []byte {
+				<-storage.entered
+				return dst
+			}
+			opts.OnRecoveredTick = func(res world.TickResult) {
+				if res.Tick == every {
+					once.Do(func() { close(staged) })
+				}
+			}
+
+			j, err := journal.Open(storage, opts)
+			require.NoError(t, err)
+
+			recErr := make(chan error, 1)
+
+			go func() {
+				_, rErr := j.Recover(attempt.shard)
+				recErr <- rErr
+			}()
+
+			<-staged
+
+			const closeBudget = 5 * time.Second
+
+			closeCtx, cancel := context.WithTimeout(ctx, closeBudget)
+			defer cancel()
+
+			closeErr := make(chan error, 1)
+
+			go func() { closeErr <- j.Close(closeCtx) }()
+
+			// Recover must return on IOTimeout even before storage.release is closed, proving
+			// rollbackRecover bounds its wait on the writer goroutine.
+			select {
+			case err = <-recErr:
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(3 * time.Second):
+				close(storage.release)
+				t.Fatal("Recover waited unboundedly on stalled storage during rollback")
+			}
+
+			close(storage.release)
+
+			select {
+			case err = <-closeErr:
+				require.NoError(t, err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("concurrent Close stayed stranded after Recover rolled back")
+			}
+
+			require.True(t, storage.closed.Load())
+		})
+
+		t.Run("concurrent Sync", func(t *testing.T) {
+			t.Parallel()
+
+			killed := seedCutRerunLog(t)
+			storage := &blockingAppendStorage{
+				MemStorage: killed,
+				holdOn:     2,
+				entered:    make(chan struct{}),
+				release:    make(chan struct{}),
+			}
+
+			staged := make(chan struct{})
+
+			var once sync.Once
+
+			attempt := newLab(t)
+			opts := attempt.options()
+			opts.SnapshotEvery = every
+			opts.IOTimeout = 150 * time.Millisecond
+			opts.SnapshotExtra = func(dst []byte, _ *world.TickResult) []byte {
+				<-storage.entered
+				return dst
+			}
+			opts.OnRecoveredTick = func(res world.TickResult) {
+				if res.Tick == every {
+					once.Do(func() { close(staged) })
+				}
+			}
+
+			j, err := journal.Open(storage, opts)
+			require.NoError(t, err)
+
+			recErr := make(chan error, 1)
+
+			go func() {
+				_, rErr := j.Recover(attempt.shard)
+				recErr <- rErr
+			}()
+
+			<-staged
+
+			syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+
+			syncErr := make(chan error, 1)
+
+			go func() { syncErr <- j.Sync(syncCtx) }()
+
+			select {
+			case err = <-recErr:
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(3 * time.Second):
+				close(storage.release)
+				t.Fatal("Recover waited unboundedly on stalled storage during rollback")
+			}
+
+			// Concurrent Sync must wake immediately on rollback without waiting for storage.release.
+			select {
+			case err = <-syncErr:
+				require.ErrorIs(t, err, journal.ErrNotRecovered)
+			case <-time.After(2 * time.Second):
+				close(storage.release)
+				t.Fatal("concurrent Sync stayed stranded after Recover rolled back")
+			}
+
+			close(storage.release)
+			require.NoError(t, j.Close(ctx))
+		})
+	})
+}
+
+func seedCutRerunLog(t *testing.T) *journal.MemStorage {
+	t.Helper()
+
+	const every = 4
+
+	ctx := testContext(t)
+	seed := newLab(t)
+	seedOpts := seed.options()
+	seedOpts.SnapshotEvery = every
+
+	baseStorage := journal.NewMemStorage()
+	jSeed, dSeed, _ := seed.start(t, baseStorage, seedOpts)
+
+	for range every {
+		_, err := dSeed.Tick()
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, jSeed.Sync(ctx))
+
+	killed := baseStorage.Clone()
+
+	require.NoError(t, jSeed.Close(ctx))
+	require.Equal(t, world.TickNum(every), cutLastCommit(t, killed))
+	require.NoError(t, killed.RemoveSnapshot(ctx, every))
+
+	return killed
+}
+
+type blockingAppendStorage struct {
+	*journal.MemStorage
+
+	holdOn  int32
+	calls   atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+	closed  atomic.Bool
+}
+
+func (s *blockingAppendStorage) AppendSegment(ctx context.Context, id uint64, data []byte) error {
+	if s.calls.Add(1) == s.holdOn {
+		close(s.entered)
+		<-s.release
+	}
+
+	return s.MemStorage.AppendSegment(ctx, id, data)
+}
+
+func (s *blockingAppendStorage) Close() error {
+	s.closed.Store(true)
+
+	return s.MemStorage.Close()
+}
+
+type cancelOnAppendStorage struct {
+	*journal.MemStorage
+
+	holdOnAppend int32
+	calls        atomic.Int32
+	entered      chan struct{}
+	canceled     chan struct{}
+}
+
+func (s *cancelOnAppendStorage) AppendSegment(ctx context.Context, id uint64, data []byte) error {
+	if s.calls.Add(1) == s.holdOnAppend {
+		close(s.entered)
+		<-ctx.Done()
+		close(s.canceled)
+
+		return ctx.Err()
+	}
+
+	return s.MemStorage.AppendSegment(ctx, id, data)
+}
+
+type watermarkStorage struct {
+	*journal.MemStorage
+
+	snapCalls     atomic.Int32
+	snapEntered   chan struct{}
+	snapRelease   chan struct{}
+	snapFinished  chan struct{}
+	holdAppend    atomic.Bool
+	appendOnce    sync.Once
+	appendEntered chan struct{}
+	appendRelease chan struct{}
+}
+
+func (s *watermarkStorage) WriteSnapshot(ctx context.Context, tick uint64, data []byte) error {
+	if s.snapCalls.Add(1) == 1 {
+		close(s.snapEntered)
+		<-s.snapRelease
+
+		err := s.MemStorage.WriteSnapshot(ctx, tick, data)
+		close(s.snapFinished)
+
+		return err
+	}
+
+	return s.MemStorage.WriteSnapshot(ctx, tick, data)
+}
+
+func (s *watermarkStorage) AppendSegment(ctx context.Context, id uint64, data []byte) error {
+	if s.holdAppend.Load() {
+		s.appendOnce.Do(func() { close(s.appendEntered) })
+		<-s.appendRelease
+	}
+
+	return s.MemStorage.AppendSegment(ctx, id, data)
 }
 
 type rerunFailStorage struct {
@@ -280,7 +653,9 @@ func (s *rerunFailStorage) AppendSegment(ctx context.Context, id uint64, data []
 }
 
 // TestRecoverConcurrentAuditHasNoDataRace verifies P0-3: calling Audit concurrently with Recover
-// triggers no data race on Journal.shard under -race.
+// triggers no data race on Journal.shard under -race. Pre-building the reader shards before
+// launching the goroutines ensures Audit's read of Journal.shard has no happens-before edge with
+// Recover's write.
 func TestRecoverConcurrentAuditHasNoDataRace(t *testing.T) {
 	t.Parallel()
 
@@ -300,25 +675,35 @@ func TestRecoverConcurrentAuditHasNoDataRace(t *testing.T) {
 
 	require.NoError(t, j1.Close(ctx))
 
-	recLab := newLab(t)
-	j2, err := journal.Open(killed, recLab.options())
-	require.NoError(t, err)
+	for range 4 {
+		recLab := newLab(t)
+		reader := newLab(t)
 
-	var wg sync.WaitGroup
+		j2, err := journal.Open(killed.Clone(), recLab.options())
+		require.NoError(t, err)
 
-	wg.Go(func() {
-		for range 8 {
-			reader := newLab(t)
+		ready := make(chan struct{})
+		goCh := make(chan struct{})
+
+		var wg sync.WaitGroup
+
+		wg.Go(func() {
+			close(ready)
+			<-goCh
+
 			_, auditErr := j2.Audit(reader.shard, 1, 5, nil)
 			assert.NoError(t, auditErr)
-		}
-	})
+		})
 
-	_, err = j2.Recover(recLab.shard)
-	require.NoError(t, err)
+		<-ready
+		close(goCh)
 
-	wg.Wait()
-	require.NoError(t, j2.Close(ctx))
+		_, err = j2.Recover(recLab.shard)
+		require.NoError(t, err)
+
+		wg.Wait()
+		require.NoError(t, j2.Close(ctx))
+	}
 }
 
 // ctxGate is a Storage whose AppendSegment blocks until either released or ctx is canceled.
@@ -397,19 +782,23 @@ func TestCloseDoubleBeforeRecoverWakesBackpressureAndCancelsIO(t *testing.T) {
 
 		require.Eventually(t, func() bool { return j.Stats().Blocked > 0 }, time.Minute, time.Millisecond)
 
-		closeCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-		defer cancel()
+		// Close with a long context while the writer is still blocked in storage. The blocked
+		// Append must wake immediately on Close's j.change.Broadcast() before Close finishes
+		// waiting for the writer.
+		closed := make(chan error, 1)
 
-		_ = j.Close(closeCtx)
+		go func() { closed <- j.Close(testContext(t)) }()
 
 		select {
 		case err := <-appendErr:
 			require.ErrorIs(t, err, journal.ErrClosed)
-		case <-testContext(t).Done():
-			t.Fatal("Close failed to wake caller blocked in waitForSpace")
+		case <-time.After(3 * time.Second):
+			storage.release(gateAppend)
+			t.Fatal("Close failed to wake caller blocked in waitForSpace while waiting for writer")
 		}
 
 		storage.release(gateAppend)
+		require.NoError(t, <-closed)
 	})
 
 	t.Run("close timeout cancels in-flight writer IO context", func(t *testing.T) {

@@ -242,7 +242,7 @@ func (e *engine) merge(replies []world.Reply) []world.Reply {
 // commit does what follows a committed tick, live and replayed alike.
 func (e *engine) commit(res world.TickResult, k known) (world.TickResult, bool, error) {
 	if e.j != nil && !k.closed {
-		e.j.committed = res.Tick
+		e.j.run.committed = res.Tick
 	}
 
 	if err := e.reset(res, k); err != nil {
@@ -306,7 +306,7 @@ func (e *engine) snapshot(res *world.TickResult) error {
 	j := e.j
 
 	tick := e.shard.TickNum()
-	if j.hasSnap && j.snapTick == uint64(tick) {
+	if j.run.hasSnap && j.run.snapTick == uint64(tick) {
 		return nil
 	}
 
@@ -367,7 +367,7 @@ func NewDriver(j *Journal, sim *world.World) (*Driver, error) {
 		return nil, fmt.Errorf("%w: the journal recovered another shard", ErrOptions)
 	}
 
-	return &Driver{j: j, eng: engine{shard: sim, types: j.types, j: j}}, nil
+	return &Driver{j: j, eng: engine{shard: sim, types: j.run.types, j: j}}, nil
 }
 
 // Tick runs one tick.
@@ -424,7 +424,7 @@ func (d *Driver) Snapshot() error {
 
 	var buf []byte
 
-	if !d.j.hasSnap || d.j.snapTick != uint64(tick) {
+	if !d.j.run.hasSnap || d.j.run.snapTick != uint64(tick) {
 		var err error
 
 		buf, err = wire.AppendState(d.j.beginSnapshot(tick), d.j.catalog, shard.View())

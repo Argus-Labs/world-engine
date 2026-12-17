@@ -29,14 +29,32 @@ type Journal struct {
 	revision [32]byte
 	history  [][32]byte
 
-	// The fields below are set by Recover and constant afterwards (cleared on Recover failure).
-	shard   atomic.Pointer[world.World]
-	types   *inputTable
-	header  segmentHeader
+	// shard is bound during Recover and cleared on rollback; read concurrently by Audit.
+	shard atomic.Pointer[world.World]
+	// started is true while a run's writer is active (between start and rollbackRecover).
 	started atomic.Bool
-	done    chan struct{}
 
-	// The fields below belong to the goroutine that drives the shard.
+	mu sync.Mutex
+	// work wakes the writer; change wakes whoever waits for it.
+	work   *sync.Cond
+	change *sync.Cond
+	// run holds all per-run state (writer coordination, counters, watermarks, stats).
+	// It is non-nil only while a Recover has started a writer and has not rolled back.
+	run     *journalRun
+	closing bool
+	closed  bool
+}
+
+// journalRun holds all per-run state created by Recover and discarded by rollbackRecover.
+// Keeping it in one struct resets every counter, watermark, buffer and stat atomically on rollback
+// and isolates an aborted writer goroutine from any subsequent Recover attempt.
+type journalRun struct {
+	// Immutable once initialized by Recover/start.
+	types  *inputTable
+	header segmentHeader
+	done   chan struct{}
+
+	// Owned by the goroutine that drives the shard.
 	seq uint64
 	// bounds lists, oldest first, the ticks whose last log entry the writer had not synced when
 	// last looked at.
@@ -55,13 +73,10 @@ type Journal struct {
 	// the base of the next segment: see segmentHeader.
 	lastRecord uint64
 
-	// synced is the number of log entries the writer has made durable.
+	// synced is the number of log entries this run's writer has made durable.
 	synced atomic.Uint64
 
-	mu sync.Mutex
-	// work wakes the writer; change wakes whoever waits for it.
-	work         *sync.Cond
-	change       *sync.Cond
+	// Protected by Journal.mu.
 	writerCancel context.CancelFunc
 	// pending is the part of the log the writer has not taken yet, and cuts the places in it
 	// where a new segment starts.
@@ -83,13 +98,19 @@ type Journal struct {
 	// spare holds snapshot buffers the writer is done with.
 	spare [][]byte
 	// syncReq counts the calls to Sync, and syncDone is the count the writer has satisfied.
-	syncReq     uint64
-	syncDone    uint64
-	err         error
-	abortWriter bool
-	closing     bool
-	closed      bool
-	stats       Stats
+	syncReq  uint64
+	syncDone uint64
+	err      error
+	aborted  bool
+	stats    Stats
+}
+
+func newJournalRun(types *inputTable, header segmentHeader) *journalRun {
+	return &journalRun{
+		types:  types,
+		header: header,
+		done:   make(chan struct{}),
+	}
 }
 
 // boundary says that a tick is durable once seq log entries are synced.
@@ -118,7 +139,7 @@ func Open(storage Storage, opts Options) (*Journal, error) {
 
 	j := &Journal{
 		storage: storage, opts: opts, catalog: opts.Catalog, unbounded: unboundedTypes(lock.Types),
-		revision: opts.Catalog.Revision().ID, done: make(chan struct{}),
+		revision: opts.Catalog.Revision().ID,
 	}
 
 	for _, r := range lock.History() {
@@ -144,7 +165,8 @@ func (j *Journal) Append(rec TickRecord) error {
 		return ErrNotRecovered
 	}
 
-	j.advanceDurable()
+	r := j.run
+	j.advanceDurable(r)
 
 	limit := maxFrameLen
 	if j.hooks.maxFrame > 0 {
@@ -153,20 +175,20 @@ func (j *Journal) Append(rec TickRecord) error {
 
 	j.mu.Lock()
 
-	if err := j.waitForSpace(); err != nil {
+	if err := j.waitForSpace(r); err != nil {
 		j.mu.Unlock()
 
 		return err
 	}
 
-	before := len(j.pending)
-	b, start := beginRecord(j.pending, uint64(rec.Tick), rec.PrevDigest, len(rec.Inputs))
+	before := len(r.pending)
+	b, start := beginRecord(r.pending, uint64(rec.Tick), rec.PrevDigest, len(rec.Inputs))
 	check := false
 
 	for i := range rec.Inputs {
 		var unbounded bool
 
-		b, unbounded = j.types.appendInput(b, &rec.Inputs[i])
+		b, unbounded = r.types.appendInput(b, &rec.Inputs[i])
 		if len(b)-start > limit {
 			j.mu.Unlock()
 
@@ -186,30 +208,30 @@ func (j *Journal) Append(rec TickRecord) error {
 
 	// Every entry of the ticks before this record has been appended: they are durable once the
 	// writer has synced what is pending now.
-	if len(j.bounds) == 0 || j.bounds[len(j.bounds)-1].seq != j.seq {
-		j.bounds = append(j.bounds, boundary{tick: j.committed, seq: j.seq})
+	if len(r.bounds) == 0 || r.bounds[len(r.bounds)-1].seq != r.seq {
+		r.bounds = append(r.bounds, boundary{tick: r.committed, seq: r.seq})
 	}
 
-	if j.rotate || j.segBytes >= j.opts.SegmentBytes {
-		j.cuts = append(j.cuts, cut{off: before, base: j.lastRecord, prior: j.segBytes})
-		j.rotate, j.segBytes = false, 0
+	if r.rotate || r.segBytes >= j.opts.SegmentBytes {
+		r.cuts = append(r.cuts, cut{off: before, base: r.lastRecord, prior: r.segBytes})
+		r.rotate, r.segBytes = false, 0
 	}
 
-	j.lastRecord = uint64(rec.Tick)
+	r.lastRecord = uint64(rec.Tick)
 
 	if check {
-		j.checks = append(j.checks, before)
-		j.stats.Checked++
+		r.checks = append(r.checks, before)
+		r.stats.Checked++
 	}
 
 	endFrame(b, start)
-	j.pending = b
-	j.wake = true
-	j.seq++
-	j.pendingSeq = j.seq
-	j.segBytes += len(b) - before
-	j.stats.Records++
-	j.stats.Bytes += uint64(len(b) - before) //nolint:gosec // a slice grew
+	r.pending = b
+	r.wake = true
+	r.seq++
+	r.pendingSeq = r.seq
+	r.segBytes += len(b) - before
+	r.stats.Records++
+	r.stats.Bytes += uint64(len(b) - before) //nolint:gosec // a slice grew
 
 	j.mu.Unlock()
 	j.work.Signal()
@@ -219,21 +241,23 @@ func (j *Journal) Append(rec TickRecord) error {
 
 // mark appends a marker to the log.
 func (j *Journal) mark(kind entryKind, tick world.TickNum, digest uint64) error {
+	r := j.run
+
 	j.mu.Lock()
 
-	if err := j.waitForSpace(); err != nil {
+	if err := j.waitForSpace(r); err != nil {
 		j.mu.Unlock()
 
 		return err
 	}
 
-	before := len(j.pending)
-	j.pending = appendMarker(j.pending, kind, uint64(tick), digest)
-	j.wake = true
-	j.seq++
-	j.pendingSeq = j.seq
-	j.segBytes += len(j.pending) - before
-	j.stats.Bytes += uint64(len(j.pending) - before) //nolint:gosec // a slice grew
+	before := len(r.pending)
+	r.pending = appendMarker(r.pending, kind, uint64(tick), digest)
+	r.wake = true
+	r.seq++
+	r.pendingSeq = r.seq
+	r.segBytes += len(r.pending) - before
+	r.stats.Bytes += uint64(len(r.pending) - before) //nolint:gosec // a slice grew
 
 	j.mu.Unlock()
 	j.work.Signal()
@@ -247,19 +271,21 @@ func (j *Journal) mark(kind entryKind, tick world.TickNum, digest uint64) error 
 // snapshot or a halt takes it along as well. The tick is durable once its commit record is: see
 // Durable.
 func (j *Journal) commit(tick world.TickNum, digest uint64) error {
+	r := j.run
+
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	if err := j.waitForSpace(); err != nil {
+	if err := j.waitForSpace(r); err != nil {
 		return err
 	}
 
-	before := len(j.pending)
-	j.pending = appendMarker(j.pending, kindCommit, uint64(tick), digest)
-	j.seq++
-	j.pendingSeq = j.seq
-	j.segBytes += len(j.pending) - before
-	j.stats.Bytes += uint64(len(j.pending) - before) //nolint:gosec // a slice grew
+	before := len(r.pending)
+	r.pending = appendMarker(r.pending, kindCommit, uint64(tick), digest)
+	r.seq++
+	r.pendingSeq = r.seq
+	r.segBytes += len(r.pending) - before
+	r.stats.Bytes += uint64(len(r.pending) - before) //nolint:gosec // a slice grew
 
 	return nil
 }
@@ -275,31 +301,35 @@ func (j *Journal) Flush() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	if len(j.pending) == 0 || j.err != nil || j.closing {
+	r := j.run
+	if r == nil || r.aborted || len(r.pending) == 0 || r.err != nil || j.closing {
 		return
 	}
 
-	j.wake = true
+	r.wake = true
+
 	j.work.Signal()
 }
 
 // waitForSpace blocks while the pending log is over its limit. The caller holds j.mu.
-func (j *Journal) waitForSpace() error {
+func (j *Journal) waitForSpace(r *journalRun) error {
 	waited := false
 
 	for {
 		switch {
-		case j.err != nil:
-			return j.err
+		case r.err != nil:
+			return r.err
 		case j.closing:
 			return ErrClosed
-		case len(j.pending) < j.opts.PendingBytes:
+		case r.aborted:
+			return ErrNotRecovered
+		case len(r.pending) < j.opts.PendingBytes:
 			return nil
 		}
 
 		if !waited {
 			waited = true
-			j.stats.Blocked++
+			r.stats.Blocked++
 		}
 
 		j.change.Wait()
@@ -321,26 +351,31 @@ func (j *Journal) waitForSpace() error {
 // replays every durable tick and checks it against the digest its commit record holds; it never
 // runs one again as a live tick.
 func (j *Journal) Durable() world.TickNum {
-	j.advanceDurable()
+	if !j.started.Load() {
+		return 0
+	}
 
-	return j.durable
+	r := j.run
+	j.advanceDurable(r)
+
+	return r.durable
 }
 
-func (j *Journal) advanceDurable() {
-	synced := j.synced.Load()
+func (*Journal) advanceDurable(r *journalRun) {
+	synced := r.synced.Load()
 
 	n := 0
-	for n < len(j.bounds) && j.bounds[n].seq <= synced {
-		j.durable = j.bounds[n].tick
+	for n < len(r.bounds) && r.bounds[n].seq <= synced {
+		r.durable = r.bounds[n].tick
 		n++
 	}
 
 	if n > 0 {
-		j.bounds = append(j.bounds[:0], j.bounds[n:]...)
+		r.bounds = append(r.bounds[:0], r.bounds[n:]...)
 	}
 
-	if synced >= j.seq {
-		j.durable = j.committed
+	if synced >= r.seq {
+		r.durable = r.committed
 	}
 }
 
@@ -363,14 +398,30 @@ func (j *Journal) Sync(ctx context.Context) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	j.syncReq++
-	want, wantSnap := j.syncReq, j.snapReq
+	r := j.run
+	if r == nil || r.aborted {
+		if j.closed {
+			return ErrClosed
+		}
+
+		return ErrNotRecovered
+	}
+
+	r.syncReq++
+	want, wantSnap := r.syncReq, r.snapReq
+
 	j.work.Signal()
 
-	for j.syncDone < want || j.snapDone < wantSnap {
+	for r.syncDone < want || r.snapDone < wantSnap {
 		switch {
-		case j.err != nil:
-			return j.err
+		case r.err != nil:
+			return r.err
+		case r.aborted:
+			if j.closed {
+				return ErrClosed
+			}
+
+			return ErrNotRecovered
 		case ctx.Err() != nil:
 			return fmt.Errorf("journal: sync: %w", ctx.Err())
 		case j.closed:
@@ -393,8 +444,10 @@ func (j *Journal) Close(ctx context.Context) error {
 		return ErrClosed
 	}
 
-	if !j.started.Load() {
-		j.closing = true
+	j.closing = true
+	r := j.run
+
+	if r == nil {
 		j.closed = true
 		j.change.Broadcast()
 		j.mu.Unlock()
@@ -402,38 +455,45 @@ func (j *Journal) Close(ctx context.Context) error {
 		return j.storage.Close()
 	}
 
-	j.mu.Unlock()
-
-	err := j.Sync(ctx)
-
-	j.mu.Lock()
-
-	if j.closing {
-		j.mu.Unlock()
-		return ErrClosed
+	if r.err == nil && !r.aborted {
+		r.syncReq++
 	}
 
-	j.closing = true
-	cancelWriter := j.writerCancel
-	done := j.done
+	cancelWriter := r.writerCancel
+	done := r.done
+
 	j.work.Signal()
 	j.change.Broadcast()
 	j.mu.Unlock()
+
+	var err error
 
 	select {
 	case <-done:
 		if cancelWriter != nil {
 			cancelWriter()
 		}
-	case <-ctx.Done():
-		err = errors.Join(err, fmt.Errorf("journal: close: %w", ctx.Err()))
+	default:
+		select {
+		case <-done:
+			if cancelWriter != nil {
+				cancelWriter()
+			}
+		case <-ctx.Done():
+			err = fmt.Errorf("journal: close: %w", ctx.Err())
 
-		if cancelWriter != nil {
-			cancelWriter()
+			if cancelWriter != nil {
+				cancelWriter()
+			}
 		}
 	}
 
 	j.mu.Lock()
+
+	if !r.aborted && r.err != nil {
+		err = errors.Join(r.err, err)
+	}
+
 	j.closed = true
 	j.change.Broadcast()
 	j.mu.Unlock()
@@ -446,7 +506,11 @@ func (j *Journal) Err() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	return j.err
+	if j.run == nil || j.run.aborted {
+		return nil
+	}
+
+	return j.run.err
 }
 
 // Stats returns the journal's counters.
@@ -454,19 +518,21 @@ func (j *Journal) Stats() Stats {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	stats := j.stats
-	stats.PendingBytes = len(j.pending)
+	if j.run == nil || j.run.aborted {
+		return Stats{}
+	}
+
+	stats := j.run.stats
+	stats.PendingBytes = len(j.run.pending)
 
 	return stats
 }
 
-// fail records the error the journal stops with. The caller holds j.mu.
-func (j *Journal) fail(err error) {
-	if j.err == nil {
-		j.err = fmt.Errorf("%w: %w", ErrFailed, err)
+// fail records the error the run stops with. The caller holds Journal.mu.
+func (r *journalRun) fail(err error) {
+	if r.err == nil {
+		r.err = fmt.Errorf("%w: %w", ErrFailed, err)
 	}
-
-	j.change.Broadcast()
 }
 
 func (j *Journal) report(err error) {

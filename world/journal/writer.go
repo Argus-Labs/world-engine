@@ -25,7 +25,8 @@ type segmentMeta struct {
 // accumulated meanwhile is the next batch, so one sync covers every tick that ran during the last
 // one: a group commit.
 type writer struct {
-	j *Journal
+	j   *Journal
+	run *journalRun
 	// types decodes the input bodies that have to be checked. It is the writer's own: an
 	// inputTable is not safe for concurrent use.
 	types *inputTable
@@ -75,8 +76,7 @@ func guard(op func() error) error {
 }
 
 func (w *writer) loop(ctx context.Context) {
-	j := w.j
-	defer close(j.done)
+	defer close(w.run.done)
 
 	for {
 		b, ok := w.take()
@@ -84,55 +84,79 @@ func (w *writer) loop(ctx context.Context) {
 			return
 		}
 
-		err := w.writeLog(ctx, &b)
-		w.spare, w.spareCuts, w.spareChecks = b.log[:0], b.cuts[:0], b.checks[:0]
-
-		var snapErr error
-
-		if err == nil {
-			// The log is as durable as it gets, so the watermark moves now and not after the
-			// snapshot that came with the batch is stored: whoever waits for a tick to be durable
-			// does not wait for a snapshot's write as well.
-			j.synced.Store(b.seq)
-
-			if j.opts.OnDurable != nil {
-				j.opts.OnDurable()
-			}
-
-			if b.snap.has {
-				snapErr = w.writeSnapshot(ctx, b.snap)
-			}
-		}
-
-		aborted := w.finishBatch(&b, err, snapErr)
-
-		if err != nil {
-			if !aborted {
-				j.report(j.Err())
-			}
-
+		if !w.runBatch(ctx, &b) {
 			return
-		}
-
-		if snapErr != nil && !aborted {
-			j.report(snapErr)
 		}
 	}
 }
 
-func (w *writer) finishBatch(b *batch, err, snapErr error) bool {
+func (w *writer) runBatch(ctx context.Context, b *batch) bool {
 	j := w.j
+	r := w.run
+
+	err := w.writeLog(ctx, b)
+	w.spare, w.spareCuts, w.spareChecks = b.log[:0], b.cuts[:0], b.checks[:0]
+
+	var snapErr error
+
+	if err == nil && ctx.Err() == nil {
+		// The log is as durable as it gets, so the watermark moves now and not after the
+		// snapshot that came with the batch is stored: whoever waits for a tick to be durable
+		// does not wait for a snapshot's write as well.
+		r.synced.Store(b.seq)
+
+		if j.opts.OnDurable != nil {
+			j.opts.OnDurable()
+		}
+
+		if b.snap.has {
+			snapErr = w.writeSnapshot(ctx, b.snap)
+		}
+	}
+
+	aborted, failErr := w.finishBatch(b, err, snapErr)
+
+	if err != nil {
+		if !aborted {
+			j.report(failErr)
+		}
+
+		return false
+	}
+
+	if aborted {
+		return false
+	}
+
+	if snapErr != nil {
+		j.report(snapErr)
+	}
+
+	return true
+}
+
+func (w *writer) finishBatch(b *batch, err, snapErr error) (bool, error) {
+	j := w.j
+	r := w.run
 
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	aborted := j.abortWriter
+	if r.aborted {
+		if b.snap.has {
+			r.recycle(b.snap.data[:0])
+		}
+
+		j.change.Broadcast()
+
+		return true, nil
+	}
 
 	if err != nil {
-		j.fail(err)
+		r.fail(err)
 	} else {
-		j.syncDone = max(j.syncDone, b.syncReq)
-		j.stats.Batches++
+		r.syncDone = max(r.syncDone, b.syncReq)
+		r.stats.Batches++
 	}
 
 	if b.snap.has {
@@ -141,13 +165,14 @@ func (w *writer) finishBatch(b *batch, err, snapErr error) bool {
 
 	j.change.Broadcast()
 
-	return aborted
+	return false, r.err
 }
 
 // take waits for work and takes it. It reports false when the journal is closing and nothing is
 // left to write, or when Recover is rolling back the writer.
 func (w *writer) take() (batch, bool) {
 	j := w.j
+	r := w.run
 
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -155,9 +180,9 @@ func (w *writer) take() (batch, bool) {
 	// A commit record alone does not start a batch: it waits for the record of the next tick, so
 	// that a tick costs one write and one sync. A pending log at its limit is taken whatever it
 	// holds, and so is what is left when the journal closes.
-	for !j.abortWriter && !j.wake && !j.snap.has && j.syncDone >= j.syncReq && len(j.pending) < j.opts.PendingBytes {
+	for !r.aborted && !r.wake && !r.snap.has && r.syncDone >= r.syncReq && len(r.pending) < j.opts.PendingBytes {
 		if j.closing {
-			if len(j.pending) == 0 {
+			if len(r.pending) == 0 {
 				return batch{}, false
 			}
 
@@ -167,17 +192,17 @@ func (w *writer) take() (batch, bool) {
 		j.work.Wait()
 	}
 
-	if j.abortWriter {
+	if r.aborted {
 		return batch{}, false
 	}
 
-	j.wake = false
+	r.wake = false
 
 	b := batch{
-		log: j.pending, cuts: j.cuts, checks: j.checks, seq: j.pendingSeq, snap: j.snap,
-		syncReq: j.syncReq, force: j.syncDone < j.syncReq,
+		log: r.pending, cuts: r.cuts, checks: r.checks, seq: r.pendingSeq, snap: r.snap,
+		syncReq: r.syncReq, force: r.syncDone < r.syncReq,
 	}
-	j.pending, j.cuts, j.checks, j.snap = w.spare, w.spareCuts, w.spareChecks, snapshotJob{}
+	r.pending, r.cuts, r.checks, r.snap = w.spare, w.spareCuts, w.spareChecks, snapshotJob{}
 
 	// The tick loop may be waiting for room in the pending log.
 	j.change.Broadcast()
@@ -187,19 +212,19 @@ func (w *writer) take() (batch, bool) {
 
 // finishSnapshot accounts for a snapshot the writer is done with. The caller holds j.mu.
 func (w *writer) finishSnapshot(job snapshotJob, logErr, snapErr error) {
-	j := w.j
+	r := w.run
 
-	j.snapDone++
-	j.snapErr = errors.Join(logErr, snapErr)
+	r.snapDone++
+	r.snapErr = errors.Join(logErr, snapErr)
 
-	if j.snapErr == nil {
-		j.stats.Snapshots++
-		j.stats.LastSnapshot = world.TickNum(job.tick)
+	if r.snapErr == nil {
+		r.stats.Snapshots++
+		r.stats.LastSnapshot = world.TickNum(job.tick)
 	} else {
-		j.stats.SnapshotErrors++
+		r.stats.SnapshotErrors++
 	}
 
-	j.recycle(job.data[:0])
+	r.recycle(job.data[:0])
 }
 
 // writeLog appends a batch to the log, starting new segments where the batch says to, and syncs
@@ -303,7 +328,7 @@ func (w *writer) sync(parent context.Context) error {
 	w.dirty = false
 
 	w.j.mu.Lock()
-	w.j.stats.Syncs++
+	w.run.stats.Syncs++
 	w.j.mu.Unlock()
 
 	return nil
@@ -321,7 +346,7 @@ func (w *writer) rotate(ctx context.Context, base uint64) error {
 
 // open creates segment id with its header and makes its existence durable.
 func (w *writer) open(ctx context.Context, id, base uint64) error {
-	header := w.j.header
+	header := w.run.header
 	header.base = base
 
 	w.segs = append(w.segs, segmentMeta{id: id, base: base})
@@ -336,6 +361,10 @@ func (w *writer) open(ctx context.Context, id, base uint64) error {
 // writeSnapshot stores one snapshot and then drops what retention no longer needs. The log is
 // already synced through the snapshot's tick.
 func (w *writer) writeSnapshot(parent context.Context, job snapshotJob) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
 	ctx, cancel := w.j.ioContextIn(parent)
 	defer cancel()
 
@@ -344,6 +373,10 @@ func (w *writer) writeSnapshot(parent context.Context, job snapshotJob) error {
 	err := guard(func() error { return w.j.storage.WriteSnapshot(ctx, job.tick, data) })
 	if err != nil {
 		return fmt.Errorf("journal: snapshot %d was not written: %w", job.tick, err)
+	}
+
+	if parent.Err() != nil {
+		return nil
 	}
 
 	if i, found := slices.BinarySearch(w.snaps, job.tick); !found {

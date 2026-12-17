@@ -50,19 +50,21 @@ func (j *Journal) Snapshot(tick world.TickNum, state []byte) error {
 // beginSnapshot returns a buffer holding the start of a snapshot envelope for the bound shard as
 // it is now. The caller appends the state and passes the buffer to commitSnapshot.
 func (j *Journal) beginSnapshot(tick world.TickNum) []byte {
+	r := j.run
+
 	j.mu.Lock()
 
 	var buf []byte
-	if n := len(j.spare); n > 0 {
-		buf, j.spare = j.spare[n-1][:0], j.spare[:n-1]
+	if n := len(r.spare); n > 0 {
+		buf, r.spare = r.spare[n-1][:0], r.spare[:n-1]
 	}
 
 	j.mu.Unlock()
 
 	return beginEnvelope(buf, &envelope{
 		tick: uint64(tick), digest: j.shard.Load().Digest(),
-		genesis: j.header.genesis, tickRate: j.header.tickRate, epoch: j.header.epoch,
-		schema: j.header.schema, config: j.header.config, simVersion: j.header.simVersion, revision: j.revision,
+		genesis: r.header.genesis, tickRate: r.header.tickRate, epoch: r.header.epoch,
+		schema: r.header.schema, config: r.header.config, simVersion: r.header.simVersion, revision: j.revision,
 		lock: j.opts.Lock, hasExtra: j.opts.SnapshotExtra != nil,
 	})
 }
@@ -73,20 +75,22 @@ func (j *Journal) beginSnapshot(tick world.TickNum) []byte {
 func (j *Journal) commitSnapshot(
 	tick world.TickNum, digest uint64, buf []byte, mark bool, res *world.TickResult,
 ) error {
+	r := j.run
+
 	if buf != nil {
 		var err error
 
 		if buf, err = j.finalizeSnapshot(buf, res); err != nil {
-			j.recycleLocked(buf)
+			j.recycleLocked(r, buf)
 			return err
 		}
 	}
 
 	j.mu.Lock()
 
-	if err := j.waitSnapshotReady(mark); err != nil {
+	if err := j.waitSnapshotReady(r, mark); err != nil {
 		if buf != nil {
-			j.recycle(buf[:0])
+			r.recycle(buf[:0])
 		}
 
 		j.mu.Unlock()
@@ -95,25 +99,25 @@ func (j *Journal) commitSnapshot(
 	}
 
 	if mark {
-		before := len(j.pending)
-		j.pending = appendMarker(j.pending, kindSnapshot, uint64(tick), digest)
-		j.wake = true
-		j.seq++
-		j.pendingSeq = j.seq
-		j.segBytes += len(j.pending) - before
-		j.stats.Bytes += uint64(len(j.pending) - before) //nolint:gosec // a slice grew
+		before := len(r.pending)
+		r.pending = appendMarker(r.pending, kindSnapshot, uint64(tick), digest)
+		r.wake = true
+		r.seq++
+		r.pendingSeq = r.seq
+		r.segBytes += len(r.pending) - before
+		r.stats.Bytes += uint64(len(r.pending) - before) //nolint:gosec // a slice grew
 	}
 
 	if buf != nil {
-		if j.snap.has {
-			j.dropSnapshotCut()
-			j.stats.SnapshotsSuperseded++
-			j.snapDone++
-			j.recycle(j.snap.data)
+		if r.snap.has {
+			j.dropSnapshotCut(r)
+			r.stats.SnapshotsSuperseded++
+			r.snapDone++
+			r.recycle(r.snap.data)
 		}
 
-		j.snap = snapshotJob{tick: uint64(tick), data: buf, has: true}
-		j.snapReq++
+		r.snap = snapshotJob{tick: uint64(tick), data: buf, has: true}
+		r.snapReq++
 	}
 
 	j.mu.Unlock()
@@ -122,8 +126,8 @@ func (j *Journal) commitSnapshot(
 	if buf != nil {
 		// The records after a snapshot go in a segment of their own, so that the segments before it
 		// can be dropped when the snapshots that need them are.
-		j.rotate = true
-		j.snapTick, j.hasSnap = uint64(tick), true
+		r.rotate = true
+		r.snapTick, r.hasSnap = uint64(tick), true
 	}
 
 	return nil
@@ -149,54 +153,58 @@ func (j *Journal) finalizeSnapshot(buf []byte, res *world.TickResult) ([]byte, e
 
 // waitSnapshotReady checks journal health and, when appending a marker to the log, waits for
 // pending log space. The caller holds j.mu.
-func (j *Journal) waitSnapshotReady(mark bool) error {
+func (j *Journal) waitSnapshotReady(r *journalRun, mark bool) error {
 	if mark {
-		return j.waitForSpace()
+		return j.waitForSpace(r)
 	}
 
-	if j.err != nil {
-		return j.err
+	if r.err != nil {
+		return r.err
 	}
 
 	if j.closing {
 		return ErrClosed
 	}
 
+	if r.aborted {
+		return ErrNotRecovered
+	}
+
 	return nil
 }
 
-func (j *Journal) recycleLocked(buf []byte) {
+func (j *Journal) recycleLocked(r *journalRun, buf []byte) {
 	if buf == nil {
 		return
 	}
 
 	j.mu.Lock()
-	j.recycle(buf[:0])
+	r.recycle(buf[:0])
 	j.mu.Unlock()
 }
 
 // A snapshot replaced before the writer takes it needs no segment for
 // retention. Fold its pending cut back into the previous segment only
 // when both fit. Cuts taken by the writer or required by size stay put.
-func (j *Journal) dropSnapshotCut() {
-	if len(j.cuts) == 0 {
+func (j *Journal) dropSnapshotCut(r *journalRun) {
+	if len(r.cuts) == 0 {
 		return
 	}
 
-	last := len(j.cuts) - 1
+	last := len(r.cuts) - 1
 
-	c := j.cuts[last]
-	if c.base == j.snap.tick && c.prior <= j.opts.SegmentBytes-j.segBytes {
-		j.cuts = j.cuts[:last]
-		j.segBytes += c.prior
+	c := r.cuts[last]
+	if c.base == r.snap.tick && c.prior <= j.opts.SegmentBytes-r.segBytes {
+		r.cuts = r.cuts[:last]
+		r.segBytes += c.prior
 	}
 }
 
-// recycle keeps a snapshot buffer for the next snapshot. The caller holds j.mu.
-func (j *Journal) recycle(buf []byte) {
+// recycle keeps a snapshot buffer for the next snapshot. The caller holds Journal.mu.
+func (r *journalRun) recycle(buf []byte) {
 	const keep = 2
 
-	if len(j.spare) < keep {
-		j.spare = append(j.spare, buf)
+	if len(r.spare) < keep {
+		r.spare = append(r.spare, buf)
 	}
 }
