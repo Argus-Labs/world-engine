@@ -505,10 +505,12 @@ func (l *Link) Durable(through world.TickNum) {
 	l.settled = l.settled[:rest]
 }
 
-// Close stops the link. Acknowledgements the broker is already owed are sent first, as far as
-// ctx allows; a message whose acknowledgement does not go out is delivered again at the next
-// start and found a repeat. Nothing is lost by closing: what is not published is still in the
-// outboxes, and what is not acknowledged is still in the stream.
+// Close stops the link. Already-settled dead letters and broker acknowledgements are drained
+// first as far as ctx allows; if ctx ends before that drain finishes, Close cancels the
+// acknowledger's in-flight work and returns an error wrapping ctx.Err(). Unpublished messages stay
+// in the outboxes and unacknowledged deliveries stay in the stream (delivered again at the next
+// start and found repeats), though an incomplete drain before ctx ends leaves non-owed dead
+// letters (such as unhandled commands) unpublished.
 func (l *Link) Close(ctx context.Context) error {
 	if l.unregister != nil {
 		_ = l.unregister.Unregister()

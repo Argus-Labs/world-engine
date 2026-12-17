@@ -139,8 +139,9 @@ duplicate and is not admitted.
 or acknowledges their work, then drains the acknowledger's already-settled dead letters and broker
 acknowledgements as far as `ctx` allows. If `ctx` ends before the drain finishes, `Close` cancels
 the acknowledger's in-flight work and returns `ctx.Err()` so a caller never mistakes an incomplete
-dead-letter drain for a clean close. Nothing durable is lost by closing: unpublished messages stay
-in the outboxes and unacknowledged deliveries stay in the inbox stream.
+dead-letter drain for a clean close. Unpublished messages stay in the outboxes and unacknowledged
+deliveries stay in the inbox stream, though an incomplete drain before `ctx` ends leaves non-owed
+dead letters (the fourth row of section 6) unpublished.
 
 ## 3. What the journal gives (read from its source, not only its docs)
 
@@ -350,6 +351,11 @@ that only after the broker has accepted the dead letter; it acknowledges the del
   window, and the stream keeps a second copy outside it. Dead letters are at least once;
 - neither the debt nor the message: the tick with `Buried` was durable before the
   acknowledgement, and the dead letter is in the broker.
+
+Exception: if the broker refuses even the bodyless fallback dead letter for good (for example, a
+permanent stream policy rejection rather than a transient outage), the link logs the error, does
+not count the dead letter as published, and still admits `Buried` to forgive the debt rather than
+wedging the inbox forever.
 
 *Tests: `TestPoisonMessageIsNotRedeliveredForEver` (a crash after the retried tick is durable
 and before anything reaches the broker) and `TestOwedDeadLettersAfterTheBrokerHasThem` (after

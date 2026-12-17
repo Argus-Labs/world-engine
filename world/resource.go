@@ -110,7 +110,7 @@ func (p resourcePart[R]) install(b *worldBuilder, module moduleRef, _ *StageName
 
 	value, err := p.newR()
 	if err != nil {
-		return err
+		return fmt.Errorf("world: construct resource %s: %w", name, err)
 	}
 
 	if v := reflect.ValueOf(value); !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {

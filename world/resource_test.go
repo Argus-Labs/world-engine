@@ -524,9 +524,11 @@ func TestDerivedResourceRegistration(t *testing.T) {
 	})), world.ErrInvalidType)
 
 	errBadCfg := errors.New("bad resource config")
-	require.ErrorIs(t, build(world.ResourceWithError(func() (*resIndex, error) {
+	cfgErr := build(world.ResourceWithError(func() (*resIndex, error) {
 		return nil, errBadCfg
-	})), errBadCfg)
+	}))
+	require.ErrorIs(t, cfgErr, errBadCfg)
+	require.ErrorContains(t, cfgErr, "res.resIndex")
 	require.NoError(t, build(world.ResourceWithError(func() (*resIndex, error) {
 		return &resIndex{}, nil
 	})))

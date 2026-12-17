@@ -45,7 +45,9 @@ type outcome struct {
 }
 
 // New tests a single module or the same definition passed to world.New.
-// Each copy starts independently, without opening the server.
+// Each copy starts independently, without opening the server. Test-end invalidation of derived
+// resources is registered via a weak reference and is best-effort for harnesses already garbage
+// collected before test cleanup runs.
 func New(t testing.TB, def world.Manifest) *Harness {
 	t.Helper()
 

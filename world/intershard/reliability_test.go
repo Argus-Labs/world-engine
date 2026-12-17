@@ -59,11 +59,18 @@ func TestRetryDropRacingClose(t *testing.T) {
 			// keeps Close parked inside l.wg.Wait().
 			<-p.east.link.AcksDone()
 
-			require.NoError(t, tc.call(p.east.link, p.west.addr))
-			require.Zero(t, launched.Load(), "%s must not launch a publisher during Close", tc.name)
+			callErr := tc.call(p.east.link, p.west.addr)
+			launchedDuringClose := launched.Load()
 
+			// Join the in-flight Close before asserting so a failing check cannot return while
+			// Close is still running and cause t.Cleanup's second Close to panic.
 			release()
-			require.NoError(t, <-closeDone)
+
+			closeErr := <-closeDone
+
+			require.NoError(t, callErr)
+			require.Zero(t, launchedDuringClose, "%s must not launch a publisher during Close", tc.name)
+			require.NoError(t, closeErr)
 			require.Zero(t, launched.Load(), "%s must not launch a publisher after Close", tc.name)
 		})
 	}
