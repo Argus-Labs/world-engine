@@ -37,10 +37,11 @@ type Options struct {
 
 // Report lists the files that need updating in check mode, or were written in write mode.
 type Report struct {
-	Files     int      `json:"files"`
-	Changed   []string `json:"changed"`
-	Summaries []string `json:"-"`
-	Notes     []string `json:"-"`
+	Files       int      `json:"files"`
+	Changed     []string `json:"changed"`
+	Summaries   []string `json:"-"`
+	Notes       []string `json:"-"`
+	UnknownKeys []string `json:"-"`
 }
 
 // Run validates all locks before writing any of them. An explicit package
@@ -63,7 +64,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 
 	var files wiregen.Files
 
-	report := Report{Changed: []string{}}
+	report := Report{Changed: []string{}, UnknownKeys: c.config.UnknownKeys}
 	outputs := map[string]bool{}
 
 	for _, group := range groups {
@@ -196,21 +197,7 @@ func (c project) prepare(
 		AllowBreaking: c.AllowBreaking && !c.Check,
 	})
 	if errors.Is(err, wiregen.ErrBreaking) && result != nil {
-		details := make([]string, 0, len(result.Findings))
-		for _, f := range result.Findings {
-			details = append(details, f.String())
-		}
-
-		breaking := fmt.Errorf("%s: %w", strings.Join(details, "\n"), err)
-
-		if c.Check {
-			return nil, fmt.Errorf("%w: %w", ErrDrift, breaking)
-		}
-
-		return nil, fmt.Errorf(
-			"pass --rename FROM=TO for a rename, or --allow-breaking to accept the change: %w",
-			breaking,
-		)
+		return nil, formatBreakingError(result.Findings, err, c.Check)
 	}
 
 	if err != nil {
@@ -226,6 +213,26 @@ func (c project) prepare(
 	}
 
 	return result, nil
+}
+
+// formatBreakingError formats a breaking schema error so findings always come before drift
+// guidance (avoiding a misleading leading "run `world gen`" on breaking changes).
+func formatBreakingError(findings []wire.Finding, err error, check bool) error {
+	details := make([]string, 0, len(findings))
+	for _, f := range findings {
+		details = append(details, f.String())
+	}
+
+	breaking := fmt.Errorf("%s: %w", strings.Join(details, "\n"), err)
+
+	if check {
+		return fmt.Errorf("%w: %w", breaking, ErrDrift)
+	}
+
+	return fmt.Errorf(
+		"pass --rename FROM=TO for a rename, or --allow-breaking to accept the change: %w",
+		breaking,
+	)
 }
 
 // A revision alone permits a newly introduced shard. An explicit old path

@@ -8,6 +8,7 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 type DevCmd struct {
@@ -36,6 +37,8 @@ func (c *DevCmd) Run(ctx context.Context) (runErr error) {
 	if err != nil {
 		return err
 	}
+
+	worldtoml.WarnUnknownKeys(os.Stderr, target.UnknownKeys)
 
 	if c.Watch {
 		return c.watch(ctx, target)

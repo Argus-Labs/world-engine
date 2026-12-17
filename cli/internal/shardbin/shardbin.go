@@ -51,6 +51,9 @@ type Target struct {
 	// package.
 	Project  string
 	Instance string
+	// UnknownKeys holds any unrecognized keys reported while loading world.toml so the
+	// command boundary can warn once.
+	UnknownKeys []string
 }
 
 // DevJournal is the default on-disk journal shared by dev and replay.
@@ -111,6 +114,8 @@ func resolve(dir, shard string, serving bool) (Target, error) {
 	if err != nil {
 		return Target{}, err
 	}
+
+	target.UnknownKeys = cfg.UnknownKeys
 
 	// Go interprets an explicit package path relative to the invocation
 	// directory. It still inherits the enclosing project's authentication.
@@ -185,6 +190,7 @@ func isPackage(shard string) bool {
 }
 
 // PackageOf returns the main package of a shard of world.toml: its path, or shards/<id>.
+// world.toml validation guarantees shard.Path is a local relative path inside the project.
 func PackageOf(shard worldtoml.Shard) string {
 	path := shard.Path
 	if path == "" {
@@ -192,8 +198,8 @@ func PackageOf(shard worldtoml.Shard) string {
 	}
 
 	path = filepath.ToSlash(filepath.Clean(path))
-	if filepath.IsAbs(path) || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") {
-		return path
+	if path == "." {
+		return "."
 	}
 
 	return "./" + path

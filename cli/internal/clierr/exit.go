@@ -49,8 +49,7 @@ func WithExitCode(err error, code int) error {
 }
 
 // ExitCode returns the status main exits with for err: zero for nil, the code of an [ExitError]
-// in the chain, [ExitInterrupted] for cancellation alone, and [ExitFailed] otherwise. Kong wraps
-// every command error in [errors.Join], which eris can't see into.
+// in the chain, [ExitInterrupted] for cancellation alone, and [ExitFailed] otherwise.
 func ExitCode(err error) int {
 	if err == nil {
 		return 0

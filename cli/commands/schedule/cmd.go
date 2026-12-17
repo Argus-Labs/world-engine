@@ -16,6 +16,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // Cmd is the `world schedule` command.
@@ -98,6 +99,8 @@ func (c *Cmd) print(ctx context.Context, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+
+	worldtoml.WarnUnknownKeys(os.Stderr, target.UnknownKeys)
 
 	run := c.run
 	if run == nil {

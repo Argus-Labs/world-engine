@@ -1,6 +1,7 @@
 package worldtoml_test
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -88,7 +89,8 @@ func TestLoad_ParsesSampleConfig(t *testing.T) {
 	require.Equal(t, "shards/example/", cfg.Shards[2].Path)
 }
 
-// Not parallel: captures [os.Stderr] to assert unknown keys warn without -v.
+// Not parallel: captures [os.Stderr] to verify Load does not print directly and
+// instead returns UnknownKeys for command boundaries to emit once via WarnUnknownKeys.
 func TestLoad_UnknownKeys_Ignored(t *testing.T) {
 	const sampleWithUnknown = `
     organization = "argus"
@@ -111,7 +113,12 @@ func TestLoad_UnknownKeys_Ignored(t *testing.T) {
 	require.Equal(t, "example", cfg.Project)
 	require.Len(t, cfg.Shards, 1)
 	require.Equal(t, "s1", cfg.Shards[0].ID)
-	assert.Contains(t, stderr, "warning: world.toml ignored unknown keys: unknown")
+	assert.Empty(t, stderr, "Load must not write warnings directly to stderr")
+	assert.Equal(t, []string{"unknown"}, cfg.UnknownKeys)
+
+	var warnBuf bytes.Buffer
+	worldtoml.WarnUnknownKeys(&warnBuf, cfg.UnknownKeys)
+	assert.Equal(t, "warning: world.toml ignored unknown keys: unknown\n", warnBuf.String())
 
 	const sampleClean = `
     organization = "argus"
@@ -121,10 +128,15 @@ func TestLoad_UnknownKeys_Ignored(t *testing.T) {
     `
 
 	cleanStderr := captureStderr(t, func() {
-		_, err = worldtoml.Load(strings.NewReader(sampleClean))
+		cfg, err = worldtoml.Load(strings.NewReader(sampleClean))
 	})
 	require.NoError(t, err)
 	assert.Empty(t, cleanStderr)
+	assert.Empty(t, cfg.UnknownKeys)
+
+	warnBuf.Reset()
+	worldtoml.WarnUnknownKeys(&warnBuf, cfg.UnknownKeys)
+	assert.Empty(t, warnBuf.String())
 }
 
 func TestLoad_MissingOrganization_ReturnsError(t *testing.T) {

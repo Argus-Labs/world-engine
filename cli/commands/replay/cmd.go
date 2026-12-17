@@ -301,6 +301,8 @@ func (c *Cmd) replayer(ctx context.Context) (replayer, error) {
 		return replayer{}, err
 	}
 
+	worldtoml.WarnUnknownKeys(os.Stderr, target.UnknownKeys)
+
 	if !c.Docker {
 		journal, err := c.localJournal(target)
 		if err != nil {

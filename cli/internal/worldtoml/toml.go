@@ -48,7 +48,7 @@ func Load(r io.Reader) (Config, error) {
 			keys = append(keys, k.String())
 		}
 
-		fmt.Fprintf(os.Stderr, "warning: %s ignored unknown keys: %s\n", FileName, strings.Join(keys, ", "))
+		cfg.UnknownKeys = keys
 	}
 
 	if err := validate(&cfg); err != nil {
@@ -56,6 +56,16 @@ func Load(r io.Reader) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// WarnUnknownKeys writes a single warning line to w when world.toml contained
+// keys not recognized by the schema. It is a no-op when keys is empty.
+func WarnUnknownKeys(w io.Writer, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+
+	fmt.Fprintf(w, "warning: %s ignored unknown keys: %s\n", FileName, strings.Join(keys, ", "))
 }
 
 func validate(cfg *Config) error {

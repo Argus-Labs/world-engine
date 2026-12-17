@@ -125,6 +125,8 @@ func withWorldRuntime(
 
 	return docker.WithClient(dir, opts.debug, &docker.ClientOptions{Logger: logger.Slog()},
 		func(cfg *service.Config, dc *docker.Client) error {
+			worldtoml.WarnUnknownKeys(os.Stderr, cfg.WorldToml.UnknownKeys)
+
 			rt := local.New(dc, cfg)
 			if opts.requireRunning {
 				if err := rt.EnsureRunning(ctx); err != nil {

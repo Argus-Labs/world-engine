@@ -12,7 +12,6 @@ import (
 
 	copydir "github.com/otiai10/copy"
 
-	"github.com/argus-labs/world-engine/cli/internal/logger"
 	"github.com/argus-labs/world-engine/cli/internal/version"
 	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
@@ -39,7 +38,7 @@ func Create(ctx context.Context, tmpl GameTemplate, targetDir string) error {
 
 	if err := Tidy(ctx, targetDir); err != nil {
 		// Instantiate created targetDir; drop it so a retry starts clean.
-		removeAll(ctx, targetDir)
+		removeAll(targetDir)
 		return err
 	}
 
@@ -78,19 +77,18 @@ func Instantiate(ctx context.Context, tmpl GameTemplate, src Source, targetDir s
 	}
 
 	if err != nil {
-		removeAll(ctx, targetDir)
+		removeAll(targetDir)
 		return Origin{}, err
 	}
 
 	return origin, nil
 }
 
-// removeAll removes path best-effort, logging (rather than silently discarding)
-// any failure.
-func removeAll(ctx context.Context, path string) {
+// removeAll removes path best-effort, writing a visible warning to stderr on
+// failure so users know a partial project directory was left behind even without -v.
+func removeAll(path string) {
 	if err := os.RemoveAll(path); err != nil {
-		logger.Slog().WarnContext(ctx, "scaffold: failed to clean up directory after failure",
-			"path", path, "err", err)
+		fmt.Fprintf(os.Stderr, "warning: failed to clean up %s after failure: %v\n", path, err)
 	}
 }
 

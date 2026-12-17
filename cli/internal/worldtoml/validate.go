@@ -87,6 +87,9 @@ func validateLogLevel(logLevel, fieldName string) error {
 	return fmt.Errorf("log level must be one of: trace, debug, info, warn, error for %s", fieldName)
 }
 
+// validatePath enforces that shard and service paths in world.toml are local
+// relative paths inside the project directory (rejecting absolute paths and
+// ".." parent-directory traversal).
 func validatePath(path string) error {
 	if path == "" {
 		return nil

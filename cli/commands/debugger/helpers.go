@@ -58,6 +58,8 @@ func resolveTargets(
 		return nil, fmt.Errorf("failed to load %s: %w", worldtoml.FileName, err)
 	}
 
+	worldtoml.WarnUnknownKeys(os.Stderr, cfg.UnknownKeys)
+
 	instances, err := cfg.ResolveInstanceIDs(instanceIDs)
 	if err != nil {
 		return nil, err

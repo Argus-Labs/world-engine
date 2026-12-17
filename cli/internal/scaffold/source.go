@@ -65,7 +65,7 @@ func instantiate(ctx context.Context, url, ref, targetDir, subdir string) (Origi
 	if err != nil {
 		return Origin{}, fmt.Errorf("failed to create temp directory: %w", err)
 	}
-	defer removeAll(ctx, tempDir)
+	defer removeAll(tempDir)
 
 	// Clone with tag/branch fallback (git --branch resolves both tags and branches)
 	cloneOpts := &gogit.CloneOptions{
