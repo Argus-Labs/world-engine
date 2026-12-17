@@ -10,7 +10,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/key"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/debug"
@@ -18,7 +18,6 @@ import (
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
 	"github.com/argus-labs/world-engine/cli/internal/local"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
-	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/status"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/logtail"
@@ -176,7 +175,7 @@ func runShardLogSelectionLoop(
 			continue
 		}
 
-		streamer, reloadFn, extras := dispatchLogTarget(rt, cfg, sel, onReload)
+		streamer, reloadFn, extras := dispatchLogTarget(rt, sel, onReload)
 
 		err = logtail.Run(ctx, streamer, reloadFn, extras)
 		if err != nil {
@@ -233,7 +232,6 @@ func handleReloadHotkey(
 // selected instance.
 func dispatchLogTarget(
 	rt *local.Runtime,
-	cfg *service.Config,
 	sel *logTarget,
 	onReload func(ctx context.Context, instanceIDs []string, purge bool) error,
 ) (logtail.StreamFn, func(context.Context, bool) error, []logtail.ExtraAction) {
@@ -272,41 +270,55 @@ func dispatchLogTarget(
 		return onReload(rctx, instanceIDsForReload, purge)
 	}
 
-	return streamer, reloadFn, debugActions(rt, cfg, sel)
+	return streamer, reloadFn, debugActions(rt, sel)
 }
 
-func debugActions(rt *local.Runtime, cfg *service.Config, sel *logTarget) []logtail.ExtraAction {
+func debugActions(rt *local.Runtime, sel *logTarget) []logtail.ExtraAction {
 	if sel == nil {
 		// There is no single instance to control when tailing all shards.
 		return nil
 	}
 
 	instance := sel.Instance
-	api := local.ShardAPIURL(cfg.WorldToml.Project, instance)
 
 	// Every key reads the instance's management listener and token from its container again: a
 	// reload recreates the container, with the token of the run that reloads it.
-	return debugActionsAt(func(ctx context.Context) cardinalv1connect.DebugServiceClient {
+	return debugActionsAt(func(ctx context.Context) (worldv2connect.DebugServiceClient, error) {
 		at, err := rt.ShardManagement(ctx, instance)
 		if err != nil {
-			at = shardclient.Management{}
+			return nil, fmt.Errorf(
+				"instance %q has no management listener; start the world again with this CLI: %w",
+				instance, err,
+			)
 		}
 
-		return debug.DialInstance(at, api, debug.ProtocolAuto)
+		if at.URL == "" {
+			return nil, fmt.Errorf(
+				"instance %q has no management listener; start the world again with this CLI",
+				instance,
+			)
+		}
+
+		return at.Debug(), nil
 	}, instance)
 }
 
 // debugActionsAt returns the tail view's debug hotkeys for a shard instance, whose debug service
-// dial returns a client of. Each key asks the shard which debug service it speaks: the hotkeys
-// drive both World and legacy Cardinal shards, just like the live commands.
+// dial returns a client of.
 func debugActionsAt(
-	dial func(ctx context.Context) cardinalv1connect.DebugServiceClient, instance string,
+	dial func(ctx context.Context) (worldv2connect.DebugServiceClient, error), instance string,
 ) []logtail.ExtraAction {
 	bind := func(digit, label string, action debug.Action) logtail.ExtraAction {
 		return logtail.ExtraAction{
 			Binding: key.NewBinding(key.WithKeys(digit), key.WithHelp(digit, label)),
 			Run: func(ctx context.Context) (string, error) {
-				result, err := action(ctx, dial(ctx), instance)
+				client, err := dial(ctx)
+				if err != nil {
+					return "", err
+				}
+
+				result, err := action(ctx, client, instance)
+
 				return result.Message, err
 			},
 		}

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
@@ -26,9 +26,18 @@ func noManagement(context.Context, string, string) (shardclient.Management, erro
 	return shardclient.Management{}, docker.ErrNoManagement
 }
 
-// noContainers is a connection to a Docker project whose
-// containers publish no management listener: no test reaches Docker.
-var noContainers = Connection{Docker: true, management: noManagement}
+// stubManagement returns a placeholder management listener without reaching Docker.
+func stubManagement(context.Context, string, string) (shardclient.Management, error) {
+	return shardclient.Management{URL: "http://127.0.0.1:5001"}, nil
+}
+
+// noContainers is an endpoint for a Docker project whose containers publish no management
+// listener: no test reaches Docker.
+var noContainers = Endpoint{Docker: true, management: noManagement}
+
+// stubContainers is an endpoint for a Docker project whose containers publish a stub management
+// listener: no test reaches Docker.
+var stubContainers = Endpoint{Docker: true, management: stubManagement}
 
 const poolWorldToml = `organization = "test-org"
 project = "test-project"
@@ -195,7 +204,7 @@ func TestRunDebugAction(t *testing.T) {
 		)
 
 		action := func(
-			_ context.Context, _ cardinalv1connect.DebugServiceClient, instanceID string,
+			_ context.Context, _ worldv2connect.DebugServiceClient, instanceID string,
 		) (debug.Result, error) {
 			mu.Lock()
 
@@ -205,7 +214,7 @@ func TestRunDebugAction(t *testing.T) {
 			return debug.Result{Message: "OK"}, nil
 		}
 
-		world := noContainers
+		world := stubContainers
 		world.Instances = []string{"game-2", "meta"}
 
 		err := world.run(t.Context(), "test", action)
@@ -218,13 +227,13 @@ func TestRunDebugAction(t *testing.T) {
 		var calls atomic.Int32
 
 		action := func(
-			_ context.Context, _ cardinalv1connect.DebugServiceClient, _ string,
+			_ context.Context, _ worldv2connect.DebugServiceClient, _ string,
 		) (debug.Result, error) {
 			calls.Add(1)
 			return debug.Result{}, nil
 		}
 
-		world := noContainers
+		world := stubContainers
 		world.Instances = []string{"game", "nope"}
 
 		err := world.run(t.Context(), "pause", action)
@@ -241,7 +250,7 @@ func TestRunDebugAction(t *testing.T) {
 		)
 
 		action := func(
-			_ context.Context, _ cardinalv1connect.DebugServiceClient, instanceID string,
+			_ context.Context, _ worldv2connect.DebugServiceClient, instanceID string,
 		) (debug.Result, error) {
 			mu.Lock()
 
@@ -255,11 +264,31 @@ func TestRunDebugAction(t *testing.T) {
 			return debug.Result{Message: "OK"}, nil
 		}
 
-		err := noContainers.run(t.Context(), "step", action)
+		err := stubContainers.run(t.Context(), "step", action)
 
 		require.Error(t, err)
 		require.ErrorContains(t, err, "1 of 3")
 		require.ErrorContains(t, err, "step")
 		assert.ElementsMatch(t, []string{"game", "game-2", "meta"}, called)
+	})
+
+	t.Run("missing management listener fails without calling action", func(t *testing.T) {
+		var calls atomic.Int32
+
+		action := func(
+			_ context.Context, _ worldv2connect.DebugServiceClient, _ string,
+		) (debug.Result, error) {
+			calls.Add(1)
+			return debug.Result{Message: "OK"}, nil
+		}
+
+		world := noContainers
+		world.Instances = []string{"game"}
+
+		err := world.run(t.Context(), "pause", action)
+
+		require.Error(t, err)
+		require.ErrorContains(t, err, "1 of 1")
+		assert.Zero(t, calls.Load())
 	})
 }

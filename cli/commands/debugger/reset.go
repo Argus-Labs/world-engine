@@ -8,7 +8,7 @@ import (
 )
 
 type ResetCmd struct {
-	Connection `embed:""`
+	Endpoint `embed:"" set:"dockerScope=Use every Docker instance in this project"`
 }
 
 func (c *ResetCmd) Run(ctx context.Context) error {

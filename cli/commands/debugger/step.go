@@ -9,7 +9,7 @@ import (
 )
 
 type StepCmd struct {
-	Connection `embed:""`
+	Endpoint `embed:"" set:"dockerScope=Use every Docker instance in this project"`
 
 	Count *uint32 `arg:"" optional:"" help:"Number of ticks (default 1)"`
 	Ticks *uint32 `                   help:"Number of ticks (default 1)" name:"ticks" hidden:""`

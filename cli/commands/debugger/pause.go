@@ -8,7 +8,7 @@ import (
 )
 
 type PauseCmd struct {
-	Connection `embed:""`
+	Endpoint `embed:"" set:"dockerScope=Use every Docker instance in this project"`
 }
 
 func (c *PauseCmd) Run(ctx context.Context) error {

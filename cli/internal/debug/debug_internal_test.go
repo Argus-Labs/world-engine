@@ -9,34 +9,37 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // fakeDebugClient records calls and can fail the first non-pause one with the
 // code a running shard returns.
 type fakeDebugClient struct {
-	cardinalv1connect.DebugServiceClient
+	worldv2connect.DebugServiceClient
 
 	calls            []string
 	stepErrors       []error
 	failWhileRunning bool
 	paused           bool
+	lastStepTicks    uint32
 }
 
 func (f *fakeDebugClient) Pause(
-	_ context.Context, _ *connect.Request[cardinalv1.PauseRequest],
-) (*connect.Response[cardinalv1.PauseResponse], error) {
+	_ context.Context, _ *connect.Request[worldv2.PauseRequest],
+) (*connect.Response[worldv2.PauseResponse], error) {
 	f.calls = append(f.calls, "pause")
 	f.paused = true
 
-	return connect.NewResponse(&cardinalv1.PauseResponse{TickHeight: 7}), nil
+	return connect.NewResponse(&worldv2.PauseResponse{TickHeight: 7}), nil
 }
 
 func (f *fakeDebugClient) Step(
-	_ context.Context, _ *connect.Request[cardinalv1.StepRequest],
-) (*connect.Response[cardinalv1.StepResponse], error) {
+	_ context.Context, req *connect.Request[worldv2.StepRequest],
+) (*connect.Response[worldv2.StepResponse], error) {
 	f.calls = append(f.calls, "step")
+	f.lastStepTicks = req.Msg.GetTicks()
+
 	if len(f.stepErrors) > 0 {
 		err := f.stepErrors[0]
 		f.stepErrors = f.stepErrors[1:]
@@ -50,18 +53,21 @@ func (f *fakeDebugClient) Step(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("world is not paused"))
 	}
 
-	return connect.NewResponse(&cardinalv1.StepResponse{TickHeight: 8}), nil
+	return connect.NewResponse(&worldv2.StepResponse{TickHeight: 8}), nil
 }
 
 func (f *fakeDebugClient) Reset(
-	_ context.Context, _ *connect.Request[cardinalv1.ResetRequest],
-) (*connect.Response[cardinalv1.ResetResponse], error) {
+	_ context.Context, _ *connect.Request[worldv2.ResetRequest],
+) (*connect.Response[worldv2.ResetResponse], error) {
 	f.calls = append(f.calls, "reset")
-	if f.failWhileRunning && !f.paused {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("world is not paused"))
-	}
 
-	return connect.NewResponse(&cardinalv1.ResetResponse{}), nil
+	return connect.NewResponse(&worldv2.ResetResponse{}), nil
+}
+
+func (f *fakeDebugClient) GetState(
+	_ context.Context, _ *connect.Request[worldv2.GetStateRequest],
+) (*connect.Response[worldv2.GetStateResponse], error) {
+	return connect.NewResponse(&worldv2.GetStateResponse{TickHeight: 7, IsPaused: f.paused}), nil
 }
 
 // A running shard is paused and the step retried, and the message says so.
@@ -94,22 +100,26 @@ func TestStep_AlreadyPaused_DoesNotPause(t *testing.T) {
 func TestReset_AutoPausesWhenRunning(t *testing.T) {
 	t.Parallel()
 
-	fake := &fakeDebugClient{failWhileRunning: true}
+	fake := &fakeDebugClient{}
 	msg, err := Reset(t.Context(), fake, "game")
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"reset", "pause", "reset"}, fake.calls)
+	assert.Equal(t, []string{"pause", "reset", "step"}, fake.calls)
+	assert.True(t, msg.AutoPaused)
+	assert.Equal(t, uint32(resetTicks), fake.lastStepTicks)
 	assert.Equal(t, `Paused and reset instance "game"`, msg.Message)
 }
 
 func TestReset_AlreadyPaused_DoesNotPause(t *testing.T) {
 	t.Parallel()
 
-	fake := &fakeDebugClient{failWhileRunning: true, paused: true}
+	fake := &fakeDebugClient{paused: true}
 	msg, err := Reset(t.Context(), fake, "game")
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"reset"}, fake.calls)
+	assert.Equal(t, []string{"reset", "step"}, fake.calls)
+	assert.False(t, msg.AutoPaused)
+	assert.Equal(t, uint32(resetTicks), fake.lastStepTicks)
 	assert.Equal(t, `Reset instance "game"`, msg.Message)
 }
 

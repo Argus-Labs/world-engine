@@ -2,14 +2,14 @@ package root
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 
-	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 )
 
@@ -21,8 +21,8 @@ func TestDebugHotkeysOnAShardOnTheWorldHost(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{ManagementToken: "c0nta1ner"})
-	actions := debugActionsAt(func(context.Context) cardinalv1connect.DebugServiceClient {
-		return debug.DialInstance(shard.Management(), shard.URL, debug.ProtocolAuto)
+	actions := debugActionsAt(func(context.Context) (worldv2connect.DebugServiceClient, error) {
+		return shard.Management().Debug(), nil
 	}, "game")
 
 	run := func(label string) (string, error) {
@@ -63,4 +63,11 @@ func TestDebugHotkeysOnAShardOnTheWorldHost(t *testing.T) {
 
 	_, paused = shard.Tick()
 	assert.False(t, paused)
+
+	// Dial errors surface to the caller without invoking the debug action.
+	broken := debugActionsAt(func(context.Context) (worldv2connect.DebugServiceClient, error) {
+		return nil, errors.New("no management listener")
+	}, "game")
+	_, err = broken[0].Run(t.Context())
+	require.ErrorContains(t, err, "no management listener")
 }

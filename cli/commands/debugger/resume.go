@@ -8,7 +8,7 @@ import (
 )
 
 type ResumeCmd struct {
-	Connection `embed:""`
+	Endpoint `embed:"" set:"dockerScope=Use every Docker instance in this project"`
 }
 
 func (c *ResumeCmd) Run(ctx context.Context) error {
