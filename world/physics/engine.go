@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"runtime"
 	"slices"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
@@ -25,6 +26,8 @@ type engine struct {
 
 	// world is nil from an Invalidate until the next rebuild.
 	world *box2d.World
+	// cleanup stops the GC safety-net cleanup registered when a multi-worker Box2D world is built.
+	cleanup runtime.Cleanup
 	// builds counts the worlds ensure has built since the shard was built. Invalidate keeps it.
 	// Only the tests read it.
 	builds int
@@ -129,8 +132,14 @@ func newEngine(cfg Config) (*engine, error) {
 	}, nil
 }
 
+func destroyBox2DWorld(w *box2d.World) {
+	w.Destroy()
+}
+
 // Invalidate implements world.Derived: it drops the Box2D world and everything known about it.
 func (e *engine) Invalidate() {
+	e.cleanup.Stop()
+
 	if e.world != nil {
 		e.world.Destroy()
 	}
@@ -157,7 +166,13 @@ func (e *engine) ensure(t tables) bool {
 	def := box2d.DefaultWorldDef()
 	def.Gravity = e.gravity
 	def.WorkerCount = e.workers
+
 	e.world = box2d.NewWorld(&def)
+	if e.workers > 1 {
+		//world:allow nondet GC safety-net cleanup stops Box2D worker goroutines of discarded worlds; never affects state
+		e.cleanup = runtime.AddCleanup(e, destroyBox2DWorld, e.world)
+	}
+
 	e.builds++
 	e.bodies = make(map[world.Entity]*body, t.bodies.Len())
 	e.fresh = true

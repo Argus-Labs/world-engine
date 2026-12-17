@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"weak"
 
 	"github.com/argus-labs/world-engine/world"
 )
@@ -65,8 +66,6 @@ func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *
 		t.Fatalf("worldtest.New: %v", err)
 	}
 
-	t.Cleanup(primary.InvalidateResources)
-
 	// Only the primary world should emit logs and observer callbacks.
 	shadowOpts := opts
 	shadowOpts.Log = nil
@@ -74,15 +73,28 @@ func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *
 
 	shadow, err := world.NewWithOptions(shadowOpts, mods...)
 	if err != nil {
+		primary.InvalidateResources()
 		t.Fatalf("worldtest.New: second world: %v", err)
 	}
-
-	t.Cleanup(shadow.InvalidateResources)
 
 	w := &Harness{t: t, primary: primary, shadow: shadow, schema: make(map[reflect.Type]world.SchemaEntry)}
 	for _, entry := range primary.Schema() {
 		w.schema[entry.Type] = entry
 	}
+
+	// Hold only a weak reference from t.Cleanup so short-lived harnesses created in loops can be
+	// reclaimed by GC before the test ends, while live harnesses release derived resources on exit.
+	hw := weak.Make(w)
+
+	t.Cleanup(func() {
+		if h := hw.Value(); h != nil {
+			h.primary.InvalidateResources()
+
+			if h.shadow != nil {
+				h.shadow.InvalidateResources()
+			}
+		}
+	})
 
 	return w
 }
@@ -90,7 +102,10 @@ func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *
 // DisableShadow turns off the second world. Use it when a system has effects outside the world,
 // such as a counter in the test, that must happen once per tick.
 func (w *Harness) DisableShadow() {
-	w.shadow = nil
+	if w.shadow != nil {
+		w.shadow.InvalidateResources()
+		w.shadow = nil
+	}
 }
 
 // Owner returns the entity's owner, or "" if it is not alive.

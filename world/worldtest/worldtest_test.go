@@ -3,7 +3,9 @@ package worldtest_test
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"testing"
+	"weak"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -702,14 +704,66 @@ func (*cleanupResource) Built() bool { return true }
 func TestHarnessCleanupInvalidatesResources(t *testing.T) {
 	invalidations := 0
 
+	var keep *worldtest.Harness
+
 	t.Run("cleanup runs for primary and disabled shadow", func(t *testing.T) {
 		w := worldtest.New(t, world.Module("res",
 			world.Resource(func() *cleanupResource {
 				return &cleanupResource{invalidations: &invalidations}
 			}),
 		))
+		keep = w
 		w.DisableShadow()
+		assert.Equal(t, 1, invalidations, "DisableShadow must invalidate shadow immediately")
 	})
 
-	assert.Equal(t, 2, invalidations, "t.Cleanup must invalidate both primary and shadow resources")
+	runtime.KeepAlive(keep)
+	assert.Equal(t, 2, invalidations, "t.Cleanup must invalidate primary without re-invalidating disabled shadow")
+}
+
+type pinComp struct{ A, B, C, D uint64 }
+
+func TestHarnessNotPinnedAcrossGC(t *testing.T) {
+	const count = 300
+
+	makeAndDiscard := func() weak.Pointer[worldtest.Harness] {
+		w := worldtest.New(t, world.Module("pin", world.Component[pinComp]()))
+		for range 2000 {
+			w.Spawn("p:a", pinComp{})
+		}
+
+		w.Tick()
+
+		return weak.Make(w)
+	}
+
+	var before, after runtime.MemStats
+
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
+	ptrs := make([]weak.Pointer[worldtest.Harness], 0, count)
+	for range count {
+		ptrs = append(ptrs, makeAndDiscard())
+	}
+
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+
+	alive := 0
+
+	for _, p := range ptrs {
+		if p.Value() != nil {
+			alive++
+		}
+	}
+
+	assert.Zero(t, alive, "discarded harnesses must not be pinned by t.Cleanup across GC")
+
+	// 300 pinned harnesses held ~149 MB; reclaimed harnesses should stay well under 32 MB above baseline.
+	if after.HeapAlloc > before.HeapAlloc {
+		assert.Less(t, after.HeapAlloc-before.HeapAlloc, uint64(32<<20),
+			"live heap grew by %d MB after 300 discarded harnesses", (after.HeapAlloc-before.HeapAlloc)>>20)
+	}
 }
