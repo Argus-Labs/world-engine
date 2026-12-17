@@ -4,8 +4,21 @@
 ## Golden config for golangci-lint v2.15.0
 #
 # Based on https://github.com/maratori/golangci-lint-config
-# Aligned with the root .golangci.yaml while keeping CLI-specific settings
-# (no lll for Kong help tags, encoding/json allowed, local-prefixes for cli).
+# Aligned with the root .golangci.yaml. Every intentional delta from the root
+# config is listed here:
+#   1. formatters.settings.goimports.local-prefixes: adds
+#      github.com/argus-labs/world-engine/cli so CLI imports group after root engine imports.
+#   2. formatters.exclusions.paths / linters.exclusions.rules: omits ^pkg/box2d/
+#      exclusions (not under cli/).
+#   3. linters.enable: omits lll (Kong CLI help struct tags exceed 120 chars).
+#   4. linters.settings.depguard: omits the encoding/json denial (CLI commands
+#      use stdlib encoding/json for CLI JSON output) and points log$ callers to
+#      log/slog instead of github.com/rs/zerolog.
+#   5. linters.settings.godoclint: keeps start-with-name enabled (stricter than root).
+#   6. linters.settings.thelper: keeps default tb.name: true (root relaxes it for worldtest).
+#   7. linters.settings.nolintlint.allow-no-explanation: omits lll (not enabled here).
+#   8. linters.exclusions.rules (_test.go): keeps revive enabled in tests instead of
+#      blanket-excluding it (stricter than root, matching pre-refactor CLI hygiene).
 
 version: "2"
 
@@ -221,8 +234,13 @@ linters:
     staticcheck:
       checks:
         - all
+        # Incorrect or missing package comment.
         - -ST1000
+        # Omit embedded fields from selector expression.
         - -QF1008
+        # SA4023 panics in staticcheck v0.8.1 when analysing generic method calls
+        # on connectrpc's *Request[T] type (nilness fact index-out-of-range bug).
+        # Same upstream workaround as root .golangci.yaml.
         - -SA4023
 
     usetesting:
@@ -249,6 +267,5 @@ linters:
           - gocognit
           - intrange
           - prealloc
-          - revive
       - text: 'shadow: declaration of "(err|ctx)" shadows declaration at'
         linters: [govet]
