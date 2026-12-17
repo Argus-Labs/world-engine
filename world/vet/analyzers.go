@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -66,7 +67,16 @@ func sourceFiles(pass *analysis.Pass) []*ast.File {
 // isSyntheticCgoFile reports whether file is a compiler-synthesized cgo helper (such as
 // _cgo_gotypes.go) rather than a user source file preprocessed with //line directives.
 func isSyntheticCgoFile(fset *token.FileSet, file *ast.File) bool {
-	if fset.Position(file.Package).Filename != fset.PositionFor(file.Package, false).Filename {
+	rawName := fset.PositionFor(file.Package, false).Filename
+	if fset.Position(file.Package).Filename != rawName {
+		return false
+	}
+
+	// Require a non-buildable file name (such as a go build cache file with no .go suffix or a
+	// _cgo_* file ignored by go build) so an ordinary .go file cannot bypass determinism checks by
+	// spoofing the cmd/cgo header comment.
+	base := filepath.Base(rawName)
+	if strings.HasSuffix(base, ".go") && !strings.HasPrefix(base, "_") && !strings.HasPrefix(base, ".") {
 		return false
 	}
 

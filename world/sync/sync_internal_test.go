@@ -62,7 +62,7 @@ func TestSyncStateReleasesLongBuffersOnDeleteShrinkAndClear(t *testing.T) {
 	assert.False(t, st.holds(e1))
 }
 
-func TestSyncStateOscillationAroundInlineMaxZeroAllocs(t *testing.T) {
+func TestSyncStateOscillationAroundInlineMaxDoesNotAllocate(t *testing.T) {
 	const rows = 256
 
 	st := &syncState{every: 2}

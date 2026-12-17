@@ -163,29 +163,29 @@ type Options struct {
 func (o *Options) ValidateLimits() error {
 	switch {
 	case o.MaxSessions < 0:
-		return errors.New("option MaxSessions (WORLD_MAX_SESSIONS) cannot be negative")
+		return errors.New("MaxSessions cannot be negative")
 	case o.QueueBytes < 0:
-		return errors.New("option QueueBytes (WORLD_QUEUE_BYTES) cannot be negative")
+		return errors.New("QueueBytes cannot be negative")
 	case o.LagLimit < 0:
-		return errors.New("option LagLimit (WORLD_LAG_LIMIT) cannot be negative")
+		return errors.New("LagLimit cannot be negative")
 	case o.TeardownGrace < 0:
-		return errors.New("option TeardownGrace cannot be negative")
+		return errors.New("TeardownGrace cannot be negative")
 	case o.RefusalWait < 0:
-		return errors.New("option RefusalWait cannot be negative")
+		return errors.New("RefusalWait cannot be negative")
 	case o.GoodbyeWaiters < 0:
-		return errors.New("option GoodbyeWaiters cannot be negative")
+		return errors.New("GoodbyeWaiters cannot be negative")
 	case math.IsNaN(o.CommandRate) || math.IsInf(o.CommandRate, 0):
-		return errors.New("option CommandRate (WORLD_COMMAND_RATE) must be finite")
+		return errors.New("CommandRate must be finite")
 	case o.CommandBurst < 0:
-		return errors.New("option CommandBurst (WORLD_COMMAND_BURST) cannot be negative")
+		return errors.New("CommandBurst cannot be negative")
 	case o.MaxPending < 0 || o.MaxPending >= math.MaxInt32:
-		return errors.New("option MaxPending (WORLD_MAX_PENDING) must be between 0 and 2147483646")
+		return errors.New("MaxPending must be between 0 and 2147483646")
 	case o.DedupeWindow < 0:
-		return errors.New("option DedupeWindow cannot be negative")
+		return errors.New("DedupeWindow cannot be negative")
 	case o.Retention < 0:
-		return errors.New("option Retention cannot be negative")
+		return errors.New("Retention cannot be negative") //nolint:staticcheck // Retention is an Options field name
 	case o.MaxMessageBytes < 0 || o.MaxMessageBytes > math.MaxInt32:
-		return errors.New("option MaxMessageBytes (WORLD_MAX_MESSAGE_BYTES) must be between 0 and 2147483647")
+		return errors.New("MaxMessageBytes must be between 0 and 2147483647")
 	}
 
 	return nil

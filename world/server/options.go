@@ -423,11 +423,27 @@ func (o *Options) checkDevByDefault() error {
 // A bad deployment setting should fail before authentication, journal
 // recovery or port binding. Zero selects each transport default.
 func (o *Options) checkSessionLimits() error {
-	if err := o.Sessions.ValidateLimits(); err != nil {
-		return fmt.Errorf("host: %w", err)
+	err := o.Sessions.ValidateLimits()
+	if err == nil {
+		return nil
 	}
 
-	return nil
+	msg := err.Error()
+	for _, pair := range [][2]string{
+		{"MaxSessions", "WORLD_MAX_SESSIONS"},
+		{"QueueBytes", "WORLD_QUEUE_BYTES"},
+		{"LagLimit", "WORLD_LAG_LIMIT"},
+		{"CommandRate", "WORLD_COMMAND_RATE"},
+		{"CommandBurst", "WORLD_COMMAND_BURST"},
+		{"MaxPending", "WORLD_MAX_PENDING"},
+		{"MaxMessageBytes", "WORLD_MAX_MESSAGE_BYTES"},
+	} {
+		if rest, ok := strings.CutPrefix(msg, pair[0]); ok {
+			return fmt.Errorf("host: %s (%s)%s", pair[0], pair[1], rest)
+		}
+	}
+
+	return fmt.Errorf("host: %w", err)
 }
 
 // normalize fills the defaults in and reports what is missing.

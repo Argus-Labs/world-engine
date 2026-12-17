@@ -113,11 +113,16 @@ const (
 	keyWait = 3 * time.Second
 	// jwksTimeout bounds one fetch of the JWKS.
 	jwksTimeout = 3 * time.Second
+	// maxInFlightWaiters bounds how many unknown-KID followers may wait on one in-flight JWKS
+	// fetch. It lets concurrent legitimate clients coalesce during a key rotation while shedding
+	// unknown-KID floods immediately when the JWKS endpoint is slow.
+	maxInFlightWaiters = 15
 )
 
 type refreshCall struct {
-	done chan struct{}
-	err  error
+	done    chan struct{}
+	err     error
+	waiters int // Guarded by ArgusAuthenticator.refreshMu.
 }
 
 // ArgusAuthenticator authenticates game tokens issued by Argus Auth for one game. It re-fetches
@@ -262,7 +267,7 @@ func (a *ArgusAuthenticator) refreshKey(
 	for {
 		step := a.joinOrStartRefresh(waitCtx, local, token, &holdingCooldown)
 		if step.call != nil {
-			key, err := awaitRefresh(waitCtx, step.call, step.leader, local, token)
+			key, err := a.awaitRefresh(waitCtx, step.call, step.leader, local, token)
 			if !errors.Is(err, errRetryRefresh) {
 				return key, err
 			}
@@ -315,6 +320,12 @@ func (a *ArgusAuthenticator) tryReuseOrRejectLocked(
 	waitCtx context.Context, local jwt.Keyfunc, token *jwt.Token,
 ) (refreshStep, bool) {
 	if a.inFlight != nil {
+		if a.inFlight.waiters >= maxInFlightWaiters {
+			return refreshStep{err: fmt.Errorf("%w: refresh already in progress", errKeysUnavailable)}, true
+		}
+
+		a.inFlight.waiters++
+
 		return refreshStep{call: a.inFlight}, true
 	}
 
@@ -376,9 +387,17 @@ func (a *ArgusAuthenticator) runRefresh(call *refreshCall) {
 	call.err = a.refresh()
 }
 
-func awaitRefresh(
+func (a *ArgusAuthenticator) awaitRefresh(
 	waitCtx context.Context, call *refreshCall, leader bool, local jwt.Keyfunc, token *jwt.Token,
 ) (any, error) {
+	if !leader {
+		defer func() {
+			a.refreshMu.Lock()
+			call.waiters--
+			a.refreshMu.Unlock()
+		}()
+	}
+
 	select {
 	case <-call.done:
 	case <-waitCtx.Done():

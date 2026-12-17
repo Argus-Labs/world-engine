@@ -228,6 +228,8 @@ func TestSessionSupersedeNeverDeliversDuplicateReplies(t *testing.T) {
 	stopBG := make(chan struct{})
 	ticksDone := make(chan error, 1)
 
+	procs := runtime.GOMAXPROCS(0)
+
 	go func() {
 		for {
 			select {
@@ -241,24 +243,37 @@ func TestSessionSupersedeNeverDeliversDuplicateReplies(t *testing.T) {
 
 					return
 				}
+
+				if procs == 1 {
+					time.Sleep(100 * time.Microsecond)
+				}
 			}
 		}
 	}()
 
 	// Contend on the server's registry mutex via its public Sessions() method so s.mu stays
-	// contended and starvation handoff parks register() right after s.mu.Unlock().
+	// contended and starvation handoff parks register() right after s.mu.Unlock(). On a single
+	// processor s.mu cannot contend in parallel and spin contenders burn full preemption slices,
+	// so skip them when GOMAXPROCS == 1 and scale contenders to GOMAXPROCS otherwise.
 	var contenders sync.WaitGroup
-	for range max(runtime.GOMAXPROCS(0)*2, 32) {
-		contenders.Go(func() {
-			for {
-				select {
-				case <-stopBG:
-					return
-				default:
-					_ = h.srv.Sessions()
+
+	if procs > 1 {
+		for range min(max(procs-1, 1), 16) {
+			contenders.Go(func() {
+				for i := 0; ; i++ {
+					select {
+					case <-stopBG:
+						return
+					default:
+						_ = h.srv.Sessions()
+
+						if procs <= 4 && i&63 == 0 {
+							runtime.Gosched()
+						}
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 
 	stopAll := func() {

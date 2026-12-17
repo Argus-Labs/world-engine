@@ -1064,3 +1064,61 @@ func TestArgusAuthenticatorUnknownKeyFloodShedsExcessCallers(t *testing.T) {
 	require.Less(t, postFetchHeld, 10*time.Second,
 		"total caller goroutine-time held after the initial fetch must stay near one cooldown wait")
 }
+
+// TestArgusAuthenticatorSlowFetchShedsExcessInFlightCallers verifies that when a JWKS fetch is
+// slow, callers arriving beyond maxInFlightWaiters are shed immediately with CodeUnavailable
+// instead of all parking until the fetch or keyWait finishes.
+func TestArgusAuthenticatorSlowFetchShedsExcessInFlightCallers(t *testing.T) {
+	t.Parallel()
+
+	pubA, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	_, junk, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+
+	server := newMutableJWKSServer(t, ed25519JWK("key-a", pubA))
+	authenticator := startArgus(t, server.URL)
+
+	const fetchDelay = 400 * time.Millisecond
+
+	server.delay.Store(int64(fetchDelay))
+
+	const callers = 100
+
+	type result struct {
+		code connect.Code
+		took time.Duration
+	}
+
+	results := make([]result, callers)
+	ready := make(chan struct{})
+
+	var wg sync.WaitGroup
+
+	for i := range callers {
+		token := signGameTokenWithKID(t, junk, fmt.Sprintf("slow-junk-%d", i), gameClaims("mallory"))
+		req := requestWithBearer(t, token)
+
+		wg.Go(func() {
+			<-ready
+
+			at := time.Now()
+			_, authErr := authenticator.Authenticate(t.Context(), req)
+			results[i] = result{code: connect.CodeOf(authErr), took: time.Since(at)}
+		})
+	}
+
+	close(ready)
+	wg.Wait()
+
+	var fastShed int
+
+	for _, r := range results {
+		if r.code == connect.CodeUnavailable && r.took < fetchDelay/2 {
+			fastShed++
+		}
+	}
+
+	require.GreaterOrEqual(t, fastShed, callers-(maxInFlightWaiters+2),
+		"excess callers arriving during a slow in-flight fetch must be shed immediately")
+}

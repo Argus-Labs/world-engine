@@ -225,25 +225,27 @@ func TestTeardownPauseAfterTimerFired(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			const grace = 40 * time.Millisecond
 
-			var polls atomic.Int32
-
 			w := &deadlineWriter{}
 
 			d := &streamWriteDeadline{controller: http.NewResponseController(w)}
 			defer d.handlerDone()
 
-			d.expireWrites(grace, func() time.Time {
-				polls.Add(1)
-
-				return time.Time{}
-			})
+			began := time.Now().Add(-2 * grace)
+			d.expireWrites(grace, func() time.Time { return began })
 
 			// pause() stops and clears d.timer; an expire() callback that already fired and was
-			// parked on d.mu runs immediately after pause() unlocks.
+			// parked on d.mu runs immediately after pause() unlocks and must neither force a
+			// deadline nor re-arm the timer.
 			d.pause()
 			d.expire()
 
-			assert.Zero(t, polls.Load(), "late expire after pause must not poll blockedSince")
+			d.mu.Lock()
+			assert.Nil(t, d.timer, "late expire after pause must not re-arm the timer")
+			assert.True(t, d.paused, "deadline must remain paused after late expire")
+			d.mu.Unlock()
+
+			time.Sleep(5 * grace)
+			synctest.Wait()
 			assert.Empty(t, w.forced(), "late expire after pause must not force a deadline")
 
 			// leave() still arms teardown after the paused expire returns.
