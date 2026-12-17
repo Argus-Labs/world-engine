@@ -25,9 +25,6 @@ import (
 // - example.gameplay-usw1-3.ping
 // - example.gameplay-usw1-3.isc.plat_result.example.platform
 
-// ServiceID represents a unique identifier for a service.
-type ServiceID = string
-
 // ErrInvalidAddress reports a service address that does not have the "<project>.<service_id>" form.
 var ErrInvalidAddress = errors.New("invalid service address format")
 
@@ -68,12 +65,4 @@ func ParseAddress(address string) (*ServiceAddress, error) {
 		Project:   parts[0],
 		ServiceId: parts[1],
 	}, nil
-}
-
-// GetAddress creates a new ServiceAddress with the given project and service ID.
-func GetAddress(project string, serviceID ServiceID) *ServiceAddress {
-	return &ServiceAddress{
-		Project:   project,
-		ServiceId: serviceID,
-	}
 }

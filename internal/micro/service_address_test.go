@@ -39,13 +39,3 @@ func TestParseAddress(t *testing.T) {
 		})
 	}
 }
-
-func TestGetAddress(t *testing.T) {
-	t.Parallel()
-
-	addr := micro.GetAddress("proj", "svc-1")
-	assert.Equal(t, "proj", addr.GetProject())
-	assert.Equal(t, "svc-1", addr.GetServiceId())
-	assert.Equal(t, "proj.svc-1", micro.String(addr))
-	assert.Equal(t, "proj.svc-1.ping", micro.Endpoint(addr, "ping"))
-}
