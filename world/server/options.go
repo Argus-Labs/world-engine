@@ -575,6 +575,9 @@ type shutdownBudget struct {
 	drain time.Duration
 	// teardown is the end of the drain, after the sessions still writing are cut off.
 	teardown time.Duration
+	// teardownGrace is the effective write-teardown grace passed to session.Server, clamped to
+	// leave room inside teardown for handlers and the HTTP server to close within drain.
+	teardownGrace time.Duration
 	// journal is the journal's close, which writes the last snapshot.
 	journal time.Duration
 }
@@ -585,17 +588,19 @@ type shutdownBudget struct {
 //   - The journal's close keeps a third, 5 s of the default 15 s, for one snapshot written and
 //     synced on a disk that may be slow under load.
 //   - The sessions drain in the rest, until a teardown before its end, when the ones still writing
-//     are cut off. The teardown is Sessions.TeardownGrace and a second, the longest
-//     session.Server.Shutdown waits for the sessions it cut off: their writes, and their
-//     streams' ends, are forced to fail after the grace. With the defaults the sessions have 8 s:
-//     more than the 7 s a client that has fallen behind can take in any case, the lag limit
-//     before it is ended as lagged, a teardown grace for the write of its goodbye, and another
-//     for the wait for its half of the stream. A goodbye that says the shard is stopping is
-//     waited for no longer than the grace (session.Options.GoodbyeWait), so a client that
-//     does not answer it holds no session for the whole of a goodbye wait. A stream that was
-//     already waiting after another goodbye is cut off with the sessions.
+//     are cut off. The teardown is Sessions.TeardownGrace and a second (clamped to drain when
+//     ShutdownTimeout is shorter), the longest session.Server.Shutdown waits for the sessions it
+//     cut off: their writes, and their streams' ends, are forced to fail after the grace. When
+//     drain is too short to hold Sessions.TeardownGrace plus a second, teardownGrace is clamped so
+//     forced writes fail with room left inside drain for the HTTP server to close. With the
+//     defaults the sessions have 8 s: more than the 7 s a client that has fallen behind can take
+//     in any case, the lag limit before it is ended as lagged, a teardown grace for the write of
+//     its goodbye, and another for the wait for its half of the stream. A goodbye that says the
+//     shard is stopping is waited for no longer than the grace (session.Options.GoodbyeWait), so a
+//     client that does not answer it holds no session for the whole of a goodbye wait. A stream
+//     that was already waiting after another goodbye is cut off with the sessions.
 //   - The HTTP server closes in what is left of the drain once the sessions are gone: at least
-//     the second of the teardown that the grace does not take, unless the machine is so slow
+//     the cushion of the teardown that the grace does not take, unless the machine is so slow
 //     that the forced writes take that too.
 //
 // A share rather than a fixed reserve or an option of its own keeps ShutdownTimeout the one bound
@@ -610,7 +615,19 @@ func (o *Options) shutdownBudget() shutdownBudget {
 
 	journal := o.ShutdownTimeout / 3
 	drain := o.ShutdownTimeout - journal
-	teardown := min(grace+time.Second, drain)
 
-	return shutdownBudget{drain: drain, teardown: teardown, journal: journal}
+	teardown := drain
+	if grace < drain-time.Second {
+		teardown = grace + time.Second
+	}
+
+	cushion := min(time.Second, teardown/2)
+	teardownGrace := max(min(grace, teardown-cushion), time.Nanosecond)
+
+	return shutdownBudget{
+		drain:         drain,
+		teardown:      teardown,
+		teardownGrace: teardownGrace,
+		journal:       journal,
+	}
 }

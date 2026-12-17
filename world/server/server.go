@@ -334,17 +334,7 @@ func (h *Server) shutdown() error {
 		errs = append(errs, err)
 	}
 
-	// Keep a brief grace window for closing HTTP connections even when session teardown
-	// consumed the drain budget under a short ShutdownTimeout.
-	httpCtx := drain
-	if drain.Err() != nil {
-		var cancelHTTP context.CancelFunc
-
-		httpCtx, cancelHTTP = context.WithTimeout(context.Background(), min(budget.teardown, time.Second))
-		defer cancelHTTP()
-	}
-
-	if err := h.server.Shutdown(httpCtx); err != nil {
+	if err := h.server.Shutdown(drain); err != nil {
 		errs = append(errs, fmt.Errorf("host: shut the HTTP server down: %w", err), h.server.Close())
 	}
 

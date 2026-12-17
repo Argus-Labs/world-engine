@@ -245,7 +245,8 @@ func (c *silentSession) awaitGoodbye(t *testing.T) *worldv2.Goodbye {
 }
 
 // TestShortShutdownTimeoutClampsTeardownAndFinishesCleanly: when ShutdownTimeout is smaller than
-// Sessions.TeardownGrace, management shutdown and HTTP shutdown stay within bounds and succeed.
+// Sessions.TeardownGrace, even a session stuck in a flow-controlled write is forced closed under the
+// clamped teardown grace so shutdown finishes cleanly well under TeardownGrace.
 func TestShortShutdownTimeoutClampsTeardownAndFinishesCleanly(t *testing.T) {
 	t.Parallel()
 
@@ -254,13 +255,60 @@ func TestShortShutdownTimeoutClampsTeardownAndFinishesCleanly(t *testing.T) {
 	opts.Debug = true
 	opts.ShutdownTimeout = 900 * time.Millisecond
 	opts.Sessions.TeardownGrace = 5 * time.Second
+	opts.SnapshotEvery = math.MaxUint32
+	opts.Sessions.LagLimit = time.Hour
+	opts.Sessions.QueueBytes = 1 << 30
 
 	assert.Zero(t, server.SessionsDrain(opts), "clamped teardown leaves zero pre-cutoff drain")
 
 	r := serve(t, opts, mods)
 
-	start := time.Now()
+	p := newPlayer(t, 0, r.url, r.host.Catalog())
+	p.window = 1 << 10
 
-	require.NoError(t, r.stop())
-	assert.Less(t, time.Since(start), 3*time.Second)
+	t.Cleanup(p.closeIdle)
+
+	// Stop reading once the session is live so its server-side writer stalls on HTTP/2 flow control.
+	parked, release := make(chan struct{}), make(chan struct{})
+	p.eachMessage = func(l *stream) {
+		select {
+		case <-parked:
+		default:
+			if l.live() {
+				close(parked)
+				<-release
+			}
+		}
+	}
+
+	l, err := p.open(nil)
+	require.NoError(t, err)
+
+	select {
+	case <-parked:
+	case <-time.After(30 * time.Second):
+		require.FailNow(t, "the session never went live")
+	}
+
+	queued := r.host.SessionStats().FrameBytes
+
+	for range 200 {
+		p.hit(l)
+	}
+
+	require.Eventually(t, func() bool {
+		return r.host.SessionStats().FrameBytes-queued > 16<<10
+	}, 30*time.Second, time.Millisecond)
+
+	start := time.Now()
+	stopped := r.stop()
+	took := time.Since(start)
+
+	close(release)
+
+	t.Logf("short shutdown with stuck writer took %v (ShutdownTimeout=%v, TeardownGrace=%v)",
+		took.Round(time.Millisecond), opts.ShutdownTimeout, opts.Sessions.TeardownGrace)
+
+	require.NoError(t, stopped)
+	assert.Less(t, took, 2*time.Second, "shutdown must enforce clamped teardown grace, not raw TeardownGrace")
 }
