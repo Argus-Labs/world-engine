@@ -139,7 +139,7 @@ func (d *streamWriteDeadline) expire() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if d.done {
+	if d.done || d.paused || d.timer == nil {
 		return
 	}
 

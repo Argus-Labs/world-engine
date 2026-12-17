@@ -212,3 +212,73 @@ func TestTeardownPauseStopsPollingDuringGoodbyeWait(t *testing.T) {
 		require.Len(t, w.forced(), 1)
 	})
 }
+
+// TestTeardownPauseAfterTimerFired: an expire callback that fired just before pause() acquired the
+// lock must return cleanly once pause() releases it, without panicking on a nil timer, polling
+// blockedSince, or forcing a write deadline, and leave() must still arm teardown afterwards.
+func TestTeardownPauseAfterTimerFired(t *testing.T) {
+	t.Parallel()
+
+	t.Run("deterministic", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			const grace = 40 * time.Millisecond
+
+			var polls atomic.Int32
+
+			w := &deadlineWriter{}
+
+			d := &streamWriteDeadline{controller: http.NewResponseController(w)}
+			defer d.handlerDone()
+
+			d.expireWrites(grace, func() time.Time {
+				polls.Add(1)
+
+				return time.Time{}
+			})
+
+			// pause() stops and clears d.timer; an expire() callback that already fired and was
+			// parked on d.mu runs immediately after pause() unlocks.
+			d.pause()
+			d.expire()
+
+			assert.Zero(t, polls.Load(), "late expire after pause must not poll blockedSince")
+			assert.Empty(t, w.forced(), "late expire after pause must not force a deadline")
+
+			// leave() still arms teardown after the paused expire returns.
+			d.leave(grace)
+			time.Sleep(grace)
+			synctest.Wait()
+			require.Len(t, w.forced(), 1)
+		})
+	})
+
+	t.Run("concurrent_stress", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			workers    = 8
+			iterations = 100
+			grace      = 200 * time.Microsecond
+		)
+
+		var wg sync.WaitGroup
+
+		for range workers {
+			wg.Go(func() {
+				for range iterations {
+					w := &deadlineWriter{}
+					d := &streamWriteDeadline{controller: http.NewResponseController(w)}
+					d.expireWrites(grace, func() time.Time { return time.Time{} })
+					time.Sleep(grace)
+					d.pause()
+					d.leave(time.Second)
+					d.handlerDone()
+				}
+			})
+		}
+
+		wg.Wait()
+	})
+}
