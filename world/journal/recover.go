@@ -98,8 +98,12 @@ func (p *replayer) fence(ctx context.Context, view *logView, snapshot uint64) er
 
 // Recover restores sim to the latest recorded state and makes the journal ready to
 // be appended to. Once a recovery succeeds, Recover runs once (later calls return ErrRecovered).
-// If Recover fails, any partially started writer and per-run state are rolled back so the journal
-// remains unrecovered and may be retried, audited, or closed cleanly.
+// If Recover fails, any partially started writer is canceled and awaited for up to
+// Options.IOTimeout, and per-run state is rolled back so the journal remains unrecovered. When
+// that writer stops within the timeout, the journal may be retried, audited, or closed cleanly.
+// If a blocked Storage call keeps the aborted writer running past Options.IOTimeout, Recover
+// refuses subsequent attempts with ErrFailed until that writer finishes, and Close waits for it
+// under ctx before closing Storage.
 //
 // It loads the newest snapshot that can be loaded and replays the log from there to its end,
 // checking every tick against the outcome the log records: its commit record, with the digest and
@@ -130,14 +134,36 @@ func (j *Journal) Recover(sim *world.World) (Recovery, error) {
 
 	j.mu.Lock()
 	closed := j.closing
+	stale := j.hasStaleWriter()
 	j.mu.Unlock()
 
 	if closed {
 		return rec, ErrClosed
 	}
 
+	if stale {
+		return rec, fmt.Errorf("%w: previous recovery writer is still running", ErrFailed)
+	}
+
 	if !j.shard.CompareAndSwap(nil, sim) {
 		return rec, ErrRecovered
+	}
+
+	// Re-check under j.mu after binding j.shard so a concurrent Close or a rollbackRecover
+	// finishing right before our CAS cannot be missed.
+	j.mu.Lock()
+	closed = j.closing
+	stale = j.hasStaleWriter()
+	j.mu.Unlock()
+
+	if closed {
+		j.shard.Store(nil)
+		return rec, ErrClosed
+	}
+
+	if stale {
+		j.shard.Store(nil)
+		return rec, fmt.Errorf("%w: previous recovery writer is still running", ErrFailed)
 	}
 
 	types, err := newInputTable(sim.Schema(), j.catalog, j.unbounded)
@@ -182,8 +208,10 @@ func (j *Journal) Recover(sim *world.World) (Recovery, error) {
 	return rec, err
 }
 
-// rollbackRecover tears down any writer started during a failed Recover and restores the journal
-// to an unrecovered state so callers do not leak goroutines and can cleanly close, audit, or retry.
+// rollbackRecover cancels any writer started during a failed Recover, waits up to
+// Options.IOTimeout for it to exit, and clears per-run state. If a blocked Storage call keeps the
+// writer running past the timeout, its done channel is retained in j.staleDone so Recover refuses
+// concurrent writers and Close waits for it before closing Storage.
 func (j *Journal) rollbackRecover() {
 	var (
 		done   chan struct{}
@@ -212,6 +240,8 @@ func (j *Journal) rollbackRecover() {
 		cancel()
 	}
 
+	var staleDone <-chan struct{}
+
 	if done != nil {
 		timer := time.NewTimer(j.opts.IOTimeout)
 
@@ -219,11 +249,21 @@ func (j *Journal) rollbackRecover() {
 		case <-done:
 			timer.Stop()
 		case <-timer.C:
+			select {
+			case <-done:
+			default:
+				staleDone = done
+			}
 		}
 	}
 
 	j.mu.Lock()
 	j.run = nil
+
+	if staleDone != nil {
+		j.staleDone = staleDone
+	}
+
 	j.started.Store(false)
 	j.change.Broadcast()
 	j.mu.Unlock()

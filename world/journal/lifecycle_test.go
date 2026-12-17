@@ -330,7 +330,7 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 		attempt1 := newLab(t)
 		opts := attempt1.options()
 		opts.SnapshotEvery = every
-		opts.IOTimeout = 150 * time.Millisecond
+		opts.IOTimeout = 400 * time.Millisecond
 
 		j, err := journal.Open(storage, opts)
 		require.NoError(t, err)
@@ -343,16 +343,40 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 		}()
 
 		// Writer synced attempt 1's rerun record+commit (synced=2) and is now stalled in WriteSnapshot.
-		<-storage.snapEntered
-		require.ErrorIs(t, <-recErr, context.DeadlineExceeded)
+		select {
+		case <-storage.snapEntered:
+		case err = <-recErr:
+			t.Fatalf("Recover returned before reaching WriteSnapshot: %v", err)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for WriteSnapshot")
+		}
+
+		select {
+		case err = <-recErr:
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		case <-ctx.Done():
+			close(storage.snapRelease)
+			t.Fatal("timed out waiting for Recover to fail")
+		}
 
 		close(storage.snapRelease)
-		<-storage.snapFinished
+
+		select {
+		case <-storage.snapFinished:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for WriteSnapshot to finish")
+		}
 
 		assert.Equal(t, journal.Stats{}, j.Stats())
 
 		attempt2 := newLab(t)
-		rec, err := j.Recover(attempt2.shard)
+
+		var rec journal.Recovery
+
+		require.Eventually(t, func() bool {
+			rec, err = j.Recover(attempt2.shard)
+			return !errors.Is(err, journal.ErrFailed)
+		}, 5*time.Second, time.Millisecond)
 		require.NoError(t, err)
 		require.Equal(t, world.TickNum(every), rec.Tick)
 		require.Equal(t, world.TickNum(every), j.Durable())
@@ -365,7 +389,13 @@ func TestRecoverFailureRollsBackAndStopsWriter(t *testing.T) {
 		_, err = driver.Tick()
 		require.NoError(t, err)
 
-		<-storage.appendEntered
+		select {
+		case <-storage.appendEntered:
+		case <-ctx.Done():
+			close(storage.appendRelease)
+			t.Fatal("timed out waiting for AppendSegment")
+		}
+
 		require.Equal(t, world.TickNum(every), driver.Durable(),
 			"tick %d must not be reported durable while writer is stalled on AppendSegment", every+1)
 
@@ -1177,4 +1207,270 @@ func TestDriverCloseInvalidatesResourcesOnHaltAndFailure(t *testing.T) {
 		assert.Greater(t, count.Load(), beforeClose,
 			"Driver.Close must invalidate resources even after storage failure")
 	})
+}
+
+type staleTrackingStorage struct {
+	*journal.MemStorage
+
+	op         string
+	on         int32
+	calls      atomic.Int32
+	entered    chan struct{}
+	release    chan struct{}
+	landed     chan struct{}
+	inWrite    atomic.Int32
+	maxInWrite atomic.Int32
+	closed     atomic.Bool
+	afterClose atomic.Int32
+}
+
+func newStaleTrackingStorage(m *journal.MemStorage, op string, on int32) *staleTrackingStorage {
+	return &staleTrackingStorage{
+		MemStorage: m,
+		op:         op,
+		on:         on,
+		entered:    make(chan struct{}),
+		release:    make(chan struct{}),
+		landed:     make(chan struct{}),
+	}
+}
+
+func (s *staleTrackingStorage) write(op string, apply func() error) error {
+	n := s.inWrite.Add(1)
+	defer s.inWrite.Add(-1)
+
+	for {
+		cur := s.maxInWrite.Load()
+		if n <= cur || s.maxInWrite.CompareAndSwap(cur, n) {
+			break
+		}
+	}
+
+	stalled := false
+	if op == s.op && s.calls.Add(1) == s.on {
+		stalled = true
+
+		close(s.entered)
+		<-s.release
+	}
+
+	if s.closed.Load() {
+		s.afterClose.Add(1)
+	}
+
+	err := apply()
+
+	if stalled {
+		close(s.landed)
+	}
+
+	return err
+}
+
+func (s *staleTrackingStorage) AppendSegment(ctx context.Context, id uint64, data []byte) error {
+	return s.write("append", func() error { return s.MemStorage.AppendSegment(ctx, id, data) })
+}
+
+func (s *staleTrackingStorage) SyncSegment(ctx context.Context, id uint64) error {
+	return s.write("sync", func() error { return s.MemStorage.SyncSegment(ctx, id) })
+}
+
+func (s *staleTrackingStorage) RemoveSegment(ctx context.Context, id uint64) error {
+	return s.write("rmseg", func() error { return s.MemStorage.RemoveSegment(ctx, id) })
+}
+
+func (s *staleTrackingStorage) WriteSnapshot(ctx context.Context, tick uint64, data []byte) error {
+	return s.write("snapshot", func() error { return s.MemStorage.WriteSnapshot(ctx, tick, data) })
+}
+
+func (s *staleTrackingStorage) RemoveSnapshot(ctx context.Context, tick uint64) error {
+	return s.write("rmsnap", func() error { return s.MemStorage.RemoveSnapshot(ctx, tick) })
+}
+
+func (s *staleTrackingStorage) Close() error {
+	s.closed.Store(true)
+
+	return s.MemStorage.Close()
+}
+
+// TestCloseAfterRollbackTimeoutWaitsForStaleWriter verifies that when a failed Recover's
+// rollbackRecover times out leaving a writer blocked in Storage, Close waits for that writer under
+// ctx before closing Storage and never closes Storage behind the live writer when ctx expires first.
+func TestCloseAfterRollbackTimeoutWaitsForStaleWriter(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Close waits for stale writer before closing storage", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := testContext(t)
+		st := newStaleTrackingStorage(seedCutRerunLog(t), "append", 2)
+
+		attempt := newLab(t)
+		opts := attempt.options()
+		opts.SnapshotEvery = 4
+		opts.IOTimeout = 150 * time.Millisecond
+
+		j, err := journal.Open(st, opts)
+		require.NoError(t, err)
+
+		_, err = j.Recover(attempt.shard)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, int32(1), st.inWrite.Load())
+
+		closeErr := make(chan error, 1)
+
+		go func() { closeErr <- j.Close(ctx) }()
+
+		select {
+		case err = <-closeErr:
+			close(st.release)
+			t.Fatalf("Close returned early while stale writer was still in Storage: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		require.False(t, st.closed.Load(), "Storage.Close must not run while stale writer is in flight")
+
+		close(st.release)
+
+		select {
+		case <-st.landed:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for stalled write to land")
+		}
+
+		select {
+		case err = <-closeErr:
+			require.NoError(t, err)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for Close to finish after stale writer exited")
+		}
+
+		require.True(t, st.closed.Load())
+		require.Zero(t, st.afterClose.Load(), "no write may land after Storage.Close")
+	})
+
+	t.Run("Close returns ctx error without closing storage when ctx expires first", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := testContext(t)
+		st := newStaleTrackingStorage(seedCutRerunLog(t), "append", 2)
+
+		attempt := newLab(t)
+		opts := attempt.options()
+		opts.SnapshotEvery = 4
+		opts.IOTimeout = 150 * time.Millisecond
+
+		j, err := journal.Open(st, opts)
+		require.NoError(t, err)
+
+		_, err = j.Recover(attempt.shard)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, int32(1), st.inWrite.Load())
+
+		closeCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+
+		err = j.Close(closeCtx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.False(t, st.closed.Load(), "Storage.Close must not be called behind a live stale writer")
+
+		close(st.release)
+
+		select {
+		case <-st.landed:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for stalled write to land")
+		}
+
+		require.Zero(t, st.afterClose.Load(), "no write may land after Storage.Close")
+	})
+}
+
+// TestRecoverRefusesWhileStaleWriterStillRunning verifies that a timed-out rollbackRecover refuses
+// retry Recover calls while the abandoned writer is still executing in Storage (preventing two
+// concurrent writers), and allows recovery again once that writer finishes.
+func TestRecoverRefusesWhileStaleWriterStillRunning(t *testing.T) {
+	t.Parallel()
+
+	ctx := testContext(t)
+
+	const every = 4
+
+	st := newStaleTrackingStorage(seedCutRerunLog(t), "append", 2)
+
+	attempt1 := newLab(t)
+	opts := attempt1.options()
+	opts.SnapshotEvery = every
+	opts.IOTimeout = 150 * time.Millisecond
+
+	j, err := journal.Open(st, opts)
+	require.NoError(t, err)
+
+	_, err = j.Recover(attempt1.shard)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	select {
+	case <-st.entered:
+	default:
+		t.Fatal("stalled append was never entered")
+	}
+
+	require.Equal(t, int32(1), st.inWrite.Load())
+
+	attempt2 := newLab(t)
+	_, err = j.Recover(attempt2.shard)
+	require.ErrorIs(t, err, journal.ErrFailed)
+	require.Equal(t, int32(1), st.maxInWrite.Load(), "two writers must never overlap in Storage")
+
+	close(st.release)
+
+	select {
+	case <-st.landed:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for stalled write to land")
+	}
+
+	var rec journal.Recovery
+
+	require.Eventually(t, func() bool {
+		rec, err = j.Recover(attempt2.shard)
+		return !errors.Is(err, journal.ErrFailed)
+	}, 5*time.Second, time.Millisecond)
+	require.NoError(t, err)
+	require.Equal(t, world.TickNum(every), rec.Tick)
+
+	driver, err := journal.NewDriver(j, attempt2.shard)
+	require.NoError(t, err)
+
+	for range 5 {
+		_, err = driver.Tick()
+		require.NoError(t, err)
+		require.NoError(t, j.Sync(ctx))
+	}
+
+	require.NoError(t, driver.Close(ctx))
+	require.Equal(t, int32(1), st.maxInWrite.Load(), "two writers must never overlap in Storage")
+	require.Zero(t, st.afterClose.Load(), "no write may land after Storage.Close")
+
+	// Verify storage remains clean and auditable from a fresh journal.
+	again := newLab(t)
+	againOpts := again.options()
+	againOpts.SnapshotEvery = every
+	againOpts.KeepSnapshots = -1
+
+	j2, err := journal.Open(st.Clone(), againOpts)
+	require.NoError(t, err)
+
+	rec2, err := j2.Recover(again.shard)
+	require.NoError(t, err)
+	require.Equal(t, attempt2.shard.TickNum(), rec2.Tick)
+	require.Equal(t, attempt2.shard.Digest(), again.shard.Digest())
+
+	first, last, err := j2.Range(ctx)
+	require.NoError(t, err)
+
+	replica := newLab(t)
+	_, err = j2.Audit(replica.shard, first, last, nil)
+	require.NoError(t, err)
+	require.NoError(t, j2.Close(ctx))
 }

@@ -40,9 +40,13 @@ type Journal struct {
 	change *sync.Cond
 	// run holds all per-run state (writer coordination, counters, watermarks, stats).
 	// It is non-nil only while a Recover has started a writer and has not rolled back.
-	run     *journalRun
-	closing bool
-	closed  bool
+	run *journalRun
+	// staleDone holds the done channel of an aborted Recover writer that outlived IOTimeout
+	// during rollbackRecover. While it remains open, Recover refuses to start a new writer and
+	// Close waits for it under ctx before closing storage.
+	staleDone <-chan struct{}
+	closing   bool
+	closed    bool
 }
 
 // journalRun holds all per-run state created by Recover and discarded by rollbackRecover.
@@ -435,7 +439,9 @@ func (j *Journal) Sync(ctx context.Context) error {
 }
 
 // Close syncs what is pending, stops the writer and closes the storage. A journal that has failed
-// closes without syncing and returns the failure.
+// closes without syncing and returns the failure. If a timed-out recovery rollback left an aborted
+// writer still running, Close waits for it under ctx before closing storage and returns the context
+// error without closing storage if ctx expires first.
 func (j *Journal) Close(ctx context.Context) error {
 	j.mu.Lock()
 
@@ -448,11 +454,7 @@ func (j *Journal) Close(ctx context.Context) error {
 	r := j.run
 
 	if r == nil {
-		j.closed = true
-		j.change.Broadcast()
-		j.mu.Unlock()
-
-		return j.storage.Close()
+		return j.closeWithoutRun(ctx)
 	}
 
 	if r.err == nil && !r.aborted {
@@ -466,31 +468,17 @@ func (j *Journal) Close(ctx context.Context) error {
 	j.change.Broadcast()
 	j.mu.Unlock()
 
-	var err error
+	err := waitDoneOrCtx(ctx, done)
+	writerStopped := err == nil
 
-	select {
-	case <-done:
-		if cancelWriter != nil {
-			cancelWriter()
-		}
-	default:
-		select {
-		case <-done:
-			if cancelWriter != nil {
-				cancelWriter()
-			}
-		case <-ctx.Done():
-			err = fmt.Errorf("journal: close: %w", ctx.Err())
-
-			if cancelWriter != nil {
-				cancelWriter()
-			}
-		}
+	if cancelWriter != nil {
+		cancelWriter()
 	}
 
 	j.mu.Lock()
 
-	if !r.aborted && r.err != nil {
+	aborted := r.aborted
+	if !aborted && r.err != nil {
 		err = errors.Join(r.err, err)
 	}
 
@@ -498,7 +486,76 @@ func (j *Journal) Close(ctx context.Context) error {
 	j.change.Broadcast()
 	j.mu.Unlock()
 
+	if !writerStopped && aborted {
+		return err
+	}
+
 	return errors.Join(err, j.storage.Close())
+}
+
+// closeWithoutRun finishes Close when no active run is installed. The caller holds j.mu with
+// j.closing already set; closeWithoutRun releases j.mu.
+func (j *Journal) closeWithoutRun(ctx context.Context) error {
+	stale := j.staleDone
+	if stale == nil {
+		j.closed = true
+		j.change.Broadcast()
+		j.mu.Unlock()
+
+		return j.storage.Close()
+	}
+
+	j.mu.Unlock()
+
+	err := waitDoneOrCtx(ctx, stale)
+
+	j.mu.Lock()
+
+	if err == nil && j.staleDone == stale {
+		j.staleDone = nil
+	}
+
+	j.closed = true
+	j.change.Broadcast()
+	j.mu.Unlock()
+
+	if err != nil {
+		return err
+	}
+
+	return j.storage.Close()
+}
+
+// waitDoneOrCtx waits for done to close, preferring an already-closed done over a cancelled ctx.
+func waitDoneOrCtx(ctx context.Context, done <-chan struct{}) error {
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("journal: close: %w", ctx.Err())
+	}
+}
+
+// hasStaleWriter reports whether a previously timed-out rollback writer is still running.
+// It clears staleDone once observed closed. The caller holds j.mu.
+func (j *Journal) hasStaleWriter() bool {
+	if j.staleDone == nil {
+		return false
+	}
+
+	select {
+	case <-j.staleDone:
+		j.staleDone = nil
+		return false
+	default:
+		return true
+	}
 }
 
 // Err returns the error the journal failed with, or nil.
