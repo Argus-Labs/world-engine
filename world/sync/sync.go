@@ -39,8 +39,14 @@ type syncState struct {
 	pending []uint32
 }
 
-// inlineMax is the longest encoded row a syncState keeps in its one block of memory.
-const inlineMax = 64
+const (
+	// inlineMax is the longest encoded row a syncState keeps in its one block of memory.
+	inlineMax = 64
+	// maxRetainedLongBuf is the largest per-row long buffer kept across a shrink to <= inlineMax
+	// so rows oscillating around inlineMax reuse their backing slice without reallocating, while
+	// temporarily oversized buffers are still released.
+	maxRetainedLongBuf = 4 << 10
+)
 
 func (s *syncState) clear() {
 	clear(s.flags)
@@ -73,7 +79,6 @@ func (s *syncState) last(idx uint32) []byte {
 // keep stores value as the last value of the row at idx.
 func (s *syncState) keep(idx uint32, value []byte) {
 	n := len(value)
-	prev := int(s.size[idx])
 	s.size[idx] = uint32(n) //nolint:gosec // G115: a row is far shorter than 4 GiB
 
 	if n > inlineMax {
@@ -86,7 +91,7 @@ func (s *syncState) keep(idx uint32, value []byte) {
 		return
 	}
 
-	if prev > inlineMax && int(idx) < len(s.long) {
+	if int(idx) < len(s.long) && cap(s.long[idx]) > maxRetainedLongBuf {
 		s.long[idx] = nil
 	}
 
