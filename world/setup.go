@@ -129,7 +129,8 @@ func Has[T any](s *World, e Entity) bool {
 	return err == nil && tbl.find(e) >= 0
 }
 
-// Set inserts or replaces e's row of component T.
+// Set inserts or replaces e's row of component T. Calling Set inside a running system or tick
+// panics immediately, before component type or entity validation.
 func Set[T any](s *World, e Entity, v T) error {
 	if err := s.initialize(); err != nil {
 		return err
@@ -153,7 +154,8 @@ func Set[T any](s *World, e Entity, v T) error {
 	return nil
 }
 
-// Delete removes e's row of component T, if it has one.
+// Delete removes e's row of component T, if it has one. Calling Delete inside a running system or
+// tick panics immediately, before component type validation.
 func Delete[T any](s *World, e Entity) error {
 	if err := s.initialize(); err != nil {
 		return err
@@ -186,7 +188,8 @@ func GetSingleton[T any](s *World) (T, bool) {
 	return cell.val, true
 }
 
-// SetSingleton replaces singleton T.
+// SetSingleton replaces singleton T. Calling SetSingleton inside a running system or tick panics
+// immediately, before singleton type validation.
 func SetSingleton[T any](s *World, v T) error {
 	if err := s.initialize(); err != nil {
 		return err
@@ -207,7 +210,8 @@ func SetSingleton[T any](s *World, v T) error {
 	return nil
 }
 
-// PushQueue appends v at the back of queue T.
+// PushQueue appends v at the back of queue T. Calling PushQueue inside a running system or tick
+// panics immediately, before queue type validation.
 func PushQueue[T any](s *World, v T) error {
 	if err := s.initialize(); err != nil {
 		return err

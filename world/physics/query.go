@@ -73,8 +73,8 @@ type OverlapHit struct {
 }
 
 // CircleSweepRequest moves a circle of the given radius from Start to End in world space.
-// MaxFraction stops the sweep that far along; zero means the whole way. A nil Filter means every
-// solid shape.
+// MaxFraction stops the sweep that far along; values outside (0, 1] (including zero and NaN)
+// mean 1 (the whole way). A nil Filter means every solid shape.
 type CircleSweepRequest struct {
 	Start       Vec2
 	End         Vec2
@@ -156,8 +156,9 @@ func castCallback(id box2d.ShapeID, point, normal box2d.Vec2, fraction float64, 
 	return fraction
 }
 
-// Raycast returns the closest shape the ray from req.Origin to req.End hits. A ray of no length
-// or with non-finite endpoints hits nothing.
+// Raycast returns the closest shape the ray from req.Origin to req.End hits. A ray of no length,
+// with non-finite endpoints, or whose End-Origin displacement overflows float64 returns an empty
+// result immediately without triggering lazy Box2D world initialization.
 func (q Query) Raycast(req RaycastRequest) RaycastResult {
 	if !isFiniteVec(req.Origin) || !isFiniteVec(req.End) || req.Origin == req.End {
 		return RaycastResult{}
@@ -183,8 +184,10 @@ func (q Query) Raycast(req RaycastRequest) RaycastResult {
 }
 
 // CircleSweep returns the first shape a circle of req.Radius touches on its way from req.Start to
-// req.End. A non-positive or non-finite radius, non-finite endpoints and a sweep of no length hit
-// nothing.
+// req.End. A non-positive or non-finite radius, non-finite endpoints, a sweep of no length, or a
+// scaled displacement that overflows float64 returns an empty result immediately without
+// triggering lazy Box2D world initialization. MaxFraction values outside (0, 1], including NaN,
+// are treated as 1.
 func (q Query) CircleSweep(req CircleSweepRequest) CircleSweepResult {
 	if !isFinite(req.Radius) || req.Radius <= 0 || !isFiniteVec(req.Start) || !isFiniteVec(req.End) ||
 		req.Start == req.End {
@@ -244,8 +247,9 @@ func overlapCallback(id box2d.ShapeID, ctx any) bool {
 
 // OverlapAABB returns the shapes that overlap the box between req.Min and req.Max, each once,
 // in order of entity and then shape index. The shapes themselves are tested, not their bounding
-// boxes. A box of no area or with non-finite corners overlaps nothing. The result is a new slice,
-// never nil.
+// boxes. A box of no area, with non-finite corners, or whose extent (max-min) overflows float64
+// (including ±math.MaxFloat64 and ±Inf) returns an empty slice immediately without triggering
+// lazy Box2D world initialization. The result is a new slice, never nil.
 func (q Query) OverlapAABB(req AABBOverlapRequest) []OverlapHit {
 	if !isFiniteVec(req.Min) || !isFiniteVec(req.Max) || req.Min.X == req.Max.X || req.Min.Y == req.Max.Y {
 		return []OverlapHit{}
