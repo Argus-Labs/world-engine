@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"
@@ -84,11 +86,15 @@ func TestSendToASessionTheShardEnds(t *testing.T) {
 	assert.ErrorContains(t, err, "(replaced): session superseded by a newer session for this identity")
 }
 
-// hangingShard accepts the session and Send, then holds the stream open until ctx ends.
+// hangingShard accepts the session and Send, signals inAwait when Client.await
+// polls GetState (proving Send has returned and the client is awaiting a reply),
+// and holds the stream open until ctx ends.
 type hangingShard struct {
 	worldv2connect.UnimplementedSessionServiceHandler
+	worldv2connect.UnimplementedDebugServiceHandler
 
-	sent chan struct{}
+	awaitOnce sync.Once
+	inAwait   chan struct{}
 }
 
 func (s *hangingShard) Subscribe(
@@ -111,35 +117,69 @@ func (s *hangingShard) Subscribe(
 func (s *hangingShard) Send(
 	context.Context, *connect.Request[worldv2.SendRequest],
 ) (*connect.Response[worldv2.SendResponse], error) {
-	close(s.sent)
-
 	return connect.NewResponse(&worldv2.SendResponse{}), nil
 }
 
-// TestSendCanceledWhileAwaitingReply verifies caller cancellation returns [context.Canceled]
-// directly instead of misreporting ErrNoReply.
+func (s *hangingShard) GetState(
+	context.Context, *connect.Request[worldv2.GetStateRequest],
+) (*connect.Response[worldv2.GetStateResponse], error) {
+	if s.inAwait != nil {
+		s.awaitOnce.Do(func() { close(s.inAwait) })
+	}
+
+	return connect.NewResponse(&worldv2.GetStateResponse{IsPaused: false}), nil
+}
+
+// TestSendCanceledWhileAwaitingReply verifies caller cancellation while awaiting
+// a reply (after Send has returned) yields [context.Canceled] instead of ErrNoReply.
 func TestSendCanceledWhileAwaitingReply(t *testing.T) {
 	t.Parallel()
 
-	shard := &hangingShard{sent: make(chan struct{})}
+	shard := &hangingShard{inAwait: make(chan struct{})}
 	mux := http.NewServeMux()
 	mux.Handle(worldv2connect.NewSessionServiceHandler(shard))
+	mux.Handle(worldv2connect.NewDebugServiceHandler(shard))
 
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
-	client := shardclient.New(server.URL, shardclient.Management{})
+	client := shardclient.New(server.URL, shardclient.Management{URL: server.URL})
 	desc := &shardclient.Description{IntrospectResponse: &worldv2.IntrospectResponse{}}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	go func() {
-		<-shard.sent
+		<-shard.inAwait
 		cancel()
 	}()
 
 	_, err := client.Send(ctx, desc, "tester", 1, nil, shardclient.AsPlayer("tester"))
 	require.ErrorIs(t, err, context.Canceled)
 	assert.NotErrorIs(t, err, shardclient.ErrNoReply)
+}
+
+// TestSendDeadlineExceededHasClearMessage verifies a reply timeout wraps
+// [context.DeadlineExceeded] with a clear message instead of a bare context error.
+func TestSendDeadlineExceededHasClearMessage(t *testing.T) {
+	t.Parallel()
+
+	shard := &hangingShard{}
+	mux := http.NewServeMux()
+	mux.Handle(worldv2connect.NewSessionServiceHandler(shard))
+	mux.Handle(worldv2connect.NewDebugServiceHandler(shard))
+
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	client := shardclient.New(server.URL, shardclient.Management{URL: server.URL})
+	desc := &shardclient.Description{IntrospectResponse: &worldv2.IntrospectResponse{}}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+
+	_, err := client.Send(ctx, desc, "tester", 1, nil, shardclient.AsPlayer("tester"))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NotErrorIs(t, err, shardclient.ErrNoReply)
+	assert.Contains(t, err.Error(), "timed out waiting for shard reply")
 }

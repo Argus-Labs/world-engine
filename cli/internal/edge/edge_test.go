@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -344,5 +345,99 @@ func TestServeStopsOnContext(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("ServeListener did not return after cancel")
+	}
+}
+
+// TestServeListenerClosesIdleBackendConnections verifies that ServeListener
+// calls CloseIdleConnections on its backend transport when exiting so idle h2c
+// connections to shards are torn down promptly instead of lingering.
+func TestServeListenerClosesIdleBackendConnections(t *testing.T) {
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		newOnce    sync.Once
+		closedOnce sync.Once
+	)
+
+	connNew := make(chan struct{})
+	connClosed := make(chan struct{})
+
+	p := new(http.Protocols)
+	p.SetUnencryptedHTTP2(true)
+
+	backendSrv := &http.Server{
+		Protocols:         p,
+		ReadHeaderTimeout: time.Second,
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			switch state {
+			case http.StateNew:
+				newOnce.Do(func() { close(connNew) })
+			case http.StateClosed:
+				closedOnce.Do(func() { close(connClosed) })
+			case http.StateActive, http.StateIdle, http.StateHijacked:
+			}
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, "ok")
+		}),
+	}
+
+	go func() { _ = backendSrv.Serve(backendLn) }()
+
+	t.Cleanup(func() { _ = backendSrv.Close() })
+
+	e := edge.New()
+	e.SetRoutes(map[string]*url.URL{
+		edge.RouteKey("demo", "game"): {Scheme: "http", Host: backendLn.Addr().String()},
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	edgeLn, err := e.Listen(ctx, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- e.ServeListener(ctx, edgeLn) }()
+
+	resp, err := http.Get("http://" + edgeLn.Addr().String() + "/demo/game/ping")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	<-connNew
+
+	// While ServeListener is running, the backend h2c connection remains pooled/open.
+	select {
+	case <-connClosed:
+		t.Fatal("backend connection closed unexpectedly before ServeListener exited")
+	default:
+	}
+
+	cancel()
+
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeListener did not return after cancel")
+	}
+
+	// Exiting ServeListener must close idle backend connections promptly.
+	select {
+	case <-connClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle backend connection stayed open after ServeListener returned")
 	}
 }

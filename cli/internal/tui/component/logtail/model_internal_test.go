@@ -250,3 +250,65 @@ func TestRun_ReturnsPromptlyOnCancelAfterStreamEnds(t *testing.T) {
 		t.Fatal("logtail.Run deadlocked after context cancel following stream end")
 	}
 }
+
+// TestRun_JoinsPumpBeforeReturning verifies that Run does not return (and therefore
+// cannot start a reload stream) until pumpLogLines has drained linesCh and received
+// the stream's terminal error from streamErrCh.
+func TestRun_JoinsPumpBeforeReturning(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	streamStarted := make(chan struct{})
+	sawCancel := make(chan struct{})
+	releaseClose := make(chan struct{})
+	outClosed := make(chan struct{})
+	releaseReturn := make(chan struct{})
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- Run(ctx, func(tailCtx context.Context, out chan<- status.LogLine) error {
+			close(streamStarted)
+			<-tailCtx.Done()
+			close(sawCancel)
+
+			<-releaseClose
+			close(out)
+			close(outClosed)
+
+			<-releaseReturn
+
+			return tailCtx.Err()
+		}, nil, nil)
+	}()
+
+	<-streamStarted
+	cancel()
+	<-sawCancel
+
+	// While linesCh is still open, pumpLogLines is still running, so Run must wait.
+	select {
+	case err := <-done:
+		t.Fatalf("Run returned before stream closed linesCh (err=%v)", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(releaseClose)
+	<-outClosed
+
+	// Even after linesCh closes, pumpLogLines still waits for streamErrCh.
+	select {
+	case err := <-done:
+		t.Fatalf("Run returned before openStream exited (err=%v)", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(releaseReturn)
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after pump finished")
+	}
+}

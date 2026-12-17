@@ -2,6 +2,7 @@ package vet
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -220,4 +221,19 @@ func TestVetDefaultsToEveryPackageOfTheDirectory(t *testing.T) {
 	assert.Zero(t, report.Total)
 	assert.Empty(t, report.Findings)
 	assert.Contains(t, out, `"findings": []`, "an empty list, not null")
+}
+
+func TestVetCanceledExitsWithInterrupted(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var out bytes.Buffer
+
+	err := (&Cmd{Packages: []string{seededPkg}}).run(ctx, &out)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(err))
+	assert.False(t, clierr.ShouldPrint(err))
+	assert.Empty(t, out.String())
 }

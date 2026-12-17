@@ -640,10 +640,11 @@ func TestReplayJSONDigestsIncludeTheDivergingTick(t *testing.T) {
 // worldOf is the Docker side of a project's world: the journal it keeps for each stopped
 // instance, and a shard image that prints what a test says. It remembers what it was asked.
 type worldOf struct {
-	journals map[string]docker.ShardJournal
-	running  map[string]bool
-	stdout   string
-	err      error
+	journals     map[string]docker.ShardJournal
+	running      map[string]bool
+	journalErrFn func() error
+	stdout       string
+	err          error
 
 	asked  []string
 	ran    docker.ShardJournal
@@ -656,6 +657,10 @@ func (w *worldOf) open() (worldJournals, error) { return w, nil }
 
 func (w *worldOf) ShardJournal(_ context.Context, project, instance string) (docker.ShardJournal, error) {
 	w.asked = append(w.asked, project+"/"+instance)
+
+	if w.journalErrFn != nil {
+		return docker.ShardJournal{}, w.journalErrFn()
+	}
 
 	if w.running[instance] {
 		return docker.ShardJournal{}, fmt.Errorf("container %s: %w", instance, docker.ErrShardRunning)
@@ -913,11 +918,36 @@ func TestReplayVerifiesAJournalItsBuildWrote(t *testing.T) {
 func TestReplayCanceledExitsWithInterrupted(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+	t.Run("during replay run", func(t *testing.T) {
+		t.Parallel()
 
-	cmd := command(t, &canned{err: context.Canceled})
-	err := cmd.replay(ctx, io.Discard)
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(err))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		cmd := command(t, &canned{err: context.Canceled})
+		err := cmd.replay(ctx, io.Discard)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(err))
+	})
+
+	t.Run("during docker replayer lookup", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		world := &worldOf{
+			journalErrFn: func() error {
+				cancel()
+				return errors.New("inspect aborted")
+			},
+		}
+		cmd := &Cmd{Docker: true, Shard: "game", Dir: worldProject(t), run: failingBinary(t), world: world.open}
+
+		err := cmd.replay(ctx, io.Discard)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(err))
+		assert.False(t, clierr.ShouldPrint(err))
+		assert.True(t, world.closed)
+	})
 }
