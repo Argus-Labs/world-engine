@@ -526,14 +526,6 @@ func TestMetrics(t *testing.T) {
 	assert.LessOrEqual(t, lag, int64(ticks), "more ticks are not durable than ran")
 	assert.GreaterOrEqual(t, got.counts(t, server.MetricJournalLagBytes, "")[""], int64(0))
 
-	snapshots := got.histogram(t, server.MetricSnapshotDuration, "")[""]
-	assert.GreaterOrEqual(t, snapshots.count, uint64(3))
-	assert.Positive(t, snapshots.sum)
-
-	sizes := got.histogram(t, server.MetricSnapshotSize, "")[""]
-	assert.Equal(t, snapshots.count, sizes.count)
-	assert.Greater(t, sizes.sum/float64(sizes.count), 100.0, "a snapshot of three players is not this small")
-
 	// The schedule: the loop is not far behind, and gave nothing up.
 	behind := got.counts(t, server.MetricTickBehind, "")[""]
 	assert.GreaterOrEqual(t, behind, int64(0))
@@ -609,6 +601,17 @@ func TestMetrics(t *testing.T) {
 	// nothing is left over for a tick that does not come. Every tick committed once. The tick
 	// that aborted ran its systems up to the one that panicked, and then all of them again.
 	final := collect(t, reader)
+
+	// Shutdown drained the journal writer. Between fences only the tick loop: a live
+	// collection can see either snapshot histogram ahead of the other.
+	snapshots := final.histogram(t, server.MetricSnapshotDuration, "")[""]
+	assert.GreaterOrEqual(t, snapshots.count, uint64(3))
+	assert.Positive(t, snapshots.sum)
+
+	sizes := final.histogram(t, server.MetricSnapshotSize, "")[""]
+	assert.Equal(t, snapshots.count, sizes.count)
+	assert.Greater(t, sizes.sum/float64(sizes.count), 100.0, "a snapshot of three players is not this small")
+
 	// This provider belongs to the caller. Future collections must not
 	// keep polling the stopped shard or retain its session and journal state.
 	assert.NotContains(t, final, server.MetricSessions)
