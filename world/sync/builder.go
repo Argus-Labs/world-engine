@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 )
@@ -44,27 +44,19 @@ func WithBaselineBytes(n int) Option {
 	}
 }
 
-// table is a component table that leaves the server. Private tables have none.
+// table is a table that leaves the server. Private tables have none.
 type table struct {
 	view   world.TableView
 	codec  *wire.RowCodec
 	typeID uint32
 	// owner is set for an Owner table; the others are Public.
 	owner bool
-	// sync is set for a table declared with SyncEvery(n), n > 1.
-	sync *syncState
 }
 
-// single is a Public singleton.
+// single is a Public var.
 type single struct {
-	// index is the singleton's place in the shard's view.
+	// index is the var's place in the shard's view.
 	index  int
-	codec  *wire.RowCodec
-	typeID uint32
-}
-
-// event is an event type.
-type event struct {
 	codec  *wire.RowCodec
 	typeID uint32
 }
@@ -79,20 +71,19 @@ type Builder struct {
 	catalog *wire.Catalog
 	chunk   int
 
-	// tables is in schema order and holds the tables that are not Private. slow holds the ones
-	// among them declared with SyncEvery.
+	// tables is in schema order and holds the tables that are not Private.
 	tables  []*table
-	slow    []*table
 	byEntry map[*world.SchemaEntry]*table
 	singles []*single
-	// singleOf finds a Public singleton by the entry a ChangeSet names it with.
+	// singleOf finds a Public var by the entry a ChangeSet names it with.
 	singleOf map[*world.SchemaEntry]*single
-	events   map[*world.SchemaEntry]*event
+	events   map[*world.SchemaEntry]uint32
 
-	// synced is set while tick, ents and every syncState describe the shard as of tick.
-	synced bool
-	tick   world.TickNum
-	ents   []entityInfo
+	// synced is set while tick and ents describe the shard as of tick.
+	synced      bool
+	tick        world.TickNum
+	resyncEpoch uint64
+	ents        []entityInfo
 
 	sessions []*session
 	byID     map[SessionID]*session
@@ -110,16 +101,18 @@ type Builder struct {
 	stage      batch
 	// baseline is scratch for assembling one part. Baseline returns owned bytes.
 	baseline []byte
-	// open lists the identities that have a batch open for the table or event type in hand.
+	// open lists the identities that have a batch open for the table in hand.
 	open []*identity
-	// touched lists the identities whose own bytes are not empty.
-	touched []*identity
-	frames  []Frame
-	tape    tape
+	// touched lists the identities whose own bytes or ownEvents are not empty.
+	touched  []*identity
+	frames   []Frame
+	partPool []Part
+	tape     tape
 }
 
 // NewBuilder encodes rows from sim using its bound wire catalog.
-// It fails if the catalog lacks a codec for any replicated type.
+// It fails if the catalog lacks a codec for any replicated type, or if any event type has no
+// codec bound on sim.
 func NewBuilder(sim *world.World, catalog *wire.Catalog, opts ...Option) (*Builder, error) {
 	b := &Builder{
 		view:     sim.View(),
@@ -127,7 +120,7 @@ func NewBuilder(sim *world.World, catalog *wire.Catalog, opts ...Option) (*Build
 		chunk:    DefaultBaselineBytes,
 		byEntry:  map[*world.SchemaEntry]*table{},
 		singleOf: map[*world.SchemaEntry]*single{},
-		events:   map[*world.SchemaEntry]*event{},
+		events:   map[*world.SchemaEntry]uint32{},
 		byID:     map[SessionID]*session{},
 		idents:   make(map[world.Identity]*identity),
 		shared:   make([]byte, headRoom, 1<<12),
@@ -143,8 +136,8 @@ func NewBuilder(sim *world.World, catalog *wire.Catalog, opts ...Option) (*Build
 		}
 	}
 
-	for i := range b.view.Singletons() {
-		if err := b.addSingleton(i); err != nil {
+	for i := range b.view.Vars() {
+		if err := b.addVar(i); err != nil {
 			return nil, err
 		}
 	}
@@ -157,6 +150,10 @@ func NewBuilder(sim *world.World, catalog *wire.Catalog, opts ...Option) (*Build
 		if bound, ok := catalog.ByType(entry.Type); !ok || bound.Kind != wire.KindEvent {
 			return nil, fmt.Errorf("%w: event %s", ErrNotBound, entry.Name)
 		}
+
+		if entry.Codec() == nil {
+			return nil, fmt.Errorf("%w: event %s has no bound codec", ErrNotBound, entry.Name)
+		}
 	}
 
 	return b, nil
@@ -166,7 +163,7 @@ func (b *Builder) addTable(view world.TableView) error {
 	entry := view.Entry()
 
 	bound, ok := b.catalog.ByType(entry.Type)
-	if !ok || bound.Kind != wire.KindComponent {
+	if !ok || bound.Kind != wire.KindTable {
 		return fmt.Errorf("%w: table %s", ErrNotBound, entry.Name)
 	}
 
@@ -175,26 +172,22 @@ func (b *Builder) addTable(view world.TableView) error {
 	}
 
 	t := &table{view: view, codec: bound.Codec, typeID: bound.ID, owner: entry.Visibility == world.Owner}
-	if entry.SyncEvery > 1 {
-		t.sync = &syncState{every: uint64(entry.SyncEvery)}
-		b.slow = append(b.slow, t)
-	}
-
 	b.tables = append(b.tables, t)
 	b.byEntry[entry] = t
 
 	return nil
 }
 
-func (b *Builder) addSingleton(index int) error {
-	entry, _ := b.view.Singleton(index)
+func (b *Builder) addVar(index int) error {
+	v := b.view.Var(index)
+	entry := v.Entry()
 
 	bound, ok := b.catalog.ByType(entry.Type)
-	if !ok || bound.Kind != wire.KindSingleton {
-		return fmt.Errorf("%w: singleton %s", ErrNotBound, entry.Name)
+	if !ok || bound.Kind != wire.KindVar {
+		return fmt.Errorf("%w: var %s", ErrNotBound, entry.Name)
 	}
 
-	// A singleton has no entity and so no owner: an Owner singleton has no one to go to.
+	// A var has no entity and so no owner: an Owner var has no one to go to.
 	if entry.Visibility != world.Public {
 		return nil
 	}
@@ -241,7 +234,7 @@ func (b *Builder) Build(result world.TickResult) ([]Frame, error) {
 	b.begin(cs)
 	b.spawned(cs.Spawned)
 	b.upserts(cs)
-	b.singletons(cs)
+	b.vars(cs)
 	b.emitted(cs)
 	b.deletes(cs)
 	b.replies(result.Replies)
@@ -260,6 +253,8 @@ func (b *Builder) Build(result world.TickResult) ([]Frame, error) {
 func (b *Builder) begin(cs *world.ChangeSet) {
 	for _, id := range b.touched {
 		id.own = id.own[:0]
+		id.ownEvents = id.ownEvents[:0]
+		id.eventCuts = id.eventCuts[:0]
 		id.dirty = false
 	}
 
@@ -285,29 +280,8 @@ func (b *Builder) upserts(cs *world.ChangeSet) {
 		}
 
 		b.startBatch()
-
-		if t.sync != nil {
-			b.stageSync(t, ch, cs.Tick)
-		} else {
-			b.stageRows(t, ch.Inserted)
-			b.stageRows(t, ch.Updated)
-		}
-
-		b.finishTable(t, tagFrameUpserts)
-	}
-
-	// A SyncEvery table nothing touched this tick is not in the ChangeSet, and may still have rows
-	// waiting for this flush. A table handled above has none left.
-	var untouched world.TableChange
-
-	for _, t := range b.slow {
-		if len(t.sync.pending) == 0 || uint64(cs.Tick)%t.sync.every != 0 {
-			continue
-		}
-
-		b.startBatch()
-		b.stageSync(t, &untouched, cs.Tick)
-
+		b.stageRows(t, ch.Inserted)
+		b.stageRows(t, ch.Updated)
 		b.finishTable(t, tagFrameUpserts)
 	}
 }
@@ -316,7 +290,7 @@ func (b *Builder) stageRows(t *table, rows []world.Row) {
 	for _, row := range rows {
 		if dst := b.destination(t, row.Entity); dst != nil {
 			dst.key(row.Entity)
-			dst.encode(tagTableRows, t.codec, row.Ptr)
+			dst.encode(t.codec, row.Ptr)
 		}
 	}
 }
@@ -350,23 +324,11 @@ func (b *Builder) destination(t *table, e world.Entity) *batch {
 		return &b.stage
 	}
 
-	return b.ownerBatch(t, e)
-}
-
-// SyncEvery needs the last flushed value even for an offline owner. Use
-// the otherwise idle public batch as scratch, without sending that row.
-func (b *Builder) ownerBatch(t *table, e world.Entity) *batch {
 	if id := b.ownerOf(e); id != nil {
 		return b.openFor(id)
 	}
 
-	if t.sync == nil {
-		return nil
-	}
-
-	b.stage.reset()
-
-	return &b.stage
+	return nil
 }
 
 func (b *Builder) finishTable(t *table, tag byte) {
@@ -395,12 +357,12 @@ func (b *Builder) finishTable(t *table, tag byte) {
 	b.open = b.open[:0]
 }
 
-// singletons puts the Public singletons that changed in the shared body.
-func (b *Builder) singletons(cs *world.ChangeSet) {
+// vars puts the Public vars that changed in the shared body.
+func (b *Builder) vars(cs *world.ChangeSet) {
 	start := len(b.shared)
 
-	for i := range cs.Singletons {
-		ch := &cs.Singletons[i]
+	for i := range cs.Vars {
+		ch := &cs.Vars[i]
 		if s := b.singleOf[ch.Entry]; s != nil {
 			b.shared = appendSingleton(b.shared, tagFrameSingletons, s.typeID, s.codec, ch.Ptr)
 		}
@@ -409,74 +371,88 @@ func (b *Builder) singletons(cs *world.ChangeSet) {
 	b.tape.singles = span{start, len(b.shared)}
 }
 
-// emitted routes the tick's events. An event with To goes to that identity alone. Any other goes
-// in the shared body: an event with About reaches every viewer who sees the whole shard, and one
-// with neither reaches every session.
+// emitted routes the tick's events in exact emission order. Broadcast and entity-scoped events are
+// encoded once into the shared body; identity-addressed events are encoded into the target's own
+// buffer with a cut point recording where they interleave with the shared stream.
 func (b *Builder) emitted(cs *world.ChangeSet) {
 	for i := range cs.Events {
-		batch := &cs.Events[i]
+		ev := &cs.Events[i]
 
-		ev := b.eventOf(batch.Entry)
-		if ev == nil {
+		typeID, ok := b.eventTypeID(ev.Entry)
+		if !ok {
 			continue
 		}
 
-		if batch.Entry.To != nil {
-			b.addressed(ev, batch)
-			continue
-		}
+		switch ev.Audience {
+		case world.AudienceBroadcast:
+			start := len(b.shared)
+			b.shared = appendEvent(b.shared, typeID, ev.Payload)
 
-		b.startBatch()
+			if b.sets > 0 {
+				b.tape.events = append(b.tape.events, tapedEvent{
+					seq: i,
+					at:  span{from: start, to: len(b.shared)},
+				})
+			}
 
-		for j := range batch.Count {
-			b.stage.encode(tagEventPayloads, ev.codec, batch.At(j))
-		}
+		case world.AudienceEntity:
+			start := len(b.shared)
+			b.shared = appendEvent(b.shared, typeID, ev.Payload)
 
-		b.shared = appendEvents(b.shared, ev.typeID, &b.stage)
+			if b.sets > 0 {
+				if info := b.info(ev.Entity); info != nil {
+					b.tape.events = append(b.tape.events, tapedEvent{
+						seq:   i,
+						root:  info.root,
+						about: true,
+						at:    span{from: start, to: len(b.shared)},
+					})
+				}
+			}
 
-		if b.sets > 0 {
-			b.recordEvents(ev.typeID, batch)
+		case world.AudienceIdentity:
+			b.emitIdentity(i, typeID, ev)
 		}
 	}
 }
 
-// addressed sends the events of a type declared with To, each to the identity it names. To
-// decides alone: About on the same type is not consulted.
-func (b *Builder) addressed(ev *event, batch *world.EventBatch) {
-	for j := range batch.Count {
-		ptr := batch.At(j)
-
-		id := b.idents[batch.Entry.To(ptr)]
-		if id == nil {
-			continue
-		}
-
-		b.openFor(id).encode(tagEventPayloads, ev.codec, ptr)
+func (b *Builder) emitIdentity(seq int, typeID uint32, ev *world.EmittedEvent) {
+	id := b.idents[ev.Target]
+	if id == nil {
+		return
 	}
 
-	for _, id := range b.open {
-		id.own = appendEvents(id.own, ev.typeID, &id.batch)
-		id.opened = false
-		b.touch(id)
+	start := len(id.ownEvents)
+	id.ownEvents = appendEvent(id.ownEvents, typeID, ev.Payload)
+	end := len(id.ownEvents)
+	pos := len(b.shared)
+
+	if n := len(id.eventCuts); n > 0 && id.eventCuts[n-1].sharedPos == pos {
+		id.eventCuts[n-1].own.to = end
+	} else {
+		id.eventCuts = append(id.eventCuts, eventCut{
+			sharedPos: pos,
+			seq:       seq,
+			own:       span{from: start, to: end},
+		})
 	}
 
-	clear(b.open)
-	b.open = b.open[:0]
+	b.touch(id)
 }
 
-func (b *Builder) eventOf(entry *world.SchemaEntry) *event {
-	if ev, ok := b.events[entry]; ok {
-		return ev
+func (b *Builder) eventTypeID(entry *world.SchemaEntry) (uint32, bool) {
+	if id, ok := b.events[entry]; ok {
+		return id, id != 0
 	}
 
-	var ev *event
+	var id uint32
 	if bound, ok := b.catalog.ByType(entry.Type); ok && bound.Kind == wire.KindEvent {
-		ev = &event{codec: bound.Codec, typeID: bound.ID}
+		id = bound.ID
 	}
 
-	b.events[entry] = ev
+	b.events[entry] = id
 
-	return ev
+	return id, id != 0
 }
 
 // replies gives each reply to its sender's identity.
@@ -507,22 +483,22 @@ func (b *Builder) replies(replies []world.Reply) {
 
 // ReplyCode maps the core's reply code to the wire protocol's. A code this build does not know
 // travels as INTERNAL: a client treats it as a failure either way.
-func ReplyCode(code world.ReplyCode) worldv2.ReplyCode {
+func ReplyCode(code world.ReplyCode) worldv3.ReplyCode {
 	switch code {
 	case world.CodeOK:
-		return worldv2.ReplyCode_REPLY_CODE_OK
+		return worldv3.ReplyCode_REPLY_CODE_OK
 	case world.CodeRejected:
-		return worldv2.ReplyCode_REPLY_CODE_REJECTED
+		return worldv3.ReplyCode_REPLY_CODE_REJECTED
 	case world.CodeInternal:
-		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
+		return worldv3.ReplyCode_REPLY_CODE_INTERNAL
 	case world.CodeUnhandled:
-		return worldv2.ReplyCode_REPLY_CODE_UNHANDLED
+		return worldv3.ReplyCode_REPLY_CODE_UNHANDLED
 	case world.CodeForbidden:
-		return worldv2.ReplyCode_REPLY_CODE_FORBIDDEN
+		return worldv3.ReplyCode_REPLY_CODE_FORBIDDEN
 	case world.CodeUnknown:
-		return worldv2.ReplyCode_REPLY_CODE_UNKNOWN
+		return worldv3.ReplyCode_REPLY_CODE_UNKNOWN
 	default:
-		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
+		return worldv3.ReplyCode_REPLY_CODE_INTERNAL
 	}
 }
 
@@ -553,6 +529,9 @@ func (b *Builder) assemble(reset bool) []Frame {
 	b.sharedHead = headRoom - len(h)
 	copy(b.shared[b.sharedHead:], h)
 
+	clear(b.partPool)
+	b.partPool = b.partPool[:0]
+
 	// A smaller batch must not pin private buffers from departed sessions.
 	if len(b.frames) > len(b.sessions) {
 		clear(b.frames[len(b.sessions):])
@@ -561,31 +540,88 @@ func (b *Builder) assemble(reset bool) []Frame {
 	b.frames = b.frames[:0]
 
 	for _, s := range b.sessions {
-		frame := Frame{Session: s.id}
-
-		public := body
-		if !s.all {
-			public = s.public
-			s.set, s.next = s.next, s.set
-			// IDs start again after a reset. The old set names different entities now.
-			if reset {
-				s.set.Clear()
-			}
-		}
-
+		start := len(b.partPool)
 		own := s.ident.own
 		// The replies the transport queued go out with this frame; what it queues from now on waits.
 		s.queued, s.sending = s.sending[:0], s.queued
 
-		if len(own) == 0 && len(s.sending) == 0 && s.all {
-			frame.parts[0] = b.shared[b.sharedHead:]
+		if s.all {
+			b.assembleAll(s, body, own)
 		} else {
-			s.head = appendHead(s.head[:0], tagMessageTick, len(public)+len(own)+len(s.sending))
-			frame.parts = [4][]byte{s.head, public, own, s.sending}
+			b.assembleFiltered(s, own, reset)
 		}
 
-		b.frames = append(b.frames, frame)
+		b.frames = append(b.frames, Frame{
+			Session: s.id,
+			parts:   b.partPool[start:len(b.partPool):len(b.partPool)],
+		})
 	}
 
 	return b.frames
+}
+
+func (b *Builder) assembleAll(s *session, body, own []byte) {
+	cuts := s.ident.eventCuts
+
+	switch {
+	case len(cuts) == 0 && len(own) == 0 && len(s.sending) == 0:
+		b.partPool = append(b.partPool, Part{Bytes: b.shared[b.sharedHead:], Shared: true})
+		return
+	case len(cuts) == 0:
+		s.head = appendHead(s.head[:0], tagMessageTick, len(body)+len(own)+len(s.sending))
+		b.partPool = append(b.partPool,
+			Part{Bytes: s.head},
+			Part{Bytes: body, Shared: true},
+		)
+	default:
+		ownEvents := s.ident.ownEvents
+		total := len(body) + len(ownEvents) + len(own) + len(s.sending)
+		s.head = appendHead(s.head[:0], tagMessageTick, total)
+		b.partPool = append(b.partPool, Part{Bytes: s.head})
+
+		cursor := headRoom
+		for _, cut := range cuts {
+			if cut.sharedPos > cursor {
+				b.partPool = append(b.partPool, Part{Bytes: b.shared[cursor:cut.sharedPos], Shared: true})
+			}
+
+			b.partPool = append(b.partPool, Part{Bytes: ownEvents[cut.own.from:cut.own.to]})
+			cursor = cut.sharedPos
+		}
+
+		if cursor < len(b.shared) {
+			b.partPool = append(b.partPool, Part{Bytes: b.shared[cursor:], Shared: true})
+		}
+	}
+
+	if len(own) > 0 {
+		b.partPool = append(b.partPool, Part{Bytes: own})
+	}
+
+	if len(s.sending) > 0 {
+		b.partPool = append(b.partPool, Part{Bytes: s.sending})
+	}
+}
+
+func (b *Builder) assembleFiltered(s *session, own []byte, reset bool) {
+	public := s.public
+	s.set, s.next = s.next, s.set
+	// IDs start again after a reset. The old set names different entities now.
+	if reset {
+		s.set.Clear()
+	}
+
+	s.head = appendHead(s.head[:0], tagMessageTick, len(public)+len(own)+len(s.sending))
+	b.partPool = append(b.partPool,
+		Part{Bytes: s.head},
+		Part{Bytes: public, Shared: s.sharedPublic},
+	)
+
+	if len(own) > 0 {
+		b.partPool = append(b.partPool, Part{Bytes: own})
+	}
+
+	if len(s.sending) > 0 {
+		b.partPool = append(b.partPool, Part{Bytes: s.sending})
+	}
 }

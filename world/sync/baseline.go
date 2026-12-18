@@ -4,17 +4,13 @@ import (
 	"github.com/argus-labs/world-engine/world"
 )
 
-// Baseline returns the session's baseline as of the last built tick: every row and singleton it
+// Baseline returns the session's baseline as of the last built tick: every row and var it
 // may see, as one or more ServerMessage values holding Baseline parts, to be sent in order. The
 // session's frames from the next tick on continue from it with no gap and no repeat.
 //
 // It must be called between ticks. A session needs one before its first frame, and may be sent
 // another at any boundary: that is how a transport brings back a client it had to stop feeding.
 // The returned slices are the caller's.
-//
-// A row of a SyncEvery table is written with the value clients hold, which is the one last sent
-// and may be older than the committed one. Every session then holds the same value for it, and
-// the next flush is right for all of them.
 func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 	s := b.byID[id]
 	if s == nil {
@@ -31,12 +27,14 @@ func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 	for _, t := range b.tables {
 		b.stage.reset()
 
-		for i, e := range t.view.Entities() {
+		for i := range t.view.Len() {
+			e, ptr := t.view.Row(i)
 			if !b.sees(s, t, e) {
 				continue
 			}
 
-			b.stageVisible(t, e, i)
+			b.stage.key(e)
+			b.stage.encode(t.codec, ptr)
 
 			if len(w.body)+len(b.stage.rows) >= b.chunk {
 				w.body = appendTable(w.body, tagBaselineTables, t.typeID, &b.stage)
@@ -51,8 +49,8 @@ func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 	}
 
 	for _, sg := range b.singles {
-		_, ptr := b.view.Singleton(sg.index)
-		w.body = appendSingleton(w.body, tagBaselineSingletons, sg.typeID, sg.codec, ptr)
+		v := b.view.Var(sg.index)
+		w.body = appendSingleton(w.body, tagBaselineSingletons, sg.typeID, sg.codec, v.Ptr())
 	}
 
 	w.cut(false)
@@ -67,23 +65,6 @@ func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 	}
 
 	return w.parts, nil
-}
-
-// A baseline and an entering row both start at the last value sent,
-// including when a newer value is waiting for the next SyncEvery flush.
-func (b *Builder) stageVisible(t *table, e world.Entity, index int) {
-	b.stage.key(e)
-
-	if t.sync != nil {
-		if held, ok := t.sync.value(e); ok {
-			b.stage.raw(tagTableRows, held)
-
-			return
-		}
-	}
-
-	_, ptr := t.view.Row(index)
-	b.stage.encode(tagTableRows, t.codec, ptr)
 }
 
 // sees reports whether the session holds e's row of table t.

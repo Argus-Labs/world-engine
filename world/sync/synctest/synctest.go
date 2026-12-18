@@ -20,23 +20,23 @@ type Key struct {
 	Entity world.Entity
 }
 
-// State is a set of rows and singleton values, each in its wire encoding. Two values of a type
+// State is a set of rows and var values, each in its wire encoding. Two values of a type
 // are the same exactly when their encodings are.
 type State struct {
-	Rows       map[Key][]byte
-	Singletons map[uint32][]byte
+	Rows map[Key][]byte
+	Vars map[uint32][]byte
 }
 
 // Visible returns what viewer is entitled to see of the state shard has committed, with interest
 // as the set of roots its interest holds:
 //   - every row of a Public table whose entity's root is in interest;
 //   - every row of an Owner table whose entity viewer owns;
-//   - every Public singleton.
+//   - every Public var.
 //
 // It panics when the catalog was not bound to the shard.
 func Visible(sim *world.World, catalog *wire.Catalog, viewer world.Identity, interest sync.EntitySet) State {
 	view := sim.View()
-	state := State{Rows: map[Key][]byte{}, Singletons: map[uint32][]byte{}}
+	state := State{Rows: map[Key][]byte{}, Vars: map[uint32][]byte{}}
 
 	for i := range view.Tables() {
 		table := view.Table(i)
@@ -50,11 +50,13 @@ func Visible(sim *world.World, catalog *wire.Catalog, viewer world.Identity, int
 		}
 	}
 
-	for i := range view.Singletons() {
-		schema, ptr := view.Singleton(i)
+	for i := range view.Vars() {
+		v := view.Var(i)
+		schema := v.Entry()
+
 		if schema.Visibility == world.Public {
 			entry := bound(catalog, schema)
-			state.Singletons[entry.ID] = entry.Codec.Append(nil, ptr)
+			state.Vars[entry.ID] = entry.Codec.Append(nil, v.Ptr())
 		}
 	}
 
@@ -102,29 +104,30 @@ func Root(view world.StateView, e world.Entity) world.Entity {
 	}
 }
 
-// Held returns what a mirror holds: every row of every table and the value of every singleton of
-// the catalog. A singleton no message has set is held as its zero value.
+// Held returns what a mirror holds: every row of every table and the value of every var of
+// the catalog. A var no message has set is held as its zero value.
 func Held(m *sync.Mirror, catalog *wire.Catalog) State {
-	state := State{Rows: map[Key][]byte{}, Singletons: map[uint32][]byte{}}
+	state := State{Rows: map[Key][]byte{}, Vars: map[uint32][]byte{}}
 
 	for _, entry := range catalog.Entries() {
 		switch entry.Kind {
-		case wire.KindComponent:
+		case wire.KindTable:
 			for e, ptr := range m.Rows(entry.ID) {
 				state.Rows[Key{Type: entry.ID, Entity: e}] = entry.Codec.Append(nil, ptr)
 			}
-		case wire.KindSingleton:
-			state.Singletons[entry.ID] = entry.Codec.Append(nil, m.Singleton(entry.ID))
-		case wire.KindQueue, wire.KindOutbox, wire.KindCommand, wire.KindEvent, wire.KindSignal, wire.KindStruct:
+		case wire.KindVar:
+			state.Vars[entry.ID] = entry.Codec.Append(nil, m.Var(entry.ID))
+		case wire.KindTimers, wire.KindOutbox, wire.KindCommand, wire.KindInput,
+			wire.KindEvent, wire.KindSnapshotter, wire.KindStruct:
 		}
 	}
 
 	return state
 }
 
-// Diff lists how got differs from want, one line per row or singleton, or returns nil when they
-// are the same. A singleton that want does not list must hold its zero value in got, which is
-// what a client holds of a singleton it was never sent.
+// Diff lists how got differs from want, one line per row or var, or returns nil when they
+// are the same. A var that want does not list must hold its zero value in got, which is
+// what a client holds of a var it was never sent.
 func Diff(catalog *wire.Catalog, want, got State) []string {
 	var out []string
 
@@ -165,8 +168,8 @@ func Diff(catalog *wire.Catalog, want, got State) []string {
 		}
 	}
 
-	ids := make([]uint32, 0, len(got.Singletons))
-	for id := range got.Singletons {
+	ids := make([]uint32, 0, len(got.Vars))
+	for id := range got.Vars {
 		ids = append(ids, id)
 	}
 
@@ -174,8 +177,8 @@ func Diff(catalog *wire.Catalog, want, got State) []string {
 
 	for _, id := range ids {
 		// The zero value of every type encodes to no bytes.
-		if w, g := want.Singletons[id], got.Singletons[id]; !bytes.Equal(w, g) {
-			out = append(out, fmt.Sprintf("singleton %s: holds %x, want %x", name(id), g, w))
+		if w, g := want.Vars[id], got.Vars[id]; !bytes.Equal(w, g) {
+			out = append(out, fmt.Sprintf("var %s: holds %x, want %x", name(id), g, w))
 		}
 	}
 

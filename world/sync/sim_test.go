@@ -23,30 +23,33 @@ type load struct {
 	catalog *wire.Catalog
 	builder *sync.Builder
 	ids     []sync.SessionID
-	inputs  []world.Input
+	inputs  []world.InputItem
 }
 
-func newLoad(tb testing.TB, count, players int, matched bool) *load {
+func newLoad(tb testing.TB, count, players int) *load {
 	tb.Helper()
 
-	every := 1
-	if matched {
-		every = 4
-	}
+	var game *loadtest.Game
 
-	shard, err := world.New(loadtest.Module(every))
+	shard, err := world.New(func(reg *world.Registry) world.Game {
+		g, _ := loadtest.New(reg).(*loadtest.Game)
+		game = g
+
+		return g
+	})
 	require.NoError(tb, err)
-	catalog, err := wire.BindText(shard.Schema(), loadtest.WireLock(), loadtest.WireCodecs()...)
+	tb.Cleanup(func() { _ = shard.Close() })
+
+	catalog, err := wire.ReflectCatalog(shard.Schema())
 	require.NoError(tb, err)
+	require.NoError(tb, shard.BindCodecs(catalog.Codecs()))
 
-	for _, entry := range catalog.Entries() {
-		require.True(tb, entry.Codec.Generated(), entry.Name)
-	}
-
-	for i := range count {
-		_, err = shard.Spawn(world.HostIdentity, loadtest.Point{X: float64(i)})
-		require.NoError(tb, err)
-	}
+	require.NoError(tb, shard.Do(func(ctx *world.Context) {
+		for i := range count {
+			e := ctx.Entities.Spawn(world.HostIdentity)
+			game.Points.Set(e, loadtest.Point{X: float64(i)})
+		}
+	}))
 
 	builder, err := sync.NewBuilder(shard, catalog)
 	require.NoError(tb, err)
@@ -58,7 +61,7 @@ func newLoad(tb testing.TB, count, players int, matched bool) *load {
 		require.NoError(tb, err)
 
 		l.ids = append(l.ids, id)
-		l.inputs = append(l.inputs, world.Input{Sender: viewer, Body: loadtest.Step{Amount: i + 1}})
+		l.inputs = append(l.inputs, world.InputItem{Sender: viewer, Body: loadtest.Step{Amount: i + 1}})
 	}
 
 	return l
@@ -83,86 +86,71 @@ func (l *load) requireMirror(viewer world.Identity, m *sync.Mirror) {
 	require.Empty(l.tb, synctest.Diff(l.catalog, want, synctest.Held(m, l.catalog)), "viewer %s", viewer)
 }
 
-// TestLoadIsReplicated: the workload the benchmarks time reaches every client whole, in both of
-// its variants. Mirrors are compared on the ticks every table flushes on.
+// TestLoadIsReplicated: the workload the benchmarks time reaches every client whole.
 func TestLoadIsReplicated(t *testing.T) {
 	t.Parallel()
 
-	for name, matched := range map[string]bool{"20Hz": false, "Matched": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	const mobs, players = 120, 4
 
-			const mobs, players = 120, 4
+	l := newLoad(t, mobs, players)
+	mirrors := make([]*sync.Mirror, players)
 
-			l := newLoad(t, mobs, players, matched)
-			mirrors := make([]*sync.Mirror, players)
+	for p, id := range l.ids {
+		parts, err := l.builder.Baseline(id)
+		require.NoError(t, err)
 
-			for p, id := range l.ids {
-				parts, err := l.builder.Baseline(id)
-				require.NoError(t, err)
+		mirrors[p] = sync.NewMirror(l.catalog)
+		for _, part := range parts {
+			require.NoError(t, mirrors[p].Apply(part))
+		}
+	}
 
-				mirrors[p] = sync.NewMirror(l.catalog)
-				for _, part := range parts {
-					require.NoError(t, mirrors[p].Apply(part))
-				}
-			}
+	for range 100 {
+		result := l.step()
 
-			for range 100 {
-				result := l.step()
+		frames, err := l.builder.Build(result)
+		require.NoError(t, err)
 
-				frames, err := l.builder.Build(result)
-				require.NoError(t, err)
-
-				for p, id := range l.ids {
-					require.NoError(t, mirrors[p].Apply(frameBytes(t, frames, id)))
-					require.Len(t, mirrors[p].Replies(), 1)
-					require.Len(t, sync.EventsOf[loadtest.Moved](mirrors[p]), players)
-					require.Equal(t, mobs, sync.Len[loadtest.Point](mirrors[p]), "all grid points")
-
-					if result.Tick%4 == 0 {
-						l.requireMirror(l.inputs[p].Sender, mirrors[p])
-					}
-				}
-			}
-		})
+		for p, id := range l.ids {
+			require.NoError(t, mirrors[p].Apply(frameBytes(t, frames, id)))
+			require.Len(t, mirrors[p].Replies(), 1)
+			require.Len(t, sync.EventsOf[loadtest.Moved](mirrors[p]), players)
+			require.Equal(t, mobs, sync.Len[loadtest.Point](mirrors[p]), "all grid points")
+			l.requireMirror(l.inputs[p].Sender, mirrors[p])
+		}
 	}
 }
 
 // TestBuildAllocatesNothing: once its buffers have grown to the size of the shard's ticks, a
-// builder with generated codecs builds a tick's frames without allocating. The test is not
-// parallel, so that no other test allocates while it counts, and it asks for the tick that
-// allocated least: what the runtime allocates in the background can only add to a count, and an
-// allocation per row, per session or per tick would show in every tick.
+// builder builds a tick's frames without allocating. The test is not parallel, so that no other
+// test allocates while it counts, and it asks for the tick that allocated least: what the runtime
+// allocates in the background can only add to a count, and an allocation per row, per session or
+// per tick would show in every tick.
 func TestBuildAllocatesNothing(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector changes what escapes to the heap")
 	}
 
-	for name, matched := range map[string]bool{"20Hz": false, "Matched": true} {
-		t.Run(name, func(t *testing.T) {
-			l := newLoad(t, 200, 4, matched)
+	l := newLoad(t, 200, 4)
 
-			least := uint64(math.MaxUint64)
+	least := uint64(math.MaxUint64)
 
-			var before, after runtime.MemStats
+	var before, after runtime.MemStats
 
-			for tick := range 120 {
-				result := l.step()
+	for tick := range 120 {
+		result := l.step()
 
-				runtime.ReadMemStats(&before)
+		runtime.ReadMemStats(&before)
 
-				_, err := l.builder.Build(result)
+		_, err := l.builder.Build(result)
 
-				runtime.ReadMemStats(&after)
-				require.NoError(t, err)
+		runtime.ReadMemStats(&after)
+		require.NoError(t, err)
 
-				// The first ticks grow the buffers, and a whole cycle of the slowest table must pass.
-				if tick >= 40 {
-					least = min(least, after.Mallocs-before.Mallocs)
-				}
-			}
-
-			assert.Zero(t, least, "allocations in the tick that allocated least")
-		})
+		if tick >= 40 {
+			least = min(least, after.Mallocs-before.Mallocs)
+		}
 	}
+
+	assert.Zero(t, least, "allocations in the tick that allocated least")
 }

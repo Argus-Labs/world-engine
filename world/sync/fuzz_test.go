@@ -14,20 +14,18 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/sync"
-	"github.com/argus-labs/world-engine/world/sync/synctest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
 // FuzzPrivacy is the privacy fuzz. The input is a script: sessions that come and go, some with an
-// interest of their own, and ticks of commands that write every kind of table and singleton and
-// emit every kind of event. Every message the builder produces for a session, baseline or frame,
-// is checked as the bytes a client would receive, decoded with the stock protobuf decoder:
+// interest of their own, and ticks of commands that write every kind of table and var and emit
+// every kind of event. Every message the builder produces for a session, baseline or frame, is
+// checked as the bytes a client would receive, decoded with the stock protobuf decoder:
 //
-//   - nothing Private is in it: no row, delete or value of a Private table or singleton, nor of
-//     the Owner singleton, which has no owner;
+//   - nothing Private is in it: no row, delete or value of a Private table or var;
 //   - every Owner row in it, and every delete of one, is of an entity the session's identity owns;
 //   - every To event in it is addressed to the session's identity;
 //   - every reply in it answers a command of the session's identity, or one the transport refused
@@ -35,7 +33,7 @@ import (
 //
 // Each such value also carries a mark naming who may see it, which is searched for in the raw
 // bytes, so a leak in a place the decoder does not look would still be found. The mirror property
-// is checked along the way.
+// and exact cross-audience event ordering are checked along the way.
 func FuzzPrivacy(f *testing.F) {
 	for seed := range uint64(8) {
 		f.Add(seedScript(seed, 96))
@@ -129,7 +127,6 @@ type privacy struct {
 
 	in      script
 	clients []*client
-	history *syncHistory
 	dead    []world.Entity
 	// owner maps every entity alive before or after the tick in hand to its owner.
 	owner map[world.Entity]world.Identity
@@ -149,8 +146,9 @@ func runPrivacy(t *testing.T, data []byte) {
 
 	w := newWorld(t, sync.WithBaselineBytes(128))
 	p := &privacy{
-		testWorld: w, in: script{data: data}, history: newSyncHistory(w),
-		refused: map[sync.SessionID][]uint64{},
+		testWorld: w,
+		in:        script{data: data},
+		refused:   map[sync.SessionID][]uint64{},
 	}
 
 	for _, id := range owners {
@@ -181,14 +179,14 @@ func (p *privacy) churn() {
 	case action == 4 && len(p.clients) > 0:
 		c := p.clients[p.in.next()%len(p.clients)]
 		p.checkBaseline(c)
-		p.history.check(c, nil)
+		p.requireExact(c)
 	case action == 5 && len(p.clients) > 0:
 		// The transport refuses a command of one session.
 		c := p.clients[p.in.next()%len(p.clients)]
 		p.sent++
 		seq := uint64(0xfe)<<32 | p.sent
 		message := toMark(string(c.identity))
-		require.NoError(p.t, p.builder.Reply(c.id, seq, worldv2.ReplyCode_REPLY_CODE_MALFORMED, message))
+		require.NoError(p.t, p.builder.Reply(c.id, seq, worldv3.ReplyCode_REPLY_CODE_MALFORMED, message))
 		p.refused[c.id] = append(p.refused[c.id], seq)
 	}
 }
@@ -211,7 +209,7 @@ func (p *privacy) join(identity world.Identity, salt int) {
 	require.NoError(p.t, err)
 	p.clients = append(p.clients, c)
 	p.checkBaseline(c)
-	p.history.check(c, nil)
+	p.requireExact(c)
 }
 
 func (p *privacy) leave(i int) {
@@ -232,7 +230,7 @@ func (p *privacy) checkBaseline(c *client) {
 	p.owner = p.owners()
 
 	for _, part := range parts {
-		var msg worldv2.ServerMessage
+		var msg worldv3.ServerMessage
 		require.NoError(p.t, proto.Unmarshal(part, &msg))
 		require.NotNil(p.t, msg.GetBaseline())
 
@@ -244,9 +242,11 @@ func (p *privacy) checkBaseline(c *client) {
 }
 
 func (p *privacy) owners() map[world.Entity]world.Identity {
+	view := p.shard.View()
 	out := map[world.Entity]world.Identity{}
+
 	for _, e := range p.alive() {
-		out[e] = p.shard.Owner(e)
+		out[e] = view.EntitySlot(int(e.Index())).Owner
 	}
 
 	return out
@@ -256,7 +256,7 @@ func (p *privacy) owners() map[world.Entity]world.Identity {
 func (p *privacy) tick() {
 	p.t.Helper()
 
-	var inputs []world.Input
+	var inputs []world.InputItem
 
 	for range p.in.next() % 4 {
 		in := p.do(owners[p.in.next()%(len(owners)-1)], p.ops()...)
@@ -280,17 +280,6 @@ func (p *privacy) tick() {
 	require.NoError(p.t, err)
 	require.Len(p.t, frames, len(p.clients))
 
-	p.history.record()
-
-	urgent := map[synctest.Key]struct{}{}
-
-	for _, ch := range result.Changes.Tables {
-		entry, _ := p.catalog.ByType(ch.Entry.Type)
-		for _, e := range ch.Urgent {
-			urgent[synctest.Key{Type: entry.ID, Entity: e}] = struct{}{}
-		}
-	}
-
 	rootsAfter := p.roots()
 
 	for i, c := range p.clients {
@@ -306,8 +295,8 @@ func (p *privacy) tick() {
 			after = c.interest.compute()
 		}
 
-		p.history.check(c, urgent)
-		require.Equal(p.t, expectEvents(result, c, &after, rootsBefore, rootsAfter), gotEvents(c.mirror))
+		p.requireExact(c)
+		require.Equal(p.t, expectEvents(p.testWorld, result, c, &after, rootsBefore, rootsAfter), gotEvents(c.mirror))
 
 		c.before = after
 		if result.Changes.Reset {
@@ -380,7 +369,7 @@ func (p *privacy) checkMarks(c *client, msg []byte) {
 func (p *privacy) checkFrame(c *client, msg []byte) {
 	p.t.Helper()
 
-	var decoded worldv2.ServerMessage
+	var decoded worldv3.ServerMessage
 	require.NoError(p.t, proto.Unmarshal(msg, &decoded))
 
 	frame := decoded.GetTick()
@@ -403,7 +392,7 @@ func (p *privacy) checkFrame(c *client, msg []byte) {
 	}
 }
 
-func (p *privacy) checkTables(c *client, tables []*worldv2.TableUpserts) {
+func (p *privacy) checkTables(c *client, tables []*worldv3.TableUpserts) {
 	p.t.Helper()
 
 	for _, up := range tables {
@@ -415,22 +404,18 @@ func (p *privacy) checkTables(c *client, tables []*worldv2.TableUpserts) {
 			p.t,
 			[]uint32{
 				typeID[Pub](p.testWorld),
-				typeID[Slow](p.testWorld),
+				typeID[Pos](p.testWorld),
 				typeID[Own](p.testWorld),
-				typeID[OwnSlow](p.testWorld),
 			},
 			id,
 			"a frame holds rows of a table that is not replicated",
 		)
 
 		for i, row := range up.GetRows() {
-			e := world.Entity(uint64(up.GetIndexes()[i])<<32 | uint64(up.GetGenerations()[i]))
+			e := world.EntityFromSlot(up.GetIndexes()[i], up.GetGenerations()[i])
 
-			switch id {
-			case typeID[Own](p.testWorld):
+			if id == typeID[Own](p.testWorld) {
 				p.checkOwned(c, e, decodeAs[Own](p.testWorld, row).Mark)
-			case typeID[OwnSlow](p.testWorld):
-				p.checkOwned(c, e, decodeAs[OwnSlow](p.testWorld, row).Mark)
 			}
 		}
 	}
@@ -447,16 +432,16 @@ func (p *privacy) checkOwned(c *client, e world.Entity, mark string) {
 	require.Equal(p.t, ownMark(c.identity), mark)
 }
 
-func (p *privacy) checkSingletons(singles []*worldv2.SingletonUpsert) {
+func (p *privacy) checkSingletons(singles []*worldv3.SingletonUpsert) {
 	p.t.Helper()
 
 	for _, up := range singles {
 		require.Contains(p.t, []uint32{typeID[Score](p.testWorld), typeID[Season](p.testWorld)}, up.GetTypeId(),
-			"a frame holds a singleton that is not Public")
+			"a frame holds a var that is not Public")
 	}
 }
 
-func (p *privacy) checkDeletes(c *client, deletes []*worldv2.TableDeletes) {
+func (p *privacy) checkDeletes(c *client, deletes []*worldv3.TableDeletes) {
 	p.t.Helper()
 
 	for _, del := range deletes {
@@ -465,32 +450,32 @@ func (p *privacy) checkDeletes(c *client, deletes []*worldv2.TableDeletes) {
 		id := del.GetTypeId()
 		require.NotEqual(p.t, typeID[Secret](p.testWorld), id, "a frame names rows of a Private table")
 
-		if id != typeID[Own](p.testWorld) && id != typeID[OwnSlow](p.testWorld) {
+		if id != typeID[Own](p.testWorld) {
 			continue
 		}
 
 		for i, idx := range del.GetIndexes() {
-			e := world.Entity(uint64(idx)<<32 | uint64(del.GetGenerations()[i]))
+			e := world.EntityFromSlot(idx, del.GetGenerations()[i])
 			require.Equal(p.t, c.identity, p.owner[e],
 				"session %s was told of an Owner row of %s, owned by %q", c.identity, e, p.owner[e])
 		}
 	}
 }
 
-func (p *privacy) checkEvents(c *client, batches []*worldv2.EventBatch) {
+func (p *privacy) checkEvents(c *client, events []*worldv3.Event) {
 	p.t.Helper()
 
-	for _, batch := range batches {
-		for _, payload := range batch.GetPayloads() {
-			switch batch.GetTypeId() {
-			case typeID[Whisper](p.testWorld):
-				require.Equal(p.t, string(c.identity), decodeAs[Whisper](p.testWorld, payload).To)
-			case typeID[Note](p.testWorld):
-				require.Equal(p.t, string(c.identity), decodeAs[Note](p.testWorld, payload).To)
-			case typeID[Shout](p.testWorld), typeID[Seen](p.testWorld):
-			default:
-				require.Fail(p.t, "a frame holds an event of a type that is not an event")
-			}
+	for _, ev := range events {
+		payload := ev.GetPayload()
+
+		switch ev.GetTypeId() {
+		case typeID[Whisper](p.testWorld):
+			require.Equal(p.t, string(c.identity), decodeAs[Whisper](p.testWorld, payload).To)
+		case typeID[Note](p.testWorld):
+			require.Equal(p.t, string(c.identity), decodeAs[Note](p.testWorld, payload).To)
+		case typeID[Shout](p.testWorld), typeID[Seen](p.testWorld):
+		default:
+			require.Fail(p.t, "a frame holds an event of a type that is not an event")
 		}
 	}
 }

@@ -180,12 +180,11 @@ func TestBudgetFitsTheActualEncodedBatch(t *testing.T) {
 	}
 }
 
-func TestUpdateBudgetRequiresOneOrdinaryPublicTable(t *testing.T) {
+func TestUpdateBudgetRequiresOnePublicTable(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
 	for _, interest := range []sync.Interest{
-		sync.LimitUpdates[Slow](nil, 1, nil),
 		sync.LimitUpdates[Own](nil, 1, nil),
 		sync.LimitUpdates[Secret](nil, 1, nil),
 	} {
@@ -198,11 +197,10 @@ func TestUpdateBudgetRequiresOneOrdinaryPublicTable(t *testing.T) {
 	frames := w.step(
 		w.do(
 			alice,
-			Op{Kind: opSetSlow, Entity: aliceRoot, N: 8},
-			Op{Kind: opUrgentSlow, Entity: aliceRoot},
+			Op{Kind: opSetPos, Entity: aliceRoot, N: 8},
 			Op{Kind: opSetPub, Entity: aliceRoot, N: 7},
 			Op{Kind: opSetPub, Entity: freeRoot, N: 8},
 		),
 	)
-	assert.Contains(t, upserted[Slow](w, w.tickFrame(frames, c)), aliceRoot)
+	assert.Contains(t, upserted[Pos](w, w.tickFrame(frames, c)), aliceRoot)
 }

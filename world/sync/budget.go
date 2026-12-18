@@ -12,13 +12,13 @@ import (
 )
 
 // LimitUpdates gives each viewer a soft byte budget for updates to one remote
-// Public component, such as a pose. A component with SyncEvery already has its
-// own cadence. Use nil for all roots or for equal priority. A priority of n
-// advances a row by n ticks in the queue. Every row ages to avoid starvation.
+// Public table, such as a pose. Use nil for all roots or for equal priority. A
+// priority of n advances a row by n ticks in the queue. Every row ages to avoid
+// starvation.
 //
-// Owners, urgent rows, entries, deletes and other components are unaffected.
-// One oversized row can exceed the budget to guarantee progress. Non-positive
-// budgets disable throttling. Only limit rows that can lag events and replies.
+// Owners, entries, deletes and other tables are unaffected. One oversized row
+// can exceed the budget to guarantee progress. Non-positive budgets disable
+// throttling. Only limit rows that can lag events and replies.
 func LimitUpdates[T any](
 	interest Interest,
 	bytesPerTick int,
@@ -46,14 +46,12 @@ type limited struct {
 type queuedRow struct {
 	since world.TickNum
 	// Span into the current shared frame. Older rows are read from the table.
-	at     span
-	urgent bool
+	at span
 }
 
 type candidate struct {
 	entity world.Entity
 	score  uint64
-	urgent bool
 }
 
 type updateQueue struct {
@@ -65,12 +63,12 @@ type updateQueue struct {
 
 func (b *Builder) newUpdateQueue(limit *limited) (*updateQueue, error) {
 	for _, t := range b.tables {
-		if t.view.Entry().Type == limit.component && !t.owner && t.sync == nil {
+		if t.view.Entry().Type == limit.component && !t.owner {
 			return &updateQueue{policy: limit, table: t, pending: make(map[world.Entity]queuedRow)}, nil
 		}
 	}
 
-	return nil, fmt.Errorf("sync: LimitUpdates expects a Public component without SyncEvery, got %v", limit.component)
+	return nil, fmt.Errorf("sync: LimitUpdates expects a Public table, got %v", limit.component)
 }
 
 func (b *Builder) queueUpdates(s *session, cs *world.ChangeSet) {
@@ -101,13 +99,6 @@ func (b *Builder) queueUpdates(s *session, cs *world.ChangeSet) {
 			}
 		}
 
-		for _, entity := range change.Urgent {
-			if row, ok := q.pending[entity]; ok {
-				row.urgent = true
-				q.pending[entity] = row
-			}
-		}
-
 		return
 	}
 }
@@ -127,14 +118,6 @@ func (q *updateQueue) deferRow(typeID uint32, item taped) bool {
 }
 
 func firstUpdate(a, b candidate) int {
-	if a.urgent != b.urgent {
-		if a.urgent {
-			return -1
-		}
-
-		return 1
-	}
-
 	return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.entity, b.entity))
 }
 
@@ -160,7 +143,7 @@ func (b *Builder) flushUpdates(s *session, tick world.TickNum, buf []byte) []byt
 			score += uint64(q.policy.priority(s.ident.id, info.root))
 		}
 
-		q.order = append(q.order, candidate{entity, score, row.urgent})
+		q.order = append(q.order, candidate{entity, score})
 	}
 
 	slices.SortFunc(q.order, firstUpdate)
@@ -171,31 +154,9 @@ func (b *Builder) flushUpdates(s *session, tick world.TickNum, buf []byte) []byt
 func (q *updateQueue) emit(buf, shared []byte, stage *batch) []byte {
 	stage.reset()
 
-	for _, item := range q.order {
-		row := q.pending[item.entity]
-		if item.urgent {
-			q.add(stage, shared, item.entity, row)
-			delete(q.pending, item.entity)
-
-			continue
-		}
-
-		// Flush urgent rows separately so they never consume ordinary bandwidth.
-		break
-	}
-
-	if !stage.empty() {
-		buf = appendTable(buf, tagFrameUpserts, q.table.typeID, stage)
-		stage.reset()
-	}
-
 	full := false
 
 	for _, item := range q.order {
-		if item.urgent {
-			continue
-		}
-
 		row := q.pending[item.entity]
 
 		if !full {
@@ -234,5 +195,5 @@ func (q *updateQueue) add(stage *batch, shared []byte, entity world.Entity, row 
 	}
 
 	ptr, _ := q.table.view.Lookup(entity)
-	stage.encode(tagTableRows, q.table.codec, ptr)
+	stage.encode(q.table.codec, ptr)
 }

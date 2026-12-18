@@ -1,12 +1,12 @@
 package sync_test
 
 import (
-	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/sync/synctest"
@@ -107,7 +107,7 @@ func (w *testWorld) alive() []world.Entity {
 
 	for i := range view.EntitySlots() {
 		if slot := view.EntitySlot(i); slot.Alive {
-			out = append(out, world.Entity(uint64(i)<<32|uint64(slot.Generation)))
+			out = append(out, world.EntityFromSlot(uint32(i), slot.Generation))
 		}
 	}
 
@@ -161,7 +161,7 @@ func (h *hashInterest) fill(set *sync.EntitySet) {
 			continue
 		}
 
-		e := world.Entity(uint64(i)<<32 | uint64(slot.Generation))
+		e := world.EntityFromSlot(uint32(i), slot.Generation)
 		if mix(h.salt, uint64(e), phase)%3 != 0 {
 			set.Add(e)
 		}
@@ -181,13 +181,13 @@ func mix(vals ...uint64) uint64 {
 
 // wantReplies returns the replies a tick result holds for one identity, as a frame carries them.
 func wantReplies(result world.TickResult, identity world.Identity) []sync.Reply {
-	codes := map[world.ReplyCode]worldv2.ReplyCode{
-		world.CodeOK:        worldv2.ReplyCode_REPLY_CODE_OK,
-		world.CodeRejected:  worldv2.ReplyCode_REPLY_CODE_REJECTED,
-		world.CodeInternal:  worldv2.ReplyCode_REPLY_CODE_INTERNAL,
-		world.CodeUnhandled: worldv2.ReplyCode_REPLY_CODE_UNHANDLED,
-		world.CodeForbidden: worldv2.ReplyCode_REPLY_CODE_FORBIDDEN,
-		world.CodeUnknown:   worldv2.ReplyCode_REPLY_CODE_UNKNOWN,
+	codes := map[world.ReplyCode]worldv3.ReplyCode{
+		world.CodeOK:        worldv3.ReplyCode_REPLY_CODE_OK,
+		world.CodeRejected:  worldv3.ReplyCode_REPLY_CODE_REJECTED,
+		world.CodeInternal:  worldv3.ReplyCode_REPLY_CODE_INTERNAL,
+		world.CodeUnhandled: worldv3.ReplyCode_REPLY_CODE_UNHANDLED,
+		world.CodeForbidden: worldv3.ReplyCode_REPLY_CODE_FORBIDDEN,
+		world.CodeUnknown:   worldv3.ReplyCode_REPLY_CODE_UNKNOWN,
 	}
 
 	var out []sync.Reply
@@ -201,150 +201,72 @@ func wantReplies(result world.TickResult, identity world.Identity) []sync.Reply 
 	return out
 }
 
-// wantEvents is the events of one tick a client is entitled to, by type.
-type wantEvents struct {
-	shouts   []Shout
-	seen     []Seen
-	whispers []Whisper
-	notes    []Note
-}
-
-// expectEvents works out, from the tick's ChangeSet alone, the events a client must receive.
-// rootsBefore and rootsAfter map the entities alive before and after the tick to their roots; an
-// entity in neither was never seen alive at a tick boundary.
+// expectEvents works out, from the tick's ChangeSet alone, the exact ordered sequence of events a
+// client must receive. rootsBefore and rootsAfter map the entities alive before and after the tick
+// to their roots; an entity in neither was never seen alive at a tick boundary.
 func expectEvents(
+	w *testWorld,
 	result world.TickResult,
 	c *client,
 	after *sync.EntitySet,
 	rootsBefore, rootsAfter map[world.Entity]world.Entity,
-) wantEvents {
-	var want wantEvents
+) []any {
+	w.t.Helper()
 
-	want.shouts = slices.Clone(world.EventsOf[Shout](result.Changes))
+	var want []any
 
-	for _, ev := range world.EventsOf[Seen](result.Changes) {
-		if c.interest == nil {
-			want.seen = append(want.seen, ev)
-			continue
-		}
+	for i := range result.Changes.Events {
+		ev := &result.Changes.Events[i]
 
-		root, known := rootsAfter[ev.Entity]
-		if !known {
-			root, known = rootsBefore[ev.Entity]
-		}
+		switch ev.Audience {
+		case world.AudienceBroadcast:
+			want = append(want, decodeEventValue(w, ev))
+		case world.AudienceIdentity:
+			if ev.Target == c.identity {
+				want = append(want, decodeEventValue(w, ev))
+			}
+		case world.AudienceEntity:
+			if c.interest == nil {
+				want = append(want, decodeEventValue(w, ev))
+				continue
+			}
 
-		if known && (c.before.Has(root) || after.Has(root)) {
-			want.seen = append(want.seen, ev)
-		}
-	}
+			root, known := rootsAfter[ev.Entity]
+			if !known {
+				root, known = rootsBefore[ev.Entity]
+			}
 
-	for _, ev := range world.EventsOf[Whisper](result.Changes) {
-		if world.Identity(ev.To) == c.identity {
-			want.whispers = append(want.whispers, ev)
-		}
-	}
-
-	for _, ev := range world.EventsOf[Note](result.Changes) {
-		if world.Identity(ev.To) == c.identity {
-			want.notes = append(want.notes, ev)
+			if known && (c.before.Has(root) || after.Has(root)) {
+				want = append(want, decodeEventValue(w, ev))
+			}
 		}
 	}
 
 	return want
 }
 
-func gotEvents(m *sync.Mirror) wantEvents {
-	return wantEvents{
-		shouts:   sync.EventsOf[Shout](m),
-		seen:     sync.EventsOf[Seen](m),
-		whispers: sync.EventsOf[Whisper](m),
-		notes:    sync.EventsOf[Note](m),
-	}
+func decodeEventValue(w *testWorld, ev *world.EmittedEvent) any {
+	w.t.Helper()
+
+	entry, ok := w.catalog.ByType(ev.Entry.Type)
+	require.True(w.t, ok)
+
+	ptr := reflect.New(entry.Type)
+	require.NoError(w.t, entry.Codec.Decode(ev.Payload, ptr.UnsafePointer()))
+
+	return ptr.Elem().Interface()
 }
 
-// syncHistory remembers, for every row of the SyncEvery tables, each value the row has held since
-// it was inserted: the values a client may hold between flushes.
-type syncHistory struct {
-	w      *testWorld
-	every  map[uint32]uint64
-	values map[synctest.Key]map[string]struct{}
-}
-
-func newSyncHistory(w *testWorld) *syncHistory {
-	h := &syncHistory{
-		w:      w,
-		every:  map[uint32]uint64{typeID[Slow](w): slowEvery, typeID[OwnSlow](w): ownSlowEvery},
-		values: map[synctest.Key]map[string]struct{}{},
-	}
-	h.record()
-
-	return h
-}
-
-// record notes the committed value of every SyncEvery row and forgets the rows that are gone.
-func (h *syncHistory) record() {
-	view := h.w.shard.View()
-	seen := map[synctest.Key]struct{}{}
-
-	for i := range view.Tables() {
-		table := view.Table(i)
-
-		entry, _ := h.w.catalog.ByType(table.Entry().Type)
-		if _, slow := h.every[entry.ID]; !slow {
-			continue
-		}
-
-		for j := range table.Len() {
-			e, ptr := table.Row(j)
-			key := synctest.Key{Type: entry.ID, Entity: e}
-			seen[key] = struct{}{}
-
-			if h.values[key] == nil {
-				h.values[key] = map[string]struct{}{}
-			}
-
-			h.values[key][string(entry.Codec.Append(nil, ptr))] = struct{}{}
-		}
+func gotEvents(m *sync.Mirror) []any {
+	raw := m.Events()
+	if len(raw) == 0 {
+		return nil
 	}
 
-	maps.DeleteFunc(h.values, func(key synctest.Key, _ map[string]struct{}) bool {
-		_, ok := seen[key]
-		return !ok
-	})
-}
-
-// check holds a client's mirror to the mirror property after a tick. Every-tick tables and
-// singletons must equal the visible state. A SyncEvery table must hold exactly the visible rows;
-// each row equals the visible value on a flush tick and when it is in urgent, and otherwise is
-// one of the values the server has had for it.
-func (h *syncHistory) check(c *client, urgent map[synctest.Key]struct{}) {
-	h.w.t.Helper()
-
-	want, got := h.w.visible(c), synctest.Held(c.mirror, h.w.catalog)
-	tick := uint64(h.w.shard.TickNum())
-
-	for key, held := range got.Rows {
-		every, slow := h.every[key.Type]
-		if !slow {
-			continue
-		}
-
-		if _, ok := want.Rows[key]; !ok {
-			continue // Diff reports it.
-		}
-
-		_, isUrgent := urgent[key]
-		if tick%every == 0 || isUrgent {
-			continue // Diff holds it to the visible value.
-		}
-
-		_, had := h.values[key][string(held)]
-		require.True(h.w.t, had, "client %s at tick %d: row %v holds %x, a value the server never had",
-			c.identity, tick, key, held)
-
-		// Between flushes the mirror may lag: compare it with itself.
-		want.Rows[key] = held
+	out := make([]any, len(raw))
+	for i, ev := range raw {
+		out[i] = ev.Value()
 	}
 
-	require.Empty(h.w.t, synctest.Diff(h.w.catalog, want, got), "client %s at tick %d", c.identity, tick)
+	return out
 }

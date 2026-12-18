@@ -22,11 +22,11 @@ func TestInputsAcknowledgeOnlyConsumedStepsAcrossResendsAndStalls(t *testing.T) 
 		t.Helper()
 
 		err := session.ApplyInputs(
-			world.Tick{Number: tick},
+			tick,
 			&c,
 			3,
 			first,
-			world.ListOf(steps...),
+			steps,
 			func(n int) { seen = append(seen, n) },
 		)
 		require.NoError(t, err)
@@ -53,11 +53,11 @@ func TestInputsRejectMalformedBatchesBeforeMoving(t *testing.T) {
 
 	send := func(first uint32, n int) error {
 		return session.ApplyInputs(
-			world.Tick{},
+			0,
 			&c,
 			12,
 			first,
-			world.ListOf(make([]int, n)...),
+			make([]int, n),
 			func(int) { t.Fatal("unexpected step") },
 		)
 	}

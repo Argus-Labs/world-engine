@@ -1,5 +1,5 @@
-// Package session is a shard's session service: the v2 protocol of
-// proto/worldengine/world/v2/session.proto, served over Connect. One handler speaks Connect,
+// Package session is a shard's session service: the v3 protocol of
+// proto/worldengine/world/v3/session.proto, served over Connect. One handler speaks Connect,
 // gRPC and gRPC-Web, so a browser, a Unity client and a Go program reach the same shard.
 //
 // # A session
@@ -16,7 +16,7 @@
 // that gives the shard's type IDs to other types. The baseline
 // is taken at the next tick boundary, and from then on the session gets the frame of every tick,
 // in order, with no gap and no repeat. A command's reply travels in the frame of the tick that
-// ran it. Neither frames nor baselines wait for a journal sync.
+// ran it. Neither frames nor baselines wait for a snapshot write.
 //
 // An identity has one live session. Opening another replaces the first, whose stream ends with
 // CodeAborted ("superseded"), so a client that reconnects does not have to wait for the server to
@@ -30,7 +30,7 @@
 //
 //	server.Poll()                         // at every boundary, tick or no tick
 //	inputs = server.Inputs(inputs[:0])    // what the next tick runs
-//	result, err := driver.Tick(inputs...)
+//	result, err := sim.Tick(inputs...)
 //	result.Replies = server.Committed(result.Tick, result.Replies)
 //	frames, err := builder.Build(result)
 //	server.Publish(result.Tick, frames)   // copies, queues, never blocks
@@ -39,11 +39,12 @@
 // sequence space above the client's own number (see [Memory]), and the shard's replies come back
 // under it: Committed remembers them and puts the client's number back, and only then do the
 // frames carry the reply a client waits for. Publish panics for a tick whose replies Committed
-// has not taken.
+// has not taken. If sim.Tick panics, [Server.InFlight] returns the admitted player commands so
+// the host can record them in its halt record and poison them on restart via [Memory.Poison].
 //
 // Publish copies a tick's frames out of the builder's buffers once, however many sessions share a
 // piece, and queues for each session slices of that copy. It does not wait for a client, and it
-// does not wait for the journal.
+// does not wait for a snapshot.
 //
 // After a crash the baseline can be older than the last frame a client saw, even if that
 // frame included a successful reply. The client replaces its state with the new baseline.
@@ -52,19 +53,19 @@
 //
 // A client that was answered for number N from a tick that was lost goes on with N+1, and does
 // not send N again. The shard that comes back has a memory of the client's space that ends below
-// N: the journal has no trace of N. That is safe, and loses nothing but the acknowledgement:
+// N: the last snapshot has no trace of N. That is safe, and loses nothing but the acknowledgement:
 //
 //   - The memory is of numbers, not of a count: a number is admitted when the shard has not seen
 //     it and it is not [Options.DedupeWindow] or more below the highest it has seen. N+1 is
 //     neither, so it runs. The hole at N is never filled, and nothing needs it to be.
-//   - Nothing runs twice. A number the journal has seen is in the recovered memory and does not
-//     run again. A number the journal lost is, to the next process, a number it never saw, and it
-//     runs only if its client sends it again, which a client does only for a command it has no
-//     reply to: then that command ran in no tick that is still there.
+//   - Nothing runs twice. A number the snapshot holds is in the restored memory and does not
+//     run again. A number lost after the snapshot is, to the next process, a number it never saw,
+//     and it runs only if its client sends it again, which a client does only for a command it
+//     has no reply to: then that command ran in no tick that is still there.
 //   - Nothing the client waits for falls out of the window. Its unanswered commands are within
 //     the window of each other (FRAME.md, rule 2) and are sent again before any new one, so none
 //     is below the window of the highest number the next process sees from it.
-//   - A space the journal never saw, because every command of it ran after the last durable tick,
+//   - A space the snapshot never saw, because every command of it ran after the last snapshot,
 //     is not brought back: the client is told a new token ("Sequence spaces"), fails its
 //     unanswered commands, none of which ran in a tick that is still there, and counts from 1.
 //
@@ -81,10 +82,10 @@
 // each reply once. One that repeats while the old stream is still open can get a reply on both,
 // and tells them apart by the sequence number.
 //
-// The memory outlives the process when the shard has a journal: see [Memory]. It is stored with
-// every snapshot and brought forward by the ticks a recovery runs again, so a shard that was
-// killed and started again still knows which numbers ran and what it answered, for every command
-// that ran in a tick the journal kept. A server with no journal remembers nothing across a
+// The memory outlives the process when the shard writes snapshots: see [Memory]. It is stored
+// with every snapshot and restored on restart (with any fatal-tick commands poisoned via
+// [Memory.Poison]), so a shard that restarts still knows which numbers ran and what it answered,
+// for every command in the restored snapshot. An ephemeral server remembers nothing across a
 // restart: its new stream epoch and its new tokens tell every client that its unanswered commands
 // are lost and its numbers start over.
 //
@@ -105,12 +106,12 @@
 //
 //   - the one its identity's space has: the session goes on in that space, and the client sends
 //     its unanswered commands again under their numbers. That is so whichever stream epoch the
-//     client names: a space of a process before this one is there when the journal brought it
+//     client names: a space of a process before this one is there when the snapshot brought it
 //     back;
 //   - none, the hello of a client instance that has just started, whether it sends the field empty
 //     or leaves it out, or one the shard does not hold any more, because it has forgotten the
 //     identity, because another instance took it over, or because no command of the space was in
-//     the journal when the shard started again: the session gets a new space and a new token. The
+//     the snapshot when the shard started again: the session gets a new space and a new token. The
 //     client's numbers start at 1, and a client that held another token knows from the new one
 //     that the outcome of its unanswered commands is lost. What the shard remembered of the space
 //     before is dropped, and so are that space's commands that still waited for a tick and the
@@ -122,10 +123,10 @@
 // finds its session by the caller's identity alone, so its request carries the token too, and
 // commands counted in another space than the session's are refused with CodeFailedPrecondition.
 //
-// A token is the journal's history and the number of the space. The numbers never repeat within
-// a history: a host reserves them in blocks, on disk, before the server hands one out
-// ([Options.ReserveSpaces]), so the token of a space that was lost with its process, of which the
-// journal holds no trace, never comes to name a space that was started later. Two instances of a
+// A token is the durable store's history and the number of the space. The numbers never repeat
+// within a history: a host reserves them in blocks, on disk, before the server hands one out
+// ([Options.ReserveSpaces]), so the token of a space that was lost with its process, of which no
+// snapshot holds a trace, never comes to name a space that was started later. Two instances of a
 // client therefore never count in one space: an instance is given a space when it starts, or
 // when the space it names is not its identity's, and each time the number is one no instance was
 // given before; and it goes on in a space only by naming the token of it, which it was told and
@@ -222,7 +223,9 @@
 //
 // # Telling the game
 //
-// A game that includes [Module] receives a [Connected] signal when an identity gets a session and
-// had none, a [Disconnected] when its last one ends, and one [Started] per process start. They
-// are inputs like any other: logged with their tick, and replayed with it.
+// A game that registers [NewSignals] (or [NewRoster]) receives a [Connected] host input when an
+// identity gets a session and had none, and a [Disconnected] host input when its last one ends.
+// Restarts are handled through [world.Registry.OnRestore], where [NewRoster] either destroys
+// prior player entities ([WithDestroyOnRestore], default) or holds them for the reconnect grace
+// window ([WithGraceOnRestore]).
 package session

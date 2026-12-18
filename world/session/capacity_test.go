@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world/session"
 )
 
@@ -30,8 +30,8 @@ func TestSessionCapacity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	c := worldv2connect.NewSessionServiceClient(http.DefaultClient, h.http.URL)
-	req := connect.NewRequest(&worldv2.SubscribeRequest{Hello: h.fresh().hello})
+	c := worldv3connect.NewSessionServiceClient(http.DefaultClient, h.http.URL)
+	req := connect.NewRequest(&worldv3.SubscribeRequest{Hello: h.fresh().hello})
 	req.Header().Set(session.DevPlayerIDHeader, "carol")
 
 	sub, err := c.Subscribe(ctx, req)

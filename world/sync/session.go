@@ -4,12 +4,20 @@ import (
 	"cmp"
 	"slices"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 )
 
 // SessionID names one connected session. IDs are never reused by a builder.
 type SessionID uint64
+
+// eventCut marks a run of identity-addressed events that belong at sharedPos in Builder.shared
+// (and at emission index seq relative to taped public/entity events).
+type eventCut struct {
+	sharedPos int
+	seq       int
+	own       span
+}
 
 // identity is one connected identity. Owner rows, To events and replies follow the identity, so
 // they are encoded once for it however many sessions it has.
@@ -17,10 +25,15 @@ type identity struct {
 	id       world.Identity
 	sessions int
 	link     *connection
-	// own holds this tick's TickFrame fields that only this identity gets.
-	own   []byte
-	dirty bool
-	// batch gathers this identity's part of the table or event type in hand.
+	// own holds this tick's TickFrame fields (owner upserts/deletes and replies) that only this
+	// identity gets.
+	own []byte
+	// ownEvents holds this tick's framed To Event messages for this identity, partitioned by
+	// eventCuts so they interleave with shared events in exact emission order.
+	ownEvents []byte
+	eventCuts []eventCut
+	dirty     bool
+	// batch gathers this identity's part of the table in hand.
 	batch  batch
 	opened bool
 }
@@ -29,6 +42,12 @@ type identity struct {
 // at once. After disconnect they can retain only this empty link.
 type connection struct {
 	online *identity
+}
+
+// resyncAware is implemented by Interest filters that cache world state between ticks (such as
+// Nearby) so Builder.Resync can invalidate their cache even when Tick and SpawnSeq did not change.
+type resyncAware interface {
+	onResync(epoch uint64)
 }
 
 type session struct {
@@ -42,9 +61,10 @@ type session struct {
 	// set is what interest held after the last tick, and so what decides which public rows the
 	// session holds. next is where the set of the tick in hand is read into.
 	set, next EntitySet
-	// public is this tick's filtered body. It can belong to another session.
-	// Only buffer may be overwritten when this session builds its next frame.
+	// public is this tick's filtered body. It can belong to another session when sharedPublic is
+	// set. Only buffer may be overwritten when this session builds its next frame.
 	public, buffer []byte
+	sharedPublic   bool
 
 	// queued holds the replies the transport made itself, for the next frame; sending holds the
 	// ones the frame in hand carries.
@@ -97,10 +117,14 @@ func (b *Builder) Connect(id world.Identity, interest Interest) (SessionID, erro
 	s.id = b.lastID
 	s.ident = b.identityOf(id)
 
-	if _, ok := interest.(Everything); ok {
+	if r, ok := s.interest.(resyncAware); ok {
+		r.onResync(b.resyncEpoch)
+	}
+
+	if _, ok := s.interest.(Everything); ok && s.updates == nil {
 		s.all = true
 	} else {
-		s.set.copyFrom(interest.Visible(id))
+		s.set.copyFrom(s.interest.Visible(id))
 
 		b.sets++
 	}
@@ -145,6 +169,7 @@ func (b *Builder) Disconnect(id SessionID) error {
 		// There may be no next Build to release the last private frames.
 		// Keep the caller's view of the previous Build intact.
 		b.frames = nil
+		b.partPool = nil
 		clear(b.touched)
 		b.touched = b.touched[:0]
 	}
@@ -155,7 +180,7 @@ func (b *Builder) Disconnect(id SessionID) error {
 // Reply queues the outcome of a command that never reached a tick, because the transport could
 // not decode it or did not admit it. It goes out in the session's next frame, to that session
 // alone. Replies to commands a tick ran come from the TickResult and need no call.
-func (b *Builder) Reply(id SessionID, seq uint64, code worldv2.ReplyCode, message string) error {
+func (b *Builder) Reply(id SessionID, seq uint64, code worldv3.ReplyCode, message string) error {
 	s := b.byID[id]
 	if s == nil {
 		return ErrUnknownSession
@@ -176,6 +201,10 @@ func (b *Builder) Resync() {
 	for _, s := range b.sessions {
 		if s.updates != nil {
 			clear(s.updates.pending)
+		}
+
+		if r, ok := s.interest.(resyncAware); ok {
+			r.onResync(b.resyncEpoch)
 		}
 
 		if !s.all {
@@ -200,9 +229,9 @@ func (b *Builder) boundary() error {
 }
 
 // resync reads from the shard everything the builder keeps between ticks: who owns each entity
-// and what its root is, and the value of every row of a SyncEvery table, which becomes the value
-// clients are taken to hold.
+// and what its root is.
 func (b *Builder) resync() {
+	b.resyncEpoch++
 	b.tick = b.view.Tick()
 
 	clear(b.ents)
@@ -211,22 +240,6 @@ func (b *Builder) resync() {
 	for i := range b.view.EntitySlots() {
 		if slot := b.view.EntitySlot(i); slot.Alive {
 			b.track(world.EntityFromSlot(uint32(i), slot.Generation))
-		}
-	}
-
-	var scratch []byte
-
-	for _, t := range b.tables {
-		if t.sync == nil {
-			continue
-		}
-
-		t.sync.clear()
-
-		for i := range t.view.Len() {
-			e, ptr := t.view.Row(i)
-			scratch = t.codec.Append(scratch[:0], ptr)
-			t.sync.sent(e, scratch)
 		}
 	}
 

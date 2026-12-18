@@ -66,7 +66,6 @@ func (x *watcher) apply(frames []sync.Frame, identity world.Identity) {
 	}
 
 	want := synctest.Visible(x.w.shard, x.w.catalog, identity, x.list.set)
-	// Slow is SyncEvery: hold it to the value last sent, which these tests never let drift.
 	require.Empty(x.w.t, synctest.Diff(x.w.catalog, want, synctest.Held(x.mirror, x.w.catalog)))
 }
 
@@ -150,6 +149,66 @@ func TestViewersSplitAndRejoin(t *testing.T) {
 	}
 }
 
+// TestInterleavedEventOrderingCustomInterest verifies exact cross-audience emission ordering for
+// filtered viewers (and view sharing when filtered viewers have no To events).
+func TestInterleavedEventOrderingCustomInterest(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	a := newWatcher(w, alice, freeRoot)
+	b := newWatcher(w, bob, aliceRoot)
+	c := newWatcher(w, charlie, freeRoot)
+	d := newWatcher(w, "p:d", freeRoot)
+
+	frames := w.step(w.do(alice,
+		Op{Kind: opWhisper, Who: string(alice), N: 1},
+		Op{Kind: opSeen, Entity: freeRoot, N: 2},
+		Op{Kind: opWhisper, Who: string(alice), N: 3},
+		Op{Kind: opSeen, Entity: aliceRoot, N: 4},
+		Op{Kind: opShout, N: 5},
+		Op{Kind: opWhisper, Who: string(bob), N: 6},
+		Op{Kind: opSeen, Entity: freeRoot, N: 7},
+		Op{Kind: opWhisper, Who: string(alice), N: 8},
+	))
+
+	// Charlie and Dave have the same interest and no To events: their filtered public parts share
+	// the same backing buffer and are marked Shared.
+	pc, pd := frames[2].Parts(), frames[3].Parts()
+	require.Len(t, pc, 2)
+	require.Len(t, pd, 2)
+	assert.True(t, pc[1].Shared)
+	assert.True(t, pd[1].Shared)
+	assert.Same(t, &pc[1].Bytes[0], &pd[1].Bytes[0])
+
+	a.apply(frames, alice)
+	b.apply(frames, bob)
+	c.apply(frames, charlie)
+	d.apply(frames, "p:d")
+
+	assert.Equal(t, []any{
+		Whisper{To: string(alice), Mark: toMark(string(alice)), N: 1},
+		Seen{Entity: freeRoot, N: 2},
+		Whisper{To: string(alice), Mark: toMark(string(alice)), N: 3},
+		Shout{N: 5},
+		Seen{Entity: freeRoot, N: 7},
+		Whisper{To: string(alice), Mark: toMark(string(alice)), N: 8},
+	}, gotEvents(a.mirror))
+
+	assert.Equal(t, []any{
+		Seen{Entity: aliceRoot, N: 4},
+		Shout{N: 5},
+		Whisper{To: string(bob), Mark: toMark(string(bob)), N: 6},
+	}, gotEvents(b.mirror))
+
+	wantShared := []any{
+		Seen{Entity: freeRoot, N: 2},
+		Shout{N: 5},
+		Seen{Entity: freeRoot, N: 7},
+	}
+	assert.Equal(t, wantShared, gotEvents(c.mirror))
+	assert.Equal(t, wantShared, gotEvents(d.mirror))
+}
+
 func TestEnteringSendsRowsAndLeavingDeletesThem(t *testing.T) {
 	t.Parallel()
 
@@ -165,10 +224,10 @@ func TestEnteringSendsRowsAndLeavingDeletesThem(t *testing.T) {
 	// Entering: every row under the root, though none of them changed this tick.
 	assert.Equal(t, map[world.Entity]Pub{aliceRoot: {N: 1, Tag: "seed"}, aliceKid: {N: 2, Tag: "seed"}},
 		upserted[Pub](w, frame))
-	assert.Equal(t, map[world.Entity]Slow{aliceRoot: {X: 1}}, upserted[Slow](w, frame))
+	assert.Equal(t, map[world.Entity]Pos{aliceRoot: {X: 1}}, upserted[Pos](w, frame))
 	// Leaving: a delete for every row the session held under the root.
 	assert.ElementsMatch(t, []world.Entity{freeRoot, freeChild}, deleted[Pub](w, frame))
-	assert.ElementsMatch(t, []world.Entity{freeRoot}, deleted[Slow](w, frame))
+	assert.ElementsMatch(t, []world.Entity{freeRoot}, deleted[Pos](w, frame))
 
 	x.apply(frames, bob)
 
@@ -187,40 +246,12 @@ func TestEnteringSendsRowsAndLeavingDeletesThem(t *testing.T) {
 	x.apply(frames, bob)
 }
 
-func TestEnteringASyncEveryRowSendsTheValueClientsHold(t *testing.T) {
-	t.Parallel()
-
-	w := newWorld(t)
-	all := w.connect(alice, nil)
-	x := newWatcher(w, bob)
-
-	// Tick 1 changes the Slow row; it waits for tick 4. On tick 2 the root comes into view of the
-	// second session, which is sent the value the first one holds.
-	frames := w.step(w.do(alice, Op{Kind: opSetSlow, Entity: freeRoot, N: 6}))
-	require.NoError(t, all.mirror.Apply(frameBytes(t, frames, all.id)))
-	x.list.show(freeRoot)
-
-	frames = w.step()
-	assert.Equal(t, map[world.Entity]Slow{freeRoot: {X: 1}}, upserted[Slow](w, frameFor(t, w, frames, x.id)))
-
-	held, _ := sync.Get[Slow](all.mirror, freeRoot)
-	assert.Equal(t, Slow{X: 1}, held)
-
-	// Tick 4 flushes the new value to both.
-	w.step()
-
-	frames = w.step()
-	for _, id := range []sync.SessionID{all.id, x.id} {
-		assert.Equal(t, map[world.Entity]Slow{freeRoot: slow(6)}, upserted[Slow](w, frameFor(t, w, frames, id)))
-	}
-}
-
 func TestEventsAboutAnEntityFollowInterest(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
 	sees := newWatcher(w, bob, freeRoot)
-	blind := newWatcher(w, "p:c", aliceRoot)
+	blind := newWatcher(w, charlie, aliceRoot)
 	leaves := newWatcher(w, "p:d", freeRoot)
 
 	// The third session's interest drops the root in this very tick: it could see the entity when
@@ -282,7 +313,7 @@ func TestACustomInterestMayHoldEverything(t *testing.T) {
 	frames = w.step()
 	require.NoError(t, mirror.Apply(frameBytes(t, frames, id)))
 	assert.Zero(t, sync.Len[Pub](mirror))
-	assert.Zero(t, sync.Len[Slow](mirror))
+	assert.Zero(t, sync.Len[Pos](mirror))
 }
 
 func TestEntitySet(t *testing.T) {
@@ -332,9 +363,9 @@ func TestInterestDoesNotOutliveAReset(t *testing.T) {
 	require.NoError(t, x.mirror.Apply(frameBytes(t, frames, x.id)))
 	assert.Zero(t, sync.Len[Pub](x.mirror))
 
-	// The next tick's Init systems spawn an entity with the same ID. It is another entity, and
-	// this time the session's interest does not hold it: what the session saw of the old one gives
-	// it no claim on an event about the new one.
+	// The next tick's Init spawns an entity with the same ID. It is another entity, and this time
+	// the session's interest does not hold it: what the session saw of the old one gives it no
+	// claim on an event about the new one.
 	x.list.show()
 
 	frames = w.step(w.do(alice, Op{Kind: opSeen, Entity: freeRoot, N: 1}))

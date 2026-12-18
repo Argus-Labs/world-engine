@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world"
 	worldsync "github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
@@ -346,22 +346,31 @@ func TestSessionWriteSkipsAlreadyExpiredFrame(t *testing.T) {
 	assert.Equal(t, uint64(1), srv.Stats().Lagged)
 }
 
+type emptyGame struct{}
+
+func (emptyGame) Update(*world.Context) {}
+
+func newEmptyShard(t *testing.T) (*world.World, *wire.Catalog, *worldsync.Builder) {
+	t.Helper()
+
+	shard, err := world.New(func(*world.Registry) world.Game { return emptyGame{} })
+	require.NoError(t, err)
+
+	catalog, err := wire.ReflectCatalog(shard.Schema())
+	require.NoError(t, err)
+
+	builder, err := worldsync.NewBuilder(shard, catalog)
+	require.NoError(t, err)
+
+	return shard, catalog, builder
+}
+
 // TestOptionsNormalizeRejectsNegativeLimits: negative options (other than documented sentinels
 // CommandRate and GoodbyeWait) and overflowing MaxPending are rejected instead of defaulted.
 func TestOptionsNormalizeRejectsNegativeLimits(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Module("opts"))
-	require.NoError(t, err)
-
-	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(t, err)
-
-	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
-	require.NoError(t, err)
-
-	builder, err := worldsync.NewBuilder(shard, catalog)
-	require.NoError(t, err)
+	_, catalog, builder := newEmptyShard(t)
 
 	base := func() Options {
 		return Options{
@@ -418,17 +427,7 @@ func TestOptionsNormalizeRejectsNegativeLimits(t *testing.T) {
 func TestOpenWithoutCountReceivedOrExpireReadDoesNotPanic(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Module("open"))
-	require.NoError(t, err)
-
-	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(t, err)
-
-	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
-	require.NoError(t, err)
-
-	builder, err := worldsync.NewBuilder(shard, catalog)
-	require.NoError(t, err)
+	_, catalog, builder := newEmptyShard(t)
 
 	srv, err := New(Options{
 		Catalog:       catalog,
@@ -444,8 +443,8 @@ func TestOpenWithoutCountReceivedOrExpireReadDoesNotPanic(t *testing.T) {
 	var readDeadlines atomic.Int32
 
 	mux := http.NewServeMux()
-	mux.Handle(worldv2connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
-		worldv2connect.SessionServiceOpenProcedure, srv.open, handlerCodecs(),
+	mux.Handle(worldv3connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
+		worldv3connect.SessionServiceOpenProcedure, srv.open, handlerCodecs(),
 	))
 
 	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -463,7 +462,7 @@ func TestOpenWithoutCountReceivedOrExpireReadDoesNotPanic(t *testing.T) {
 	t.Cleanup(closeIdle)
 
 	hash := catalog.SchemaHash()
-	hello := &worldv2.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
+	hello := &worldv3.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
 
 	cs, err := NewClient(httpClient, ts.URL).Open(t.Context(), hello, DevPlayer("alice"))
 	require.NoError(t, err)
@@ -514,17 +513,7 @@ func (r *readDeadlineSpy) Unwrap() http.ResponseWriter {
 func TestClientSessionConcurrentSendGoodbyeAndClose(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Module("clientrace"))
-	require.NoError(t, err)
-
-	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(t, err)
-
-	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
-	require.NoError(t, err)
-
-	builder, err := worldsync.NewBuilder(shard, catalog)
-	require.NoError(t, err)
+	_, catalog, builder := newEmptyShard(t)
 
 	srv, err := New(Options{
 		Catalog:       catalog,
@@ -548,7 +537,7 @@ func TestClientSessionConcurrentSendGoodbyeAndClose(t *testing.T) {
 	t.Cleanup(closeIdle)
 
 	hash := catalog.SchemaHash()
-	hello := &worldv2.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
+	hello := &worldv3.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
 
 	cs1, err := NewClient(httpClient, ts.URL).Open(t.Context(), hello, DevPlayer("alice"))
 	require.NoError(t, err)
@@ -595,17 +584,7 @@ func TestClientSessionConcurrentSendGoodbyeAndClose(t *testing.T) {
 func TestRegisterCancelsSupersededSessionBeforePublishingOpen(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Module("supersede-register"))
-	require.NoError(t, err)
-
-	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(t, err)
-
-	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
-	require.NoError(t, err)
-
-	builder, err := worldsync.NewBuilder(shard, catalog)
-	require.NoError(t, err)
+	_, catalog, builder := newEmptyShard(t)
 
 	srv, err := New(Options{
 		Catalog:       catalog,
@@ -617,7 +596,7 @@ func TestRegisterCancelsSupersededSessionBeforePublishingOpen(t *testing.T) {
 
 	id := world.PlayerIdentity("alice")
 	hash := catalog.SchemaHash()
-	hello := &worldv2.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
+	hello := &worldv3.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
 
 	s1 := srv.newSession(t.Context(), id)
 	defer s1.close()
@@ -680,17 +659,7 @@ func TestRegisterCancelsSupersededSessionBeforePublishingOpen(t *testing.T) {
 func TestPublishSkipsSupersededSessionBeforeDetach(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Module("supersede-publish"))
-	require.NoError(t, err)
-
-	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(t, err)
-
-	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
-	require.NoError(t, err)
-
-	builder, err := worldsync.NewBuilder(shard, catalog)
-	require.NoError(t, err)
+	shard, catalog, builder := newEmptyShard(t)
 
 	srv, err := New(Options{
 		Catalog:       catalog,

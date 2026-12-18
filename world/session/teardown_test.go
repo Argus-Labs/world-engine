@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world/session"
 )
 
@@ -40,8 +40,8 @@ func TestStoppedReaderCannotHoldTheEndOfItsStream(t *testing.T) {
 	h := newHarness(t, func(o *session.Options) { o.TeardownGrace = grace })
 
 	hash := h.catalog.SchemaHash()
-	hello, err := proto.Marshal(&worldv2.SubscribeRequest{
-		Hello: &worldv2.ClientHello{ProtocolEpoch: h.catalog.Epoch() + 1, SchemaHash: hash[:]},
+	hello, err := proto.Marshal(&worldv3.SubscribeRequest{
+		Hello: &worldv3.ClientHello{ProtocolEpoch: h.catalog.Epoch() + 1, SchemaHash: hash[:]},
 	})
 	require.NoError(t, err)
 
@@ -52,7 +52,7 @@ func TestStoppedReaderCannotHoldTheEndOfItsStream(t *testing.T) {
 	// does, and returns the response without reading any of its body.
 	subscribe := func(id string, window int) *http.Response {
 		req, err := http.NewRequestWithContext(
-			t.Context(), http.MethodPost, h.http.URL+worldv2connect.SessionServiceSubscribeProcedure,
+			t.Context(), http.MethodPost, h.http.URL+worldv3connect.SessionServiceSubscribeProcedure,
 			bytes.NewReader(request),
 		)
 		require.NoError(t, err)

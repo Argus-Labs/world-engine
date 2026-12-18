@@ -56,7 +56,9 @@ func TestNearbyUsesACircleAndReindexesAfterSameTickRestore(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, distance := range []int64{4, 5, 4} {
-		require.NoError(t, world.Set(w.shard, freeRoot, Pub{N: distance}))
+		require.NoError(t, w.shard.Do(func(*world.Context) {
+			w.game.Pub.Set(freeRoot, Pub{N: distance})
+		}))
 		w.builder.Resync()
 
 		set := filter.Visible(alice)
@@ -80,7 +82,9 @@ func TestNearbyRebuildsWhenAllViewersLeftBeforeARestore(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	filter := sync.Nearby(5, func(row Pub) (float64, float64) { return float64(row.N), 0 })(w.shard)
-	require.NoError(t, world.Set(w.shard, freeRoot, Pub{N: 2}))
+	require.NoError(t, w.shard.Do(func(*world.Context) {
+		w.game.Pub.Set(freeRoot, Pub{N: 2})
+	}))
 	w.builder.Resync()
 	id, err := w.builder.Connect(alice, filter)
 	require.NoError(t, err)
@@ -88,7 +92,9 @@ func TestNearbyRebuildsWhenAllViewersLeftBeforeARestore(t *testing.T) {
 	before := filter.Visible(alice)
 	require.True(t, before.Has(freeRoot))
 	require.NoError(t, w.builder.Disconnect(id))
-	require.NoError(t, world.Set(w.shard, freeRoot, Pub{N: 15}))
+	require.NoError(t, w.shard.Do(func(*world.Context) {
+		w.game.Pub.Set(freeRoot, Pub{N: 15})
+	}))
 	w.builder.Resync()
 	_, err = w.builder.Connect(alice, filter)
 	require.NoError(t, err)

@@ -80,30 +80,30 @@ type Options struct {
 	Authenticator Authenticator
 	// StreamEpoch is the stream epoch sessions are told in the ServerHello.
 	StreamEpoch uint64
-	// History names the journal the shard's sequence spaces are numbered in: the number a host
-	// draws when it starts a journal from nothing. It is part of every reconnect token, so that
-	// the token of a journal that was wiped and started again names no space of the new one.
-	// Zero is for a shard with no journal: the server then draws a number of its own, so that no
-	// token of one process means anything to the next, which remembers nothing.
+	// History names the durable store the shard's sequence spaces are numbered in: the number a
+	// host draws when it initializes a shard's storage from nothing. It is part of every
+	// reconnect token, so that the token of a store that was wiped and started again names no
+	// space of the new one. Zero is for an ephemeral shard: the server then draws a number of
+	// its own, so that no token of one process means anything to the next, which remembers nothing.
 	History uint64
-	// Memory is what the server remembers of its clients' commands. A host whose journal has
-	// recovered the shard passes the memory it rebuilt meanwhile, and the server takes it over.
-	// Nil means an empty one.
+	// Memory is what the server remembers of its clients' commands. A host that restored a
+	// snapshot passes the memory it restored (and seeded with any halted commands via
+	// [Memory.Poison]), and the server takes it over. Nil means an empty one.
 	Memory *Memory
 	// ReserveSpaces returns a block of sequence space numbers, first to first+count-1, that no
-	// earlier call has returned, in this process or in any before it on the same journal: a host
-	// records the end of the block durably before it returns. The block starts at from or above
-	// it: from is one more than the highest number Memory held when the server was made, which a
-	// host whose record of the numbers is older than its journal would otherwise hand out again.
-	// The server calls ReserveSpaces when it starts and whenever a block is used up, from the
-	// handler of the session that needs a number, never from the tick loop. Nil means the numbers
-	// are counted in memory, from above the highest Memory holds, which is right for a shard
-	// whose memory does not outlive the process.
+	// earlier call has returned, in this process or in any before it on the same durable store:
+	// a host records the end of the block durably before it returns. The block starts at from or
+	// above it: from is one more than the highest number Memory held when the server was made,
+	// which a host whose record of the numbers is older than its snapshot would otherwise hand
+	// out again. The server calls ReserveSpaces when it starts and whenever a block is used up,
+	// from the handler of the session that needs a number, never from the tick loop. Nil means
+	// the numbers are counted in memory, from above the highest Memory holds, which is right for
+	// an ephemeral shard whose memory does not outlive the process.
 	ReserveSpaces func(from uint32) (first, count uint32, err error)
 	// TickRate is the shard's tick rate, which sessions are told and the rate limit is counted in.
 	TickRate int
-	// Notices makes the server feed the shard the session signals of [Module]. Set it when the
-	// shard's manifest includes the module: see HasModule.
+	// Notices makes the server feed the shard the session signals of [NewSignals] / [NewRoster].
+	// Set it when the shard's schema declares them: see [HasSignals].
 	Notices bool
 	// Interest returns the interest of an identity's sessions. Nil means every session sees the
 	// whole shard.
@@ -236,12 +236,12 @@ func (o *Options) normalize() error {
 		o.Memory = NewMemory(o.DedupeWindow)
 	}
 
-	// A server that was given no history has no journal behind it, and what it remembers ends
-	// with the process. Its tokens must end with it too: a number that started at 1 again in the
-	// next process would name a space there to a client that kept it from this one.
-	journaled := o.History != 0
+	// A server that was given no history has no durable store behind it, and what it remembers
+	// ends with the process. Its tokens must end with it too: a number that started at 1 again
+	// in the next process would name a space there to a client that kept it from this one.
+	durable := o.History != 0
 
-	if !journaled {
+	if !durable {
 		o.History = processHistory()
 	}
 
@@ -250,11 +250,11 @@ func (o *Options) normalize() error {
 			o.Memory.window, o.DedupeWindow)
 	}
 
-	// A history is a journal, and a journal's sequence spaces outlive the process: a number that
+	// A history names a durable store whose sequence spaces outlive the process: a number that
 	// was counted again from the memory's highest could be one a client of the process before
-	// still holds the token of, for a space no command of which got into the journal.
-	if journaled && o.ReserveSpaces == nil {
-		return errors.New("transport: Options.History names a journal, whose sequence space numbers " +
+	// still holds the token of, for a space no command of which reached a snapshot.
+	if durable && o.ReserveSpaces == nil {
+		return errors.New("transport: Options.History names a durable store, whose sequence space numbers " +
 			"Options.ReserveSpaces must reserve")
 	}
 
@@ -277,7 +277,7 @@ func orDefault[T int | time.Duration](v, def T) T {
 	return v
 }
 
-// processHistory draws the history of a server with no journal: 64 random bits, and never zero.
+// processHistory draws the history of an ephemeral server: 64 random bits, and never zero.
 func processHistory() uint64 {
 	var raw [8]byte
 

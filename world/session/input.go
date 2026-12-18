@@ -22,28 +22,28 @@ type InputCursor struct {
 // unconfirmed for the next batch. Returning from step consumes the input even
 // when a game rule prevented motion.
 func ApplyInputs[T any](
-	t world.Tick, cursor *InputCursor, window uint32,
-	first uint32, inputs world.List[T], step func(T),
+	tick world.TickNum, cursor *InputCursor, window uint32,
+	first uint32, inputs []T, step func(T),
 ) error {
 	if window == 0 || window > 128 {
 		panic("session: input window must be 1–128 steps")
 	}
 
-	if first == 0 || inputs.Len() == 0 || inputs.Len() > 128 || int64(first)+int64(inputs.Len()-1) > math.MaxUint32 {
+	if first == 0 || len(inputs) == 0 || len(inputs) > 128 || int64(first)+int64(len(inputs)-1) > math.MaxUint32 {
 		return world.Reject("invalid input batch")
 	}
 
 	if cursor.Through == 0 {
 		cursor.Available = window
-		cursor.Refilled = t.Number
-	} else if t.Number > cursor.Refilled {
-		replenished := min(world.TickNum(window), t.Number-cursor.Refilled)
+		cursor.Refilled = tick
+	} else if tick > cursor.Refilled {
+		replenished := min(world.TickNum(window), tick-cursor.Refilled)
 		cursor.Available = min(window, cursor.Available+uint32(replenished))
-		cursor.Refilled = t.Number
+		cursor.Refilled = tick
 	}
 
 	seq := first - 1
-	for _, input := range inputs.All() {
+	for _, input := range inputs {
 		seq++
 		if seq <= cursor.Through {
 			continue

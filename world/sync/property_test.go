@@ -10,16 +10,14 @@ import (
 
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/sync"
-	"github.com/argus-labs/world-engine/world/sync/synctest"
 )
 
 // TestMirrorEqualsVisibleState is the mirror property. Random commands run against a shard with
-// Public, Owner and Private tables, parents and children, SyncEvery tables and resets, while
-// sessions connect, disconnect, reconnect and are sent fresh baselines at random. After every tick
-// every client's mirror, fed only the bytes the builder produced, equals the reference visible
-// state of its viewer; for a SyncEvery table it equals it on flush ticks and for urgent rows, and
-// never holds a value the server did not have. Each client also received exactly the events and
-// replies it is entitled to.
+// Public, Owner and Private tables, parents and children, vars, events of all audiences, and
+// resets, while sessions connect, disconnect, reconnect and are sent fresh baselines at random.
+// After every tick every client's mirror, fed only the bytes the builder produced, equals the
+// reference visible state of its viewer, and received exactly the events (in exact emission order)
+// and replies it is entitled to.
 func TestMirrorEqualsVisibleState(t *testing.T) {
 	t.Parallel()
 
@@ -53,7 +51,6 @@ type property struct {
 
 	rng     *rand.Rand
 	clients []*client
-	history *syncHistory
 	// dead holds entities that were destroyed, for ops that name an entity that is gone.
 	dead []world.Entity
 }
@@ -64,7 +61,7 @@ func newProperty(t *testing.T, seed uint64) *property {
 	// A small part size makes most baselines span several messages.
 	w := newWorld(t, sync.WithBaselineBytes(96))
 
-	return &property{testWorld: w, rng: rand.New(rand.NewPCG(seed, 0x5eed)), history: newSyncHistory(w)}
+	return &property{testWorld: w, rng: rand.New(rand.NewPCG(seed, 0x5eed))}
 }
 
 // churn changes who is connected, between ticks.
@@ -86,7 +83,7 @@ func (p *property) churn() {
 		// A fresh baseline for a session that stays connected.
 		c := p.clients[p.rng.IntN(len(p.clients))]
 		p.baseline(c)
-		p.history.check(c, nil)
+		p.requireExact(c)
 	case roll < 12:
 		// Everyone leaves; the builder forgets the shard until the next session.
 		for len(p.clients) > 0 {
@@ -105,7 +102,7 @@ func (p *property) join(identity world.Identity) {
 
 	c := p.connect(identity, interest)
 	p.clients = append(p.clients, c)
-	p.history.check(c, nil)
+	p.requireExact(c)
 }
 
 func (p *property) leave(i int) {
@@ -119,7 +116,7 @@ func (p *property) leave(i int) {
 func (p *property) tick() {
 	p.t.Helper()
 
-	var inputs []world.Input
+	var inputs []world.InputItem
 
 	for range p.rng.IntN(4) {
 		in := p.do(owners[p.rng.IntN(len(owners)-1)], p.script()...)
@@ -144,17 +141,6 @@ func (p *property) tick() {
 		p.deliver(frames, p.clients...)
 	}
 
-	p.history.record()
-
-	urgent := map[synctest.Key]struct{}{}
-
-	for _, ch := range result.Changes.Tables {
-		entry, _ := p.catalog.ByType(ch.Entry.Type)
-		for _, e := range ch.Urgent {
-			urgent[synctest.Key{Type: entry.ID, Entity: e}] = struct{}{}
-		}
-	}
-
 	rootsAfter := p.roots()
 
 	for _, c := range p.clients {
@@ -163,8 +149,8 @@ func (p *property) tick() {
 			after = c.interest.compute()
 		}
 
-		p.history.check(c, urgent)
-		require.Equal(p.t, expectEvents(result, c, &after, rootsBefore, rootsAfter), gotEvents(c.mirror),
+		p.requireExact(c)
+		require.Equal(p.t, expectEvents(p.testWorld, result, c, &after, rootsBefore, rootsAfter), gotEvents(c.mirror),
 			"events of client %s at tick %d", c.identity, result.Tick)
 		require.Equal(p.t, wantReplies(result, c.identity), c.mirror.Replies(),
 			"replies of client %s at tick %d", c.identity, result.Tick)

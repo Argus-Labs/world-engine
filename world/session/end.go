@@ -6,7 +6,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world/sync"
 )
 
@@ -36,7 +36,7 @@ const (
 	// deadline passed, or the client closed it. A new stream may be opened.
 	EndClosed StreamEnd = iota + 1
 	// EndUnavailable is a stream the shard ended and that may be opened again at once: the client
-	// fell behind, the shard's journal did, or the shard is stopping ("unavailable").
+	// fell behind or the shard is stopping ("unavailable").
 	EndUnavailable
 	// EndSuperseded is a stream the shard ended because a newer session of the same identity
 	// replaced it ("aborted"). The client must not open a new stream by itself for this reason:
@@ -77,7 +77,7 @@ func (e StreamEnd) MayReconnect() bool {
 // whatever the stream then ended with: [EndOf] reads the reason and nothing else of the error.
 type GoodbyeError struct {
 	// Reason is the shard's reason, and Message its words for it, for a log.
-	Reason  worldv2.GoodbyeReason
+	Reason  worldv3.GoodbyeReason
 	Message string
 	// Err is what the stream ended with after the goodbye: the status of the RPC as a Connect
 	// error, or whatever the transport made of a stream that broke first. It says nothing about
@@ -100,19 +100,17 @@ func (e *GoodbyeError) End() StreamEnd {
 }
 
 // goodbyeName names a reason for a log: "replaced", or the number of one this build does not know.
-func goodbyeName(reason worldv2.GoodbyeReason) string {
+func goodbyeName(reason worldv3.GoodbyeReason) string {
 	switch reason {
-	case worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
+	case worldv3.GoodbyeReason_GOODBYE_REASON_REPLACED:
 		return "replaced"
-	case worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED:
+	case worldv3.GoodbyeReason_GOODBYE_REASON_FLOODED:
 		return "flooded"
-	case worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED:
+	case worldv3.GoodbyeReason_GOODBYE_REASON_LAGGED:
 		return "lagged"
-	case worldv2.GoodbyeReason_GOODBYE_REASON_STALLED:
-		return "stalled"
-	case worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
+	case worldv3.GoodbyeReason_GOODBYE_REASON_STOPPING:
 		return "stopping"
-	case worldv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED:
+	case worldv3.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED:
 		return "no reason given"
 	default:
 		return fmt.Sprintf("reason %d", int32(reason))
@@ -122,15 +120,14 @@ func goodbyeName(reason worldv2.GoodbyeReason) string {
 // EndOfGoodbye says what a goodbye with the reason means for a client that wants its session
 // back: the table under "How a stream ends" in FRAME.md. A reason this build does not know is
 // [EndFailed]: the client does not come back by itself.
-func EndOfGoodbye(reason worldv2.GoodbyeReason) StreamEnd {
+func EndOfGoodbye(reason worldv3.GoodbyeReason) StreamEnd {
 	switch reason {
-	case worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
+	case worldv3.GoodbyeReason_GOODBYE_REASON_REPLACED:
 		return EndSuperseded
-	case worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED,
-		worldv2.GoodbyeReason_GOODBYE_REASON_STALLED,
-		worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
+	case worldv3.GoodbyeReason_GOODBYE_REASON_LAGGED,
+		worldv3.GoodbyeReason_GOODBYE_REASON_STOPPING:
 		return EndUnavailable
-	case worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED, worldv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED:
+	case worldv3.GoodbyeReason_GOODBYE_REASON_FLOODED, worldv3.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED:
 		return EndFailed
 	default:
 		// A reason that was added after this build. It is either safe for a client to read as

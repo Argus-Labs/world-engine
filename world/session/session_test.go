@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/session"
 	worldsync "github.com/argus-labs/world-engine/world/sync"
@@ -59,21 +59,20 @@ func TestSessionHandshakeBaselineAndFrames(t *testing.T) {
 
 	ok := alice.repliesTo(1)
 	require.Len(t, ok, 1)
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_OK, ok[0].Code)
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_OK, ok[0].Code)
 
 	rejected := alice.repliesTo(2)
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_REJECTED, rejected[0].Code)
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_REJECTED, rejected[0].Code)
 	assert.Equal(t, "negative", rejected[0].Message)
 
 	alice.with(func() {
 		assert.Zero(t, alice.mirror.Gaps(), "a session gets a frame for every tick")
 
-		clock, _ := worldsync.GetSingleton[Clock](alice.mirror)
+		clock, _ := worldsync.GetVar[Clock](alice.mirror)
 		assert.Equal(t, uint64(alice.mirror.Tick()), clock.Ticks)
 
-		applied, _ := worldsync.GetSingleton[Applied](alice.mirror)
-		runs, _ := applied.Runs.Get(42)
-		assert.Equal(t, uint32(1), runs)
+		applied, _ := worldsync.GetVar[Applied](alice.mirror)
+		assert.Equal(t, uint32(1), applied.Runs[42])
 		assert.Equal(t, 1, worldsync.Len[Note](alice.mirror), "the owner sees its own row")
 	})
 
@@ -553,7 +552,7 @@ func TestCommandRunsOnceAcrossReconnects(t *testing.T) {
 
 	replayed := second.repliesTo(1)
 	require.Len(t, replayed, 1)
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_OK, replayed[0].Code)
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_OK, replayed[0].Code)
 
 	// A command whose session ends before its tick still runs, once. Its reply reaches the next
 	// session when that one asks.
@@ -570,12 +569,11 @@ func TestCommandRunsOnceAcrossReconnects(t *testing.T) {
 	require.Len(t, third.repliesTo(2), 1)
 
 	h.mu.Lock()
-	applied, _ := world.GetSingleton[Applied](h.shard)
+	applied := h.game.Applied.Get()
 	h.mu.Unlock()
 
 	for _, value := range []int64{5, 6} {
-		runs, _ := applied.Runs.Get(value)
-		assert.Equal(t, uint32(1), runs, "command with value %d", value)
+		assert.Equal(t, uint32(1), applied.Runs[value], "command with value %d", value)
 	}
 }
 
@@ -633,12 +631,11 @@ func TestRepeatFromASessionThatWasReplaced(t *testing.T) {
 	assert.Equal(t, uint64(1), h.srv.Stats().Replayed)
 
 	h.mu.Lock()
-	applied, _ := world.GetSingleton[Applied](h.shard)
+	applied := h.game.Applied.Get()
 	h.mu.Unlock()
 
 	for _, value := range []int64{5, 6} {
-		runs, _ := applied.Runs.Get(value)
-		assert.Equal(t, uint32(1), runs, "command with value %d", value)
+		assert.Equal(t, uint32(1), applied.Runs[value], "command with value %d", value)
 	}
 }
 
@@ -659,10 +656,10 @@ func TestCommandRefusedByTheTransport(t *testing.T) {
 	awaitStats(t, h, func(s session.Stats) bool { return s.Unknown == 2 && s.Malformed == 2 })
 	c.awaitTick(h.tick())
 
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_UNKNOWN, c.repliesTo(1)[0].Code)
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_MALFORMED, c.repliesTo(2)[0].Code)
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_MALFORMED, c.repliesTo(0)[0].Code)
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_UNKNOWN, c.repliesTo(3)[0].Code)
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_UNKNOWN, c.repliesTo(1)[0].Code)
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_MALFORMED, c.repliesTo(2)[0].Code)
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_MALFORMED, c.repliesTo(0)[0].Code)
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_UNKNOWN, c.repliesTo(3)[0].Code)
 	assert.Zero(t, h.srv.Stats().Admitted)
 
 	// The number is spent: a valid command under it does not run.
@@ -677,7 +674,7 @@ func TestCommandRefusedByTheTransport(t *testing.T) {
 	next.put(1, 9)
 	awaitStats(t, h, func(s session.Stats) bool { return s.Replayed == 1 })
 	next.awaitTick(h.tick())
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_UNKNOWN, next.repliesTo(1)[0].Code)
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_UNKNOWN, next.repliesTo(1)[0].Code)
 }
 
 // TestCommandRateLimit: an identity over its budget has its commands answered by the transport,
@@ -704,16 +701,16 @@ func TestCommandRateLimit(t *testing.T) {
 	bob.awaitTick(ran)
 
 	for seq := uint64(1); seq <= 3; seq++ {
-		assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_OK, alice.repliesTo(seq)[0].Code, "seq %d", seq)
+		assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_OK, alice.repliesTo(seq)[0].Code, "seq %d", seq)
 	}
 
 	for seq := uint64(4); seq <= 5; seq++ {
 		reply := alice.repliesTo(seq)[0]
-		assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_THROTTLED, reply.Code, "seq %d", seq)
+		assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_THROTTLED, reply.Code, "seq %d", seq)
 		assert.Contains(t, reply.Message, "rate limit")
 	}
 
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_OK, bob.repliesTo(1)[0].Code)
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_OK, bob.repliesTo(1)[0].Code)
 
 	// A throttled command did not run, and its number is spent: the same number again is a repeat,
 	// which this session has had its answer to, and the command goes again under a new number once
@@ -724,11 +721,11 @@ func TestCommandRateLimit(t *testing.T) {
 	require.Len(t, alice.repliesTo(4), 1)
 
 	h.mu.Lock()
-	applied, _ := world.GetSingleton[Applied](h.shard)
+	applied := h.game.Applied.Get()
 	h.mu.Unlock()
 
 	for value := int64(1); value <= 5; value++ {
-		runs, _ := applied.Runs.Get(value)
+		runs := applied.Runs[value]
 		assert.Equal(t, value <= 3, runs == 1, "command with value %d ran %d times", value, runs)
 	}
 }
@@ -759,18 +756,18 @@ func TestSubscribeAndSendOverGRPC(t *testing.T) {
 	h.tick()
 
 	httpClient := &http.Client{Transport: h2cTransport(t, 0)}
-	client := worldv2connect.NewSessionServiceClient(httpClient, h.http.URL, connect.WithGRPC())
+	client := worldv3connect.NewSessionServiceClient(httpClient, h.http.URL, connect.WithGRPC())
 
 	// No session yet: there is nothing to send into.
-	send := connect.NewRequest(&worldv2.SendRequest{Commands: []*worldv2.Command{{Seq: 1, TypeId: h.putID}}})
+	send := connect.NewRequest(&worldv3.SendRequest{Commands: []*worldv3.Command{{Seq: 1, TypeId: h.putID}}})
 	send.Header().Set(session.DevPlayerIDHeader, "carol")
 
 	_, err := client.Send(t.Context(), send)
 	requireCode(t, connect.CodeFailedPrecondition, err)
 
 	hash := h.catalog.SchemaHash()
-	subscribe := connect.NewRequest(&worldv2.SubscribeRequest{
-		Hello: &worldv2.ClientHello{ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:]},
+	subscribe := connect.NewRequest(&worldv3.SubscribeRequest{
+		Hello: &worldv3.ClientHello{ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:]},
 	})
 	subscribe.Header().Set(session.DevPlayerIDHeader, "carol")
 
@@ -780,7 +777,7 @@ func TestSubscribeAndSendOverGRPC(t *testing.T) {
 	stream, err := client.Subscribe(ctx, subscribe)
 	require.NoError(t, err)
 
-	messages := make(chan *worldv2.ServerMessage, 64)
+	messages := make(chan *worldv3.ServerMessage, 64)
 
 	go func() {
 		defer close(messages)
@@ -793,14 +790,14 @@ func TestSubscribeAndSendOverGRPC(t *testing.T) {
 	h.tick()
 
 	hello := nextMessage(t, messages)
-	require.Equal(t, worldv2.HelloStatus_HELLO_STATUS_OK, hello.GetHello().GetStatus())
+	require.Equal(t, worldv3.HelloStatus_HELLO_STATUS_OK, hello.GetHello().GetStatus())
 	assert.Equal(t, uint64(77), hello.GetHello().GetStreamEpoch())
 	require.NotNil(t, nextMessage(t, messages).GetBaseline())
 
 	codec, err := wire.CodecFor[Put](h.catalog)
 	require.NoError(t, err)
 
-	send = connect.NewRequest(&worldv2.SendRequest{Commands: []*worldv2.Command{
+	send = connect.NewRequest(&worldv3.SendRequest{Commands: []*worldv3.Command{
 		{Seq: 1, TypeId: h.putID, Payload: codec.Append(nil, &Put{Value: 3})},
 		{Seq: 2, TypeId: h.putID, Payload: codec.Append(nil, &Put{Value: -3})},
 	}})
@@ -811,23 +808,23 @@ func TestSubscribeAndSendOverGRPC(t *testing.T) {
 
 	h.tick()
 
-	var replies []*worldv2.Reply
+	var replies []*worldv3.Reply
 	for len(replies) < 2 {
 		replies = append(replies, nextMessage(t, messages).GetTick().GetReplies()...)
 	}
 
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_OK, replies[0].GetCode())
-	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_REJECTED, replies[1].GetCode())
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_OK, replies[0].GetCode())
+	assert.Equal(t, worldv3.ReplyCode_REPLY_CODE_REJECTED, replies[1].GetCode())
 
 	// An empty Send is refused by the validating interceptor.
-	empty := connect.NewRequest(&worldv2.SendRequest{})
+	empty := connect.NewRequest(&worldv3.SendRequest{})
 	empty.Header().Set(session.DevPlayerIDHeader, "carol")
 
 	_, err = client.Send(t.Context(), empty)
 	requireCode(t, connect.CodeInvalidArgument, err)
 }
 
-func nextMessage(t *testing.T, messages <-chan *worldv2.ServerMessage) *worldv2.ServerMessage {
+func nextMessage(t *testing.T, messages <-chan *worldv3.ServerMessage) *worldv3.ServerMessage {
 	t.Helper()
 
 	select {
@@ -842,9 +839,8 @@ func nextMessage(t *testing.T, messages <-chan *worldv2.ServerMessage) *worldv2.
 	}
 }
 
-// TestSessionSignalsReachTheShard: a game that adds the module is told, as inputs of the tick
-// that follows, when the host started and when an identity gained or lost its session. A
-// replacement is neither.
+// TestSessionSignalsReachTheShard: a game that registers session signals is told, as inputs of
+// the tick that follows, when an identity gained or lost its session. A replacement is neither.
 func TestSessionSignalsReachTheShard(t *testing.T) {
 	t.Parallel()
 
@@ -858,30 +854,20 @@ func TestSessionSignalsReachTheShard(t *testing.T) {
 	bob := h.open("bob", clientOptions{}).join()
 	bob.cancel()
 
-	want := []string{"started", "+p:alice", "+p:bob", "-p:bob"}
+	want := []string{"+p:alice", "+p:bob", "-p:bob"}
 
 	require.Eventually(t, func() bool {
 		h.tick()
 
 		h.mu.Lock()
-		seen, _ := world.GetSingleton[Seen](h.shard)
+		seen := h.game.Seen.Get()
 		h.mu.Unlock()
 
-		return slices.Equal(slices.Collect(values(seen.Log)), want)
+		return slices.Equal(seen.Log, want)
 	}, 10*time.Second, time.Millisecond)
 
 	assert.True(t, second.open())
-	assert.Equal(t, uint64(4), h.srv.Stats().Notices)
-}
-
-func values[T any](list world.List[T]) func(yield func(T) bool) {
-	return func(yield func(T) bool) {
-		for _, v := range list.All() {
-			if !yield(v) {
-				return
-			}
-		}
-	}
+	assert.Equal(t, uint64(3), h.srv.Stats().Notices)
 }
 
 // TestSessionAttachesWhilePaused: a shard that is not ticking still accepts sessions and gives

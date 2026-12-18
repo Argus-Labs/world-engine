@@ -18,8 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/session"
 )
@@ -60,10 +60,10 @@ func enveloped(t *testing.T, msg proto.Message) []byte {
 }
 
 // freshHello is the hello of a client that has just started.
-func freshHello(h *harness) *worldv2.ClientHello {
+func freshHello(h *harness) *worldv3.ClientHello {
 	hash := h.catalog.SchemaHash()
 
-	return &worldv2.ClientHello{ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:], ReconnectToken: []byte{}}
+	return &worldv3.ClientHello{ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:], ReconnectToken: []byte{}}
 }
 
 // refusedCalls returns the three RPCs of the session service, each in gRPC and in the Connect
@@ -72,19 +72,19 @@ func refusedCalls(t *testing.T, h *harness) map[string]refusedCall {
 	t.Helper()
 
 	hello := freshHello(h)
-	open := enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}})
-	subscribe := enveloped(t, &worldv2.SubscribeRequest{Hello: hello})
+	open := enveloped(t, &worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Hello{Hello: hello}})
+	subscribe := enveloped(t, &worldv3.SubscribeRequest{Hello: hello})
 
-	sendMessage := &worldv2.SendRequest{Commands: []*worldv2.Command{{Seq: 1, TypeId: h.putID}}}
+	sendMessage := &worldv3.SendRequest{Commands: []*worldv3.Command{{Seq: 1, TypeId: h.putID}}}
 	send := enveloped(t, sendMessage)
 
 	sendPlain, err := proto.Marshal(sendMessage)
 	require.NoError(t, err)
 
 	const (
-		openPath      = worldv2connect.SessionServiceOpenProcedure
-		subscribePath = worldv2connect.SessionServiceSubscribeProcedure
-		sendPath      = worldv2connect.SessionServiceSendProcedure
+		openPath      = worldv3connect.SessionServiceOpenProcedure
+		subscribePath = worldv3connect.SessionServiceSubscribeProcedure
+		sendPath      = worldv3connect.SessionServiceSendProcedure
 	)
 
 	calls := make(map[string]refusedCall)
@@ -201,13 +201,13 @@ func TestANamedCallerIsTurnedAwayAfterItsRequestToo(t *testing.T) {
 	other := freshHello(h)
 	other.ProtocolEpoch++
 
-	command := &worldv2.Command{Seq: 1, TypeId: h.putID}
-	hello := &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: freshHello(h)}}
+	command := &worldv3.Command{Seq: 1, TypeId: h.putID}
+	hello := &worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Hello{Hello: freshHello(h)}}
 
 	const (
-		openPath      = worldv2connect.SessionServiceOpenProcedure
-		subscribePath = worldv2connect.SessionServiceSubscribeProcedure
-		sendPath      = worldv2connect.SessionServiceSendProcedure
+		openPath      = worldv3connect.SessionServiceOpenProcedure
+		subscribePath = worldv3connect.SessionServiceSubscribeProcedure
+		sendPath      = worldv3connect.SessionServiceSendProcedure
 	)
 
 	for i, tc := range []struct {
@@ -222,31 +222,31 @@ func TestANamedCallerIsTurnedAwayAfterItsRequestToo(t *testing.T) {
 	}{
 		{
 			name: "open/the first message is not a hello", path: openPath, contentType: grpcContent, handled: true,
-			message: &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{Command: command}},
+			message: &worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Command{Command: command}},
 		},
 		{
 			name: "open/another protocol epoch", path: openPath, contentType: grpcContent, handled: true,
-			message: &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: other}},
+			message: &worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Hello{Hello: other}},
 		},
 		{
 			name: "subscribe/another protocol epoch", path: subscribePath, contentType: grpcContent, handled: true,
-			whole: true, message: &worldv2.SubscribeRequest{Hello: other},
+			whole: true, message: &worldv3.SubscribeRequest{Hello: other},
 		},
 		{
 			name: "subscribe/no hello", path: subscribePath, contentType: grpcContent, handled: true,
-			whole: true, message: &worldv2.SubscribeRequest{},
+			whole: true, message: &worldv3.SubscribeRequest{},
 		},
 		{
 			name: "send/no session", path: sendPath, contentType: grpcContent, handled: true,
-			whole: true, message: &worldv2.SendRequest{Commands: []*worldv2.Command{command}},
+			whole: true, message: &worldv3.SendRequest{Commands: []*worldv3.Command{command}},
 		},
 		{
 			name: "a procedure the service does not have", contentType: grpcContent, message: hello,
-			path: "/" + worldv2connect.SessionServiceName + "/Elsewhere",
+			path: "/" + worldv3connect.SessionServiceName + "/Elsewhere",
 		},
 		{
 			name: "a path nothing is mounted at", contentType: grpcContent, message: hello,
-			path: "/worldengine.world.v2.ElsewhereService/Open",
+			path: "/worldengine.world.v3.ElsewhereService/Open",
 		},
 		{
 			name: "a content type Connect does not take", contentType: "text/plain", message: hello,
@@ -450,7 +450,7 @@ func TestRefusalReadsNoMoreThanItsBound(t *testing.T) {
 	}()
 
 	req, err := http.NewRequestWithContext(
-		t.Context(), http.MethodPost, h.http.URL+worldv2connect.SessionServiceSendProcedure, body,
+		t.Context(), http.MethodPost, h.http.URL+worldv3connect.SessionServiceSendProcedure, body,
 	)
 	require.NoError(t, err)
 
@@ -496,7 +496,7 @@ func TestRefusalLeavesAnHTTP1ConnectionUsable(t *testing.T) {
 	tr := &http.Transport{MaxConnsPerHost: 1, MaxIdleConnsPerHost: 1}
 	defer tr.CloseIdleConnections()
 
-	client := worldv2connect.NewSessionServiceClient(&http.Client{Transport: tr}, h.http.URL)
+	client := worldv3connect.NewSessionServiceClient(&http.Client{Transport: tr}, h.http.URL)
 
 	// reused says, for each call, whether its request went out on a connection that was there.
 	var (
@@ -515,14 +515,14 @@ func TestRefusalLeavesAnHTTP1ConnectionUsable(t *testing.T) {
 		})
 	}
 
-	_, err := client.Send(traced(), connect.NewRequest(&worldv2.SendRequest{
-		Commands: []*worldv2.Command{{Seq: 1, TypeId: h.putID}},
+	_, err := client.Send(traced(), connect.NewRequest(&worldv3.SendRequest{
+		Commands: []*worldv3.Command{{Seq: 1, TypeId: h.putID}},
 	}))
 	requireCode(t, connect.CodeUnauthenticated, err)
 
 	refused := time.Now()
 
-	subscribe := connect.NewRequest(&worldv2.SubscribeRequest{Hello: freshHello(h)})
+	subscribe := connect.NewRequest(&worldv3.SubscribeRequest{Hello: freshHello(h)})
 	subscribe.Header().Set(session.DevPlayerIDHeader, "carol")
 
 	ctx, cancel := context.WithCancel(traced())

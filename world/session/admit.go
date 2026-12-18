@@ -6,7 +6,7 @@ import (
 	"time"
 	"unsafe"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
@@ -131,8 +131,8 @@ type tickSide struct {
 	staged   []stagedInput
 	inflight []stagedInput
 	types    map[uint32]*commandType
-	// shared indexes public bodies by their last byte during Publish.
-	shared map[*byte][]byte
+	// shared indexes shared backing arrays by their capacity-end byte during Publish.
+	shared map[*byte]sharedSpan
 	// expired is reused by sweep to pre-filter idle identities before locking srv.mu.
 	expired []world.Identity
 	polls   uint64
@@ -144,9 +144,17 @@ type tickSide struct {
 	hasSettled bool
 }
 
+// CommandSeq identifies one admitted player command: its sender, sequence space and
+// client-assigned sequence number.
+type CommandSeq struct {
+	Identity world.Identity
+	Space    uint64
+	Seq      uint64
+}
+
 // stagedInput is one input waiting for a tick, with what its reply is recorded under.
 type stagedInput struct {
-	input world.Input
+	input world.InputItem
 	// from is the command's sender, or nil for a session signal, and space the sequence space its
 	// number was counted in.
 	from  *sender
@@ -225,7 +233,7 @@ type answer struct {
 	// to is the serial of the last session the transport queued the reply for: the one it made
 	// the answer for, or the one it sent the answer to again. Zero when it queued it for none.
 	to      uint64
-	code    worldv2.ReplyCode
+	code    worldv3.ReplyCode
 	message string
 }
 
@@ -246,7 +254,7 @@ func (t *tickSide) init(srv *Server) {
 	t.bySyncID = make(map[sync.SessionID]*session)
 	t.mem = srv.opts.Memory
 	t.types = make(map[uint32]*commandType)
-	t.shared = make(map[*byte][]byte)
+	t.shared = make(map[*byte]sharedSpan)
 
 	entries := srv.opts.Catalog.Entries()
 	for i := range entries {
@@ -259,14 +267,10 @@ func (t *tickSide) init(srv *Server) {
 		t.refill = srv.opts.CommandRate / float64(srv.opts.TickRate)
 	}
 
-	// What a recovery brought back is of identities that have no session yet: each has its whole
-	// budget, and is forgotten like any other if it stays away.
+	// What a snapshot restore brought back is of identities that have no session yet: each has
+	// its whole budget, and is forgotten like any other if it stays away.
 	for _, st := range t.mem.senders {
 		st.tokens, st.refilled, st.idle = float64(srv.opts.CommandBurst), 0, 1
-	}
-
-	if srv.opts.Notices {
-		t.notice(&Started{StreamEpoch: srv.opts.StreamEpoch})
 	}
 }
 
@@ -369,7 +373,7 @@ func (t *tickSide) attach(sess *session, now time.Time) {
 		t.notice(&Connected{Identity: sess.identity})
 	}
 
-	// The baseline and subsequent frames can be ahead of the journal.
+	// The baseline and subsequent frames do not wait for a snapshot write.
 	for _, part := range parts {
 		t.srv.stats.frameBytes.Add(uint64(len(part)))
 		sess.enqueue(Message{Data: part}, now, queueOpening)
@@ -410,7 +414,7 @@ func (t *tickSide) notice(body any) {
 		return
 	}
 
-	t.staged = append(t.staged, stagedInput{input: world.Input{Sender: world.HostIdentity, Body: body}})
+	t.staged = append(t.staged, stagedInput{input: world.InputItem{Sender: world.HostIdentity, Body: body}})
 }
 
 func (t *tickSide) sender(id world.Identity) *sender {
@@ -482,14 +486,13 @@ func (t *tickSide) admit(a *arrival) {
 	}
 
 	// A number that cannot be counted: zero is no number, and one above MaxSeq does not fit beside
-	// its sequence space in the number the shard, and with it the journal, is handed. Nothing is
-	// remembered of either.
+	// its sequence space in the sealed number handed to the shard. Nothing is remembered of either.
 	if a.seq == 0 || a.seq > MaxSeq {
 		a.sess.pending.Add(-1)
 		stats.malformed.Add(1)
 
 		if live := t.live[st.identity]; live != nil {
-			t.send(live, a.seq, worldv2.ReplyCode_REPLY_CODE_MALFORMED, messageNoSeq)
+			t.send(live, a.seq, worldv3.ReplyCode_REPLY_CODE_MALFORMED, messageNoSeq)
 		}
 
 		return
@@ -518,7 +521,7 @@ func (t *tickSide) admit(a *arrival) {
 	st.high = max(st.high, a.seq)
 
 	code, message := t.stage(a, st)
-	if code == worldv2.ReplyCode_REPLY_CODE_UNSPECIFIED {
+	if code == worldv3.ReplyCode_REPLY_CODE_UNSPECIFIED {
 		stats.admitted.Add(1)
 
 		return
@@ -530,20 +533,20 @@ func (t *tickSide) admit(a *arrival) {
 
 // stage decodes a command and stages it. It returns the code and message of the reply when the
 // command is refused instead.
-func (t *tickSide) stage(a *arrival, st *sender) (worldv2.ReplyCode, string) {
+func (t *tickSide) stage(a *arrival, st *sender) (worldv3.ReplyCode, string) {
 	stats := &t.srv.stats
 
 	if t.refill > 0 && !st.spend(t.polls, t.refill, float64(t.srv.opts.CommandBurst)) {
 		stats.rateLimited.Add(1)
 
-		return worldv2.ReplyCode_REPLY_CODE_THROTTLED, messageRateLimited
+		return worldv3.ReplyCode_REPLY_CODE_THROTTLED, messageRateLimited
 	}
 
 	typ, ok := t.types[a.typeID]
 	if !ok {
 		stats.unknown.Add(1)
 
-		return worldv2.ReplyCode_REPLY_CODE_UNKNOWN, messageUnknown
+		return worldv3.ReplyCode_REPLY_CODE_UNKNOWN, messageUnknown
 	}
 
 	body := typ.take()
@@ -552,20 +555,20 @@ func (t *tickSide) stage(a *arrival, st *sender) (worldv2.ReplyCode, string) {
 
 		stats.malformed.Add(1)
 
-		return worldv2.ReplyCode_REPLY_CODE_MALFORMED, messageMalformed
+		return worldv3.ReplyCode_REPLY_CODE_MALFORMED, messageMalformed
 	}
 
 	t.staged = append(t.staged, stagedInput{
-		input: world.Input{Sender: st.identity, Seq: seal(st.space, a.seq), Body: body.boxed},
+		input: world.InputItem{Sender: st.identity, Seq: seal(st.space, a.seq), Body: body.boxed},
 		from:  st, space: st.space, sess: a.sess, body: body, typ: typ,
 	})
 
-	return worldv2.ReplyCode_REPLY_CODE_UNSPECIFIED, ""
+	return worldv3.ReplyCode_REPLY_CODE_UNSPECIFIED, ""
 }
 
 // reply answers a command the transport refused, to the identity's session, and remembers the
 // answer.
-func (t *tickSide) reply(st *sender, seq uint64, code worldv2.ReplyCode, message string) {
+func (t *tickSide) reply(st *sender, seq uint64, code worldv3.ReplyCode, message string) {
 	live := t.live[st.identity]
 
 	var to uint64
@@ -585,11 +588,11 @@ func (t *tickSide) reply(st *sender, seq uint64, code worldv2.ReplyCode, message
 // window belongs to a newer one: a client that sends the command again is told the same again.
 func (t *tickSide) expire(st *sender, a *arrival) {
 	if live := t.live[st.identity]; live != nil && live == a.sess {
-		t.send(live, a.seq, worldv2.ReplyCode_REPLY_CODE_EXPIRED, messageExpired)
+		t.send(live, a.seq, worldv3.ReplyCode_REPLY_CODE_EXPIRED, messageExpired)
 	}
 }
 
-func (t *tickSide) send(sess *session, seq uint64, code worldv2.ReplyCode, message string) {
+func (t *tickSide) send(sess *session, seq uint64, code worldv3.ReplyCode, message string) {
 	if !sess.attached {
 		return
 	}
@@ -699,10 +702,9 @@ func (t *tickSide) sweep() {
 // the admitted commands and, for a shard that takes them, the session signals. The tick loop
 // calls it once for every tick it runs, and Committed after the tick.
 //
-// A command's Seq is not its client's number alone: above it is the sequence space the number is
-// counted in, which is how a journal that logs the input keeps the space with it. See Memory.
+// A command's Seq carries its sequence space above the client's own number. See [Memory].
 // Committed puts the client's number back in the reply.
-func (s *Server) Inputs(dst []world.Input) []world.Input {
+func (s *Server) Inputs(dst []world.InputItem) []world.InputItem {
 	t := &s.tick
 
 	for i := range t.staged {
@@ -719,6 +721,34 @@ func (s *Server) Inputs(dst []world.Input) []world.Input {
 	t.staged, t.inflight = t.inflight[:0], t.staged
 
 	return dst
+}
+
+// InFlight returns the player commands currently admitted for the running tick (between [Server.Inputs]
+// and [Server.Committed]), excluding host session signals. A host calls this if World.Tick panics
+// so it can record the fatal tick's commands in its halt record and poison them on restart via
+// [Memory.Poison].
+func (s *Server) InFlight() []CommandSeq {
+	t := &s.tick
+	if len(t.inflight) == 0 {
+		return nil
+	}
+
+	out := make([]CommandSeq, 0, len(t.inflight))
+	for i := range t.inflight {
+		in := &t.inflight[i]
+		if in.from == nil {
+			continue
+		}
+
+		space, seq := unseal(in.input.Seq)
+		out = append(out, CommandSeq{
+			Identity: in.input.Sender,
+			Space:    uint64(space),
+			Seq:      seq,
+		})
+	}
+
+	return out
 }
 
 // Committed takes the replies of the tick that ran the inputs of the last Inputs call: replies

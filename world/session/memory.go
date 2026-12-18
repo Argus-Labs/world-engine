@@ -7,13 +7,12 @@ import (
 	"fmt"
 	"slices"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
-	worldsync "github.com/argus-labs/world-engine/world/sync"
 )
 
-// MaxSeq is the highest sequence number a command may have. A command is handed to the shard, and
-// so logged by a journal, under a number that carries its sequence space above it: see [Memory].
+// MaxSeq is the highest sequence number a command may have. A command is handed to the shard
+// under a number that carries its sequence space above it: see [Memory].
 const MaxSeq = 1<<seqBits - 1
 
 // MaxSpace is the highest number a sequence space may have.
@@ -45,10 +44,9 @@ func unseal(sealed uint64) (uint32, uint64) {
 	return uint32((sealed &^ sealedBit) >> seqBits), sealed & MaxSeq
 }
 
-// remembered reports whether an identity's commands are remembered across a restart. The log
-// holds the inputs of sessions and of links side by side, and tells them apart by their sender:
-// the host's own inputs and the ones a link brings from another shard carry sequence numbers that
-// mean something else.
+// remembered reports whether an identity's commands are remembered across a restart. The host's
+// own inputs and the ones a link brings from another shard carry sequence numbers that mean
+// something else.
 func remembered(id world.Identity) bool {
 	if id == "" || id.IsHost() {
 		return false
@@ -69,34 +67,23 @@ const memoryVersion = 1
 // sequence space its numbers are counted in, and its most recent numbers with the replies they
 // were given. It is what makes a command run at most once however often its client sends it.
 //
-// The memory is a function of the ticks the shard ran, so it can outlive the process, the way an
-// applied-record of messages between shards does: it is stored with every snapshot of the shard,
-// and the ticks a recovery runs again bring it forward. A host with a journal makes one, gives
-// the journal [Memory.AppendSnapshot] for its snapshots' host section, calls [Memory.Restore] with
-// the section of the snapshot a recovery started from and [Memory.Replay] with every tick it ran
-// again, and then hands the memory to its server ([Options.Memory]). After that it is the
-// server's: only the goroutine that ticks the shard touches it, AppendSnapshot included.
+// The memory is a function of the ticks the shard ran, so it can outlive the process: a host
+// encodes it with [Memory.Encode] or [Memory.AppendEncode] into every snapshot's opaque session
+// memory section, restores it on restart with [Memory.Restore], seeds any fatal-tick commands
+// recorded in its halt record with [Memory.Poison], and then hands the memory to its server
+// ([Options.Memory]). After that it is the server's: only the goroutine that ticks the shard
+// touches it, Encode included.
 //
-// What the log holds of a command is its sender and its number, so the number a command is handed
-// to the shard under carries its sequence space above the client's own number, which is why that
-// one ends at [MaxSeq]. A recovery reads the space back from the reply of every tick it runs
-// again: a command of a space newer than the one it remembers for the identity starts the
-// identity's memory over in that space, as the session that opened the space did in the run that
-// was lost.
-//
-// Only what a tick answered is in a snapshot. A number the transport answered itself, for an
-// identity over its rate limit or a payload that did not decode, is in no log: after a restart it
-// is forgotten, which is safe, because such a command never ran, and a client that sends it again
-// has it judged anew. The identities of the host and of other shards are not remembered: see the
-// links of package server.
+// Only what a tick answered (or was poisoned by a fatal halt) is in a snapshot. A number the
+// transport answered itself, for an identity over its rate limit or a payload that did not
+// decode, is forgotten on restart, which is safe because such a command never ran and a client
+// that sends it again has it judged anew. The identities of the host and of other shards are not
+// remembered: see the links of package server.
 type Memory struct {
 	window  uint64
 	senders map[world.Identity]*sender
-	// sorted is scratch for AppendSnapshot.
+	// sorted is scratch for AppendEncode.
 	sorted []*sender
-	// unread is set by a Restore that could not read its section: the memory then stays empty
-	// until the recovery is over, which is when a server takes it.
-	unread bool
 }
 
 // NewMemory returns an empty memory that keeps window numbers of each identity, or
@@ -152,71 +139,55 @@ func (m *Memory) top() uint32 {
 	return top
 }
 
-// Replay rebuilds the recent command history from one recovered tick. Pass the result
-// from the journal's OnRecoveredTick hook.
+// Poison records a command from a halted tick as answered with REPLY_CODE_INTERNAL so that when
+// its client reconnects after a restart and retries the command, the shard replies immediately
+// without admitting the command into the simulation again.
 //
-// After a Restore that could not read its section, Replay remembers nothing, and neither does a
-// snapshot the recovery takes. The ticks after a snapshot hold only the end of what a sequence
-// space counted before it: brought forward on their own they would make a space that looks kept,
-// in which a command from before the snapshot, sent again, is a number never seen, and runs a
-// second time.
-func (m *Memory) Replay(res world.TickResult) {
-	if m.unread {
+// Call Poison after [Memory.Restore] and before passing the memory to [New]. Invalid arguments
+// (an unremembered identity, or a zero or out-of-range space or sequence number) are ignored, as
+// are sequence numbers already answered by an earlier committed tick or older than the window.
+func (m *Memory) Poison(id world.Identity, space, seq uint64) {
+	if !remembered(id) || space == 0 || space > MaxSpace || seq == 0 || seq > MaxSeq {
 		return
 	}
 
-	m.record(res.Tick, res.Replies)
-}
+	sp := uint32(space)
+	st := m.sender(id)
 
-// record remembers the replies of one tick. The replies are the shard's, with the numbers their
-// inputs were handed in under.
-func (m *Memory) record(tick world.TickNum, replies []world.Reply) {
-	for i := range replies {
-		r := &replies[i]
-
-		space, seq := unseal(r.Seq)
-		if space == 0 || seq == 0 || !remembered(r.Sender) {
-			continue
-		}
-
-		st := m.sender(r.Sender)
-
-		switch {
-		case space < st.space:
-			// A command of a space that was replaced before it ran. The live run drops those
-			// before they reach a tick, so the log holds none.
-			continue
-		case space > st.space:
-			// The first command of a space the identity started after everything remembered so far.
-			clear(st.ring)
-			st.high, st.space = 0, space
-		}
-
-		slot := m.slot(st, seq)
-		if slot.seq > seq {
-			// The number is older than the window: a newer one has its place.
-			continue
-		}
-
-		*slot = answer{seq: seq, state: answerShard, tick: tick, code: worldsync.ReplyCode(r.Code), message: r.Message}
-		st.high = max(st.high, seq)
-	}
-}
-
-// AppendSnapshot appends the memory to dst, as the host section of a snapshot of the shard, and
-// returns it. Its signature is that of the journal's SnapshotExtra option.
-//
-// A snapshot at a snapshot tick is taken inside the tick's run, before the server has been told
-// the tick's replies: res is then that tick's result, and its replies are remembered first, so
-// that the section is as of the snapshot's tick. Between ticks res is nil.
-func (m *Memory) AppendSnapshot(dst []byte, res *world.TickResult) []byte {
-	// A recovery runs the log's last record again as a live tick, snapshot and all, when the log
-	// has no commit record for it: that tick is one it runs again, and is remembered as Replay
-	// would remember it.
-	if res != nil && !m.unread {
-		m.record(res.Tick, res.Replies)
+	switch {
+	case sp < st.space:
+		return
+	case sp > st.space:
+		clear(st.ring)
+		st.high, st.space = 0, sp
 	}
 
+	if seq+m.window <= st.high {
+		return
+	}
+
+	slot := m.slot(st, seq)
+	if slot.seq > seq || (slot.seq == seq && slot.tick != 0) {
+		return
+	}
+
+	*slot = answer{
+		seq:   seq,
+		state: answerShard,
+		tick:  0,
+		code:  worldv3.ReplyCode_REPLY_CODE_INTERNAL,
+	}
+	st.high = max(st.high, seq)
+}
+
+// Encode returns the memory encoded for a snapshot's session memory section.
+func (m *Memory) Encode() []byte {
+	return m.AppendEncode(nil)
+}
+
+// AppendEncode appends the memory to dst, as the opaque session memory section of a snapshot,
+// and returns it. Call it between ticks after [Server.Committed] has recorded the tick's replies.
+func (m *Memory) AppendEncode(dst []byte) []byte {
 	// In the order of the identities, so that the same memory is the same bytes.
 	m.sorted = m.sorted[:0]
 
@@ -268,18 +239,15 @@ func (m *Memory) AppendSnapshot(dst []byte, res *world.TickResult) []byte {
 	return dst
 }
 
-// Restore replaces the memory by the one a snapshot's host section holds: what AppendSnapshot
-// wrote when the snapshot was taken. A host calls it from its journal's OnRecoveredSnapshot.
+// Restore replaces the memory by what [Memory.Encode] or [Memory.AppendEncode] wrote when a
+// snapshot was taken.
 //
-// A snapshot with no section, one of a build from before the memory was stored, restores an empty
-// memory: the ticks after it bring forward the spaces that started since, and the commands of
-// that older build carry no space. A section that does not decode restores an empty memory too,
-// which then stays empty until the recovery is over ([Memory.Replay]), and Restore returns an
-// error that matches [ErrMemory]. An empty memory is always safe: a client that comes back is
-// told that its sequence space is gone, and nothing it sent is taken for a repeat.
+// An empty section restores an empty memory. A section that does not decode also leaves the
+// memory empty and returns an error matching [ErrMemory]. An empty memory is always safe: a
+// client that comes back is told that its sequence space is gone, and nothing it sent is taken
+// for a repeat.
 func (m *Memory) Restore(section []byte) error {
 	clear(m.senders)
-	m.unread = false
 
 	if len(section) == 0 {
 		return nil
@@ -287,7 +255,6 @@ func (m *Memory) Restore(section []byte) error {
 
 	if err := m.restore(section); err != nil {
 		clear(m.senders)
-		m.unread = true
 
 		return fmt.Errorf("%w: %w", ErrMemory, err)
 	}
@@ -336,7 +303,7 @@ func (m *Memory) restoreAnswers(d *sectionReader, st *sender) error {
 		a := answer{state: answerShard}
 		a.seq = d.uvarint()
 		a.tick = world.TickNum(d.uvarint())
-		a.code = worldv2.ReplyCode(d.uvarint()) //nolint:gosec // an enum value this build wrote
+		a.code = worldv3.ReplyCode(d.uvarint()) //nolint:gosec // an enum value this build wrote
 		a.message = string(d.bytes())
 
 		if d.err != nil {
@@ -364,7 +331,7 @@ func (m *Memory) restoreAnswers(d *sectionReader, st *sender) error {
 
 var errSectionShort = errors.New("the section ends early")
 
-// sectionReader reads what AppendSnapshot wrote. After a failure every read returns zero.
+// sectionReader reads what AppendEncode wrote. After a failure every read returns zero.
 type sectionReader struct {
 	b   []byte
 	err error

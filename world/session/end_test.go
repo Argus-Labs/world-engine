@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world/session"
 	"github.com/argus-labs/world-engine/world/sync"
 )
@@ -73,21 +73,20 @@ func TestEndOfEveryStatus(t *testing.T) {
 func TestEndOfEveryGoodbyeReason(t *testing.T) {
 	t.Parallel()
 
-	ends := map[worldv2.GoodbyeReason]session.StreamEnd{
-		worldv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED: session.EndFailed,
-		worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED:    session.EndSuperseded,
-		worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED:     session.EndFailed,
-		worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED:      session.EndUnavailable,
-		worldv2.GoodbyeReason_GOODBYE_REASON_STALLED:     session.EndUnavailable,
-		worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING:    session.EndUnavailable,
+	ends := map[worldv3.GoodbyeReason]session.StreamEnd{
+		worldv3.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED: session.EndFailed,
+		worldv3.GoodbyeReason_GOODBYE_REASON_REPLACED:    session.EndSuperseded,
+		worldv3.GoodbyeReason_GOODBYE_REASON_FLOODED:     session.EndFailed,
+		worldv3.GoodbyeReason_GOODBYE_REASON_LAGGED:      session.EndUnavailable,
+		worldv3.GoodbyeReason_GOODBYE_REASON_STOPPING:    session.EndUnavailable,
 		// A reason from after this build.
 		99: session.EndFailed,
 	}
 
 	// Every reason there is has a row.
-	for number := range worldv2.GoodbyeReason_name {
-		_, ok := ends[worldv2.GoodbyeReason(number)]
-		require.True(t, ok, "no row for %s", worldv2.GoodbyeReason(number))
+	for number := range worldv3.GoodbyeReason_name {
+		_, ok := ends[worldv3.GoodbyeReason(number)]
+		require.True(t, ok, "no row for %s", worldv3.GoodbyeReason(number))
 	}
 
 	for reason, want := range ends {
@@ -125,7 +124,7 @@ func TestEndOfEveryGoodbyeReason(t *testing.T) {
 // client, and returns what each call ended with.
 type caller struct {
 	t      *testing.T
-	client worldv2connect.SessionServiceClient
+	client worldv3connect.SessionServiceClient
 	player string
 }
 
@@ -137,8 +136,8 @@ func (c caller) name(header http.Header) {
 
 // subscribe opens a session with the hello and returns what its stream ended with: the refusal of
 // its hello, as a mirror reports it, when the shard sent one.
-func (c caller) subscribe(hello *worldv2.ClientHello) error {
-	req := connect.NewRequest(&worldv2.SubscribeRequest{Hello: hello})
+func (c caller) subscribe(hello *worldv3.ClientHello) error {
+	req := connect.NewRequest(&worldv3.SubscribeRequest{Hello: hello})
 	c.name(req.Header())
 
 	stream, err := c.client.Subscribe(c.t.Context(), req)
@@ -149,7 +148,7 @@ func (c caller) subscribe(hello *worldv2.ClientHello) error {
 	defer func() { _ = stream.Close() }()
 
 	for stream.Receive() {
-		if status := stream.Msg().GetHello().GetStatus(); status != worldv2.HelloStatus_HELLO_STATUS_OK {
+		if status := stream.Msg().GetHello().GetStatus(); status != worldv3.HelloStatus_HELLO_STATUS_OK {
 			return fmt.Errorf("%w: %s", sync.ErrRefused, status)
 		}
 	}
@@ -158,8 +157,8 @@ func (c caller) subscribe(hello *worldv2.ClientHello) error {
 }
 
 // send sends the commands and returns what the call ended with.
-func (c caller) send(commands ...*worldv2.Command) error {
-	req := connect.NewRequest(&worldv2.SendRequest{Commands: commands})
+func (c caller) send(commands ...*worldv3.Command) error {
+	req := connect.NewRequest(&worldv3.SendRequest{Commands: commands})
 	c.name(req.Header())
 
 	_, err := c.client.Send(c.t.Context(), req)
@@ -168,7 +167,7 @@ func (c caller) send(commands ...*worldv2.Command) error {
 }
 
 // open opens a session whose first message is first, and returns what its stream ended with.
-func (c caller) open(first *worldv2.ClientMessage) error {
+func (c caller) open(first *worldv3.ClientMessage) error {
 	stream := c.client.Open(c.t.Context())
 	c.name(stream.RequestHeader())
 
@@ -202,7 +201,7 @@ func TestHowAStreamBegins(t *testing.T) {
 
 	httpClient := &http.Client{Transport: h2cTransport(t, 0)}
 	other := h.catalog.Epoch() + 1
-	command := &worldv2.Command{Seq: 1, TypeId: h.putID}
+	command := &worldv3.Command{Seq: 1, TypeId: h.putID}
 
 	otherEpoch := freshHello(h)
 	otherEpoch.ProtocolEpoch = other
@@ -245,9 +244,9 @@ func TestHowAStreamBegins(t *testing.T) {
 		{
 			name: "open/the first message is not a hello",
 			call: func(erin, _ caller) error {
-				first := &worldv2.ClientMessage_Command{Command: command}
+				first := &worldv3.ClientMessage_Command{Command: command}
 
-				return erin.open(&worldv2.ClientMessage{Kind: first})
+				return erin.open(&worldv3.ClientMessage{Kind: first})
 			},
 			code: connect.CodeInvalidArgument,
 		},
@@ -270,7 +269,7 @@ func TestHowAStreamBegins(t *testing.T) {
 			// The host's other paths: a shard that does not speak this protocol, or no shard.
 			name: "an address that serves no session service",
 			call: func(erin, _ caller) error {
-				erin.client = worldv2connect.NewSessionServiceClient(httpClient, h.http.URL+"/elsewhere")
+				erin.client = worldv3connect.NewSessionServiceClient(httpClient, h.http.URL+"/elsewhere")
 
 				return erin.subscribe(freshHello(h))
 			},
@@ -280,7 +279,7 @@ func TestHowAStreamBegins(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			client := worldv2connect.NewSessionServiceClient(httpClient, h.http.URL)
+			client := worldv3connect.NewSessionServiceClient(httpClient, h.http.URL)
 
 			err := tc.call(caller{t: t, client: client, player: "erin"}, caller{t: t, client: client})
 			require.Error(t, err)

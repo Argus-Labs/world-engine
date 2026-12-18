@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world/session"
 )
 
@@ -68,8 +68,8 @@ func refusedCarriers(h *harness) []refusedCarrier {
 	}
 
 	hash := h.catalog.SchemaHash()
-	hello := func() *worldv2.ClientHello {
-		return &worldv2.ClientHello{ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:], ReconnectToken: []byte{}}
+	hello := func() *worldv3.ClientHello {
+		return &worldv3.ClientHello{ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:], ReconnectToken: []byte{}}
 	}
 
 	var carriers []refusedCarrier
@@ -104,10 +104,10 @@ func refusedCarriers(h *harness) []refusedCarrier {
 		}
 
 		subscribe := func(ctx context.Context, httpClient *http.Client, header http.Header) error {
-			req := connect.NewRequest(&worldv2.SubscribeRequest{Hello: hello()})
+			req := connect.NewRequest(&worldv3.SubscribeRequest{Hello: hello()})
 			maps.Copy(req.Header(), header)
 
-			service := worldv2connect.NewSessionServiceClient(httpClient, h.http.URL, options...)
+			service := worldv3connect.NewSessionServiceClient(httpClient, h.http.URL, options...)
 
 			stream, err := service.Subscribe(ctx, req)
 			if err != nil {
@@ -124,12 +124,12 @@ func refusedCarriers(h *harness) []refusedCarrier {
 		}
 
 		send := func(ctx context.Context, httpClient *http.Client, header http.Header) error {
-			req := connect.NewRequest(&worldv2.SendRequest{
-				Commands: []*worldv2.Command{{Seq: 1, TypeId: h.putID}},
+			req := connect.NewRequest(&worldv3.SendRequest{
+				Commands: []*worldv3.Command{{Seq: 1, TypeId: h.putID}},
 			})
 			maps.Copy(req.Header(), header)
 
-			service := worldv2connect.NewSessionServiceClient(httpClient, h.http.URL, options...)
+			service := worldv3connect.NewSessionServiceClient(httpClient, h.http.URL, options...)
 
 			_, err := service.Send(ctx, req)
 

@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/session"
 	"github.com/argus-labs/world-engine/world/wire"
@@ -22,14 +22,13 @@ import (
 // runs returns how often the Put commands with the given values ran, in the order given.
 func (h *harness) runs(values ...int64) []uint32 {
 	h.mu.Lock()
-	applied, _ := world.GetSingleton[Applied](h.shard)
+	applied := h.game.Applied.Get()
 	h.mu.Unlock()
 
 	out := make([]uint32, 0, len(values))
 
 	for _, value := range values {
-		n, _ := applied.Runs.Get(value)
-		out = append(out, n)
+		out = append(out, applied.Runs[value])
 	}
 
 	return out
@@ -44,10 +43,10 @@ func (h *harness) putPayload(value int64) []byte {
 	return codec.Append(nil, &Put{Value: value})
 }
 
-func requireReply(t *testing.T, c *client, seq uint64, want ...worldv2.ReplyCode) {
+func requireReply(t *testing.T, c *client, seq uint64, want ...worldv3.ReplyCode) {
 	t.Helper()
 
-	var got []worldv2.ReplyCode
+	var got []worldv3.ReplyCode
 
 	for _, reply := range c.repliesTo(seq) {
 		got = append(got, reply.Code)
@@ -57,9 +56,9 @@ func requireReply(t *testing.T, c *client, seq uint64, want ...worldv2.ReplyCode
 }
 
 const (
-	codeOK       = worldv2.ReplyCode_REPLY_CODE_OK
-	codeRejected = worldv2.ReplyCode_REPLY_CODE_REJECTED
-	codeExpired  = worldv2.ReplyCode_REPLY_CODE_EXPIRED
+	codeOK       = worldv3.ReplyCode_REPLY_CODE_OK
+	codeRejected = worldv3.ReplyCode_REPLY_CODE_REJECTED
+	codeExpired  = worldv3.ReplyCode_REPLY_CODE_EXPIRED
 )
 
 // tokenLen is the length of the reconnect tokens the server makes: eight bytes that name the
@@ -87,9 +86,9 @@ func TestCanceledSubscriptionDoesNotDisplacePlayerDuringReservation(t *testing.T
 	})
 	live := h.open("alice", h.fresh()).join()
 
-	body := enveloped(t, &worldv2.SubscribeRequest{Hello: freshHello(h)})
+	body := enveloped(t, &worldv3.SubscribeRequest{Hello: freshHello(h)})
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost,
-		worldv2connect.SessionServiceSubscribeProcedure, bytes.NewReader(body))
+		worldv3connect.SessionServiceSubscribeProcedure, bytes.NewReader(body))
 	request.Header.Set(connectVersion, "1")
 	request.Header.Set("Content-Type", connectStreamContent)
 	request.Header.Set(session.DevPlayerIDHeader, "alice")
@@ -553,9 +552,9 @@ func TestSendNamesItsSequenceSpace(t *testing.T) {
 	h.tick()
 
 	httpClient := &http.Client{Transport: h2cTransport(t, 0)}
-	service := worldv2connect.NewSessionServiceClient(httpClient, h.http.URL, connect.WithGRPC())
+	service := worldv3connect.NewSessionServiceClient(httpClient, h.http.URL, connect.WithGRPC())
 
-	subscribe := connect.NewRequest(&worldv2.SubscribeRequest{Hello: h.fresh().hello})
+	subscribe := connect.NewRequest(&worldv3.SubscribeRequest{Hello: h.fresh().hello})
 	subscribe.Header().Set(session.DevPlayerIDHeader, "carol")
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -564,7 +563,7 @@ func TestSendNamesItsSequenceSpace(t *testing.T) {
 	stream, err := service.Subscribe(ctx, subscribe)
 	require.NoError(t, err)
 
-	messages := make(chan *worldv2.ServerMessage, 64)
+	messages := make(chan *worldv3.ServerMessage, 64)
 
 	go func() {
 		defer close(messages)
@@ -578,8 +577,8 @@ func TestSendNamesItsSequenceSpace(t *testing.T) {
 	require.Len(t, mine, tokenLen)
 
 	send := func(token []byte, seq uint64, value int64) error {
-		req := connect.NewRequest(&worldv2.SendRequest{
-			Commands:       []*worldv2.Command{{Seq: seq, TypeId: h.putID, Payload: h.putPayload(value)}},
+		req := connect.NewRequest(&worldv3.SendRequest{
+			Commands:       []*worldv3.Command{{Seq: seq, TypeId: h.putID, Payload: h.putPayload(value)}},
 			ReconnectToken: token,
 		})
 		req.Header().Set(session.DevPlayerIDHeader, "carol")

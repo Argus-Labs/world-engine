@@ -19,13 +19,21 @@ type taped struct {
 	at     span
 }
 
-// tapedGroup is the rows of one table, the keys of one table's deletes, or the events of one type.
+// tapedGroup is the rows of one table or the keys of one table's deletes.
 type tapedGroup struct {
 	typeID uint32
 	// items is the group's range in tape.items.
 	items span
-	// about is set for the events of a type declared with About.
+}
+
+// tapedEvent is one broadcast or entity-scoped Event already framed in Builder.shared.
+type tapedEvent struct {
+	// seq is the event's index in ChangeSet.Events, used to merge-walk with per-identity eventCuts
+	// in exact emission order.
+	seq   int
+	root  world.Entity
 	about bool
+	at    span
 }
 
 // tape records where the shared body holds each public row and event of the tick, so that a
@@ -36,8 +44,8 @@ type tape struct {
 	items   []taped
 	upserts []tapedGroup
 	deletes []tapedGroup
-	events  []tapedGroup
-	// singles is where the shared body holds the tick's singleton changes.
+	events  []tapedEvent
+	// singles is where the shared body holds the tick's var changes.
 	singles span
 	// views indexes candidate public bodies by the extent of their new set.
 	// Collisions only cost another build. Both sets must match before sharing.
@@ -54,7 +62,7 @@ func (t *tape) reset() {
 }
 
 // Only the shared batch needs an index, and only for filtered viewers.
-// A key identifies a row or a delete. An end marks a row or event payload.
+// A key identifies a row or a delete. An end marks a row.
 type batchIndex struct {
 	keys []world.Entity
 	ends []int
@@ -107,30 +115,6 @@ func (b *Builder) recordTable(tbl *table, tag byte) {
 	}
 }
 
-// recordEvents records the staged events of one type in the shared body.
-func (b *Builder) recordEvents(typeID uint32, events *world.EventBatch) {
-	t, ix := &b.tape, &b.tape.index
-	first := len(t.items)
-	base := len(b.shared) - len(b.stage.rows)
-	about := events.Entry.About
-
-	for i := range ix.ends {
-		item := taped{at: span{base + ix.start(i), base + ix.ends[i]}}
-		if about != nil {
-			info := b.info(about(events.At(i)))
-			if info == nil {
-				continue
-			}
-
-			item.root = info.root
-		}
-
-		t.items = append(t.items, item)
-	}
-
-	t.events = append(t.events, tapedGroup{typeID: typeID, items: span{first, len(t.items)}, about: about != nil})
-}
-
 // buildSets builds the public part of every session whose interest is not Everything.
 func (b *Builder) buildSets(cs *world.ChangeSet) {
 	if b.tape.views == nil {
@@ -142,6 +126,7 @@ func (b *Builder) buildSets(cs *world.ChangeSet) {
 			continue
 		}
 
+		s.sharedPublic = false
 		s.next.copyFrom(s.interest.Visible(s.ident.id))
 
 		// Budgeted views have independent history even when their visible sets match.
@@ -152,9 +137,19 @@ func (b *Builder) buildSets(cs *world.ChangeSet) {
 			continue
 		}
 
+		// A session with identity-addressed events interleaves them into its filtered body, so it
+		// cannot share that body with other identities.
+		if len(s.ident.eventCuts) > 0 {
+			s.public = b.buildSet(s, cs)
+			continue
+		}
+
 		key := len(s.next.gens)
 		if other := b.tape.views[key]; other != nil && other.set.same(&s.set) && other.next.same(&s.next) {
 			s.public = other.public
+			s.sharedPublic = true
+			other.sharedPublic = true
+
 			continue
 		}
 
@@ -165,13 +160,15 @@ func (b *Builder) buildSets(cs *world.ChangeSet) {
 	clear(b.tape.views)
 }
 
-// buildSet writes one session's public part. With before the set its interest held when the tick
-// started and after the set it holds now, the session
+// buildSet writes one session's public part (plus interleaved To events when the session has any).
+// With before the set its interest held when the tick started and after the set it holds now, the
+// session
 //   - is sent every row that travels this tick whose root is in both sets;
 //   - is sent, whether or not it changed, every row whose root is in after only;
 //   - is told to delete every row whose root is in before only, and every row that is gone whose
 //     root was in before;
-//   - is sent an event with About when the entity's root is in either set.
+//   - is sent an About event when the entity's root is in either set, interleaved in exact
+//     emission order with Broadcast and To events.
 func (b *Builder) buildSet(s *session, cs *world.ChangeSet) []byte {
 	changed := !s.next.same(&s.set)
 
@@ -216,7 +213,9 @@ func (b *Builder) changeInterest(s *session, buf []byte) []byte {
 		b.stage.reset()
 		leaving.reset()
 
-		for i, e := range t.view.Entities() {
+		for i := range t.view.Len() {
+			e, ptr := t.view.Row(i)
+
 			info := b.info(e)
 			if info == nil {
 				continue
@@ -232,7 +231,8 @@ func (b *Builder) changeInterest(s *session, buf []byte) []byte {
 				continue
 			}
 
-			b.stageVisible(t, e, i)
+			b.stage.key(e)
+			b.stage.encode(t.codec, ptr)
 		}
 
 		if !b.stage.empty() {
@@ -292,25 +292,34 @@ func (b *Builder) copyDeletes(s *session, buf []byte) []byte {
 	return buf
 }
 
-// copyEvents copies the tick's events the session may see: all of a type with no About, and of a
-// type with About the ones about an entity whose root the session saw before the tick or sees
-// after it. An event about an entity the builder never saw alive, because it was spawned and
-// destroyed inside the tick, has no root to go by and is not sent to such a session.
+// copyEvents copies the tick's events the session may see in exact emission order: Broadcast
+// events, About events whose entity's root the session saw before or sees after the tick, and
+// To events addressed to the session's identity. An About event for an entity the builder never
+// saw alive (spawned and destroyed inside the tick) has no root to go by and is not sent to a
+// filtered session.
 func (b *Builder) copyEvents(s *session, buf []byte) []byte {
-	for _, group := range b.tape.events {
-		b.stage.reset()
+	taped := b.tape.events
+	cuts := s.ident.eventCuts
+	own := s.ident.ownEvents
+	ti, ci := 0, 0
 
-		for _, item := range b.tape.items[group.items.from:group.items.to] {
-			if group.about && !s.set.Has(item.root) && !s.next.Has(item.root) {
-				continue
-			}
+	for ti < len(taped) || ci < len(cuts) {
+		if ci < len(cuts) && (ti == len(taped) || cuts[ci].seq < taped[ti].seq) {
+			c := cuts[ci]
+			buf = append(buf, own[c.own.from:c.own.to]...)
+			ci++
 
-			b.stage.frame(b.shared[item.at.from:item.at.to])
+			continue
 		}
 
-		if !b.stage.empty() {
-			buf = appendEvents(buf, group.typeID, &b.stage)
+		ev := taped[ti]
+		ti++
+
+		if ev.about && !s.set.Has(ev.root) && !s.next.Has(ev.root) {
+			continue
 		}
+
+		buf = append(buf, b.shared[ev.at.from:ev.at.to]...)
 	}
 
 	return buf

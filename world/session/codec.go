@@ -7,7 +7,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 )
 
 // Message is one message of a session stream that is already in its wire encoding: a
@@ -22,14 +22,20 @@ type Message struct {
 	// only borrows it for the call.
 	Data []byte
 	// rest holds what follows Data when the message is a frame the builder left in pieces: most
-	// of a frame is shared by every session and is never joined per session.
-	rest [3][]byte
+	// of a frame is shared by every session and is never joined per session. extra holds any
+	// overflow beyond four pieces (e.g. multiple interleaved broadcast/addressed event runs).
+	rest  [3][]byte
+	extra [][]byte
 }
 
 // size returns the length of the encoded message.
 func (m *Message) size() int {
 	n := len(m.Data)
 	for _, part := range m.rest {
+		n += len(part)
+	}
+
+	for _, part := range m.extra {
 		n += len(part)
 	}
 
@@ -40,6 +46,10 @@ func (m *Message) size() int {
 func (m *Message) appendTo(dst []byte) []byte {
 	dst = append(dst, m.Data...)
 	for _, part := range m.rest {
+		dst = append(dst, part...)
+	}
+
+	for _, part := range m.extra {
 		dst = append(dst, part...)
 	}
 
@@ -119,7 +129,7 @@ func (c frameCodec) typed(msg any, raw *Message, isRaw bool) (proto.Message, err
 		return typed, nil
 	}
 
-	server := new(worldv2.ServerMessage)
+	server := new(worldv3.ServerMessage)
 	if err := proto.Unmarshal(raw.appendTo(nil), server); err != nil {
 		return nil, fmt.Errorf("transport: a frame is not a ServerMessage: %w", err)
 	}
@@ -136,6 +146,7 @@ func (c frameCodec) Unmarshal(data []byte, msg any) error {
 
 		raw.Data = append(raw.Data[:0], data...)
 		raw.rest = [3][]byte{}
+		raw.extra = nil
 
 		return nil
 	}

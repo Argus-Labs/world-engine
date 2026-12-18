@@ -12,7 +12,7 @@ func TestLostAckLeavesAHoleInTheSequenceSpace(t *testing.T) {
 	t.Parallel()
 
 	mem := session.NewMemory(0)
-	before := journaled(t, 77, mem, new(numbers), nil)
+	before := durable(t, 77, mem, new(numbers), nil)
 
 	first := before.open("alice", before.fresh()).join()
 	first.put(1, 5)
@@ -20,9 +20,8 @@ func TestLostAckLeavesAHoleInTheSequenceSpace(t *testing.T) {
 	first.awaitTick(before.tick())
 	requireReply(t, first, 1, codeOK)
 
-	// The journal has everything up to here, and nothing after.
-	section, snapshot := before.snapshot(mem)
-	kept := len(before.logged)
+	// The snapshot has everything up to here, and nothing after.
+	section, snapTick := before.snapshot(mem)
 
 	first.put(2, 6)
 
@@ -30,9 +29,9 @@ func TestLostAckLeavesAHoleInTheSequenceSpace(t *testing.T) {
 	first.awaitTick(before.tick())
 	requireReply(t, first, 2, codeOK)
 
-	after := before.restart(section, snapshot, kept, nil)
+	after := before.restart(section, snapTick, nil)
 
-	// The space is in the journal, with command 1: the client is told the token it held, and its
+	// The space is in the snapshot, with command 1: the client is told the token it held, and its
 	// baseline is of a tick below the one its state was of.
 	second := after.open("alice", first.again()).join()
 	assert.Equal(t, first.token(), second.token())
@@ -61,15 +60,14 @@ func TestLostAckLeavesAHoleInTheSequenceSpace(t *testing.T) {
 	assert.Equal(t, []uint32{0}, after.runs(5), "it ran in the process before, and not again")
 }
 
-func TestLostAckInASequenceSpaceTheJournalNeverSaw(t *testing.T) {
+func TestLostAckInASequenceSpaceTheSnapshotNeverSaw(t *testing.T) {
 	t.Parallel()
 
 	mem := session.NewMemory(0)
-	before := journaled(t, 77, mem, new(numbers), nil)
+	before := durable(t, 77, mem, new(numbers), nil)
 	before.tick()
 
-	section, snapshot := before.snapshot(mem)
-	kept := len(before.logged)
+	section, snapTick := before.snapshot(mem)
 
 	first := before.open("alice", before.fresh()).join()
 	first.put(1, 5)
@@ -79,10 +77,10 @@ func TestLostAckInASequenceSpaceTheJournalNeverSaw(t *testing.T) {
 	requireReply(t, first, 1, codeOK)
 	requireReply(t, first, 2, codeOK)
 
-	after := before.restart(section, snapshot, kept, nil)
+	after := before.restart(section, snapTick, nil)
 
 	second := after.open("alice", first.again()).join()
-	assert.NotEqual(t, first.token(), second.token(), "the journal has no command of the space: it is gone")
+	assert.NotEqual(t, first.token(), second.token(), "the snapshot has no command of the space: it is gone")
 
 	// The client gives up command 2 and counts from 1. A client that went on counting instead
 	// would be served as well: number 3 is as new to the space as number 1.

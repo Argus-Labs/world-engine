@@ -15,8 +15,8 @@ import (
 	"connectrpc.com/validate"
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 )
@@ -93,9 +93,6 @@ func New(opts Options) (*Server, error) {
 
 	s.lowestSpace = uint64(opts.Memory.top()) + 1
 
-	// The recovery is over: whatever it could not read, the memory records this server's ticks.
-	opts.Memory.unread = false
-
 	if opts.ReserveSpaces == nil {
 		s.nextSpace, s.endSpace = s.lowestSpace, MaxSpace+1
 	} else if err := s.reserve(); err != nil {
@@ -124,7 +121,7 @@ func (s *Server) reserve() error {
 	}
 
 	if s.lowestSpace > MaxSpace {
-		return errors.New("transport: reserve sequence spaces: the journal holds the last number there is")
+		return errors.New("transport: reserve sequence spaces: the snapshot memory holds the last number there is")
 	}
 
 	first, count, err := s.opts.ReserveSpaces(uint32(s.lowestSpace))
@@ -161,17 +158,17 @@ func (s *Server) Handler() (string, http.Handler) {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle(worldv2connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
-		worldv2connect.SessionServiceOpenProcedure, s.open, opts...,
+	mux.Handle(worldv3connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
+		worldv3connect.SessionServiceOpenProcedure, s.open, opts...,
 	))
-	mux.Handle(worldv2connect.SessionServiceSubscribeProcedure, connect.NewServerStreamHandler(
-		worldv2connect.SessionServiceSubscribeProcedure, s.subscribe, opts...,
+	mux.Handle(worldv3connect.SessionServiceSubscribeProcedure, connect.NewServerStreamHandler(
+		worldv3connect.SessionServiceSubscribeProcedure, s.subscribe, opts...,
 	))
-	mux.Handle(worldv2connect.SessionServiceSendProcedure, connect.NewUnaryHandler(
-		worldv2connect.SessionServiceSendProcedure, s.send, opts...,
+	mux.Handle(worldv3connect.SessionServiceSendProcedure, connect.NewUnaryHandler(
+		worldv3connect.SessionServiceSendProcedure, s.send, opts...,
 	))
 
-	return "/" + worldv2connect.SessionServiceName + "/",
+	return "/" + worldv3connect.SessionServiceName + "/",
 		s.identified(withStreamWriteDeadline(countReceived(mux)))
 }
 
@@ -183,7 +180,7 @@ func (s *Server) Handler() (string, http.Handler) {
 // wins: opening one while the identity already has a session replaces it, and the old one ends
 // with CodeAborted ("superseded"). A session whose client falls behind ends with CodeUnavailable
 // ("lagged").
-func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.ClientMessage, Message]) error {
+func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv3.ClientMessage, Message]) error {
 	defer s.leave(ctx)
 
 	first, err := stream.Receive()
@@ -253,7 +250,7 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.Cl
 // is not counted against the session, never reaches the tick loop, and is not answered. Its
 // bytes count, whatever they are: from the session's end on the request is read no further than
 // Server.dropBytes (see open).
-func (s *Server) read(sess *session, stream *connect.BidiStream[worldv2.ClientMessage, Message]) {
+func (s *Server) read(sess *session, stream *connect.BidiStream[worldv3.ClientMessage, Message]) {
 	for {
 		msg, err := stream.Receive()
 		if err != nil {
@@ -288,7 +285,7 @@ func (s *Server) read(sess *session, stream *connect.BidiStream[worldv2.ClientMe
 // subscribe serves SessionService.Subscribe: the same session for a client that cannot send on a
 // stream it reads. Its commands arrive through Send.
 func (s *Server) subscribe(
-	ctx context.Context, req *connect.Request[worldv2.SubscribeRequest], stream *connect.ServerStream[Message],
+	ctx context.Context, req *connect.Request[worldv3.SubscribeRequest], stream *connect.ServerStream[Message],
 ) error {
 	defer s.leave(ctx)
 
@@ -316,8 +313,8 @@ func (s *Server) leave(ctx context.Context) {
 
 // send serves SessionService.Send: commands for the caller's open session.
 func (s *Server) send(
-	ctx context.Context, req *connect.Request[worldv2.SendRequest],
-) (*connect.Response[worldv2.SendResponse], error) {
+	ctx context.Context, req *connect.Request[worldv3.SendRequest],
+) (*connect.Response[worldv3.SendResponse], error) {
 	id, ok := IdentityFromContext(ctx)
 	if !ok {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("no identity"))
@@ -352,14 +349,14 @@ func (s *Server) send(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("the caller has no open session"))
 	}
 
-	return connect.NewResponse(&worldv2.SendResponse{}), nil
+	return connect.NewResponse(&worldv3.SendResponse{}), nil
 }
 
 // serve runs one session from its hello to its end, on the handler's goroutine. started is
 // called when the session is registered, and returns the channel that is closed when the client's
 // half of the stream has ended: nil for a stream whose request was over before the session began.
 func (s *Server) serve(
-	ctx context.Context, hello *worldv2.ClientHello, send func(*Message) error,
+	ctx context.Context, hello *worldv3.ClientHello, send func(*Message) error,
 	started func(*session) <-chan struct{},
 ) error {
 	id, ok := IdentityFromContext(ctx)
@@ -424,7 +421,7 @@ func (s *Server) serve(
 	return err
 }
 
-// tokenLen is the length of a reconnect token: the journal's history and the number of the
+// tokenLen is the length of a reconnect token: the store's history and the number of the
 // sequence space.
 const tokenLen = 8 + 4
 
@@ -432,12 +429,12 @@ const tokenLen = 8 + 4
 func (s *Server) hello(space uint32) ([]byte, error) {
 	hash := s.opts.Catalog.SchemaHash()
 
-	data, err := proto.Marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
-		Hello: &worldv2.ServerHello{
+	data, err := proto.Marshal(&worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Hello{
+		Hello: &worldv3.ServerHello{
 			ProtocolEpoch:  s.opts.Catalog.Epoch(),
 			SchemaHash:     hash[:],
 			StreamEpoch:    s.opts.StreamEpoch,
-			Status:         worldv2.HelloStatus_HELLO_STATUS_OK,
+			Status:         worldv3.HelloStatus_HELLO_STATUS_OK,
 			TickRate:       uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
 			ReconnectToken: s.token(space),
 		},
@@ -450,8 +447,8 @@ func (s *Server) hello(space uint32) ([]byte, error) {
 }
 
 // token returns the reconnect token that names a sequence space. A space's number is never handed
-// out twice in one history of a journal, and the history is in the token, so a token names one
-// space for ever: after a restart too, which is what lets a client that kept it go on.
+// out twice in one history of a durable store, and the history is in the token, so a token names
+// one space for ever: after a restart too, which is what lets a client that kept it go on.
 func (s *Server) token(space uint32) []byte {
 	token := make([]byte, 0, tokenLen)
 	token = binary.BigEndian.AppendUint64(token, s.opts.History)
@@ -467,15 +464,15 @@ func (s *Server) tokenIs(token []byte, space uint32) bool {
 
 // refuse answers a client the shard cannot serve: an UPDATE_REQUIRED hello that says why, and the
 // end of the stream.
-func (s *Server) refuse(send func(*Message) error, hello *worldv2.ClientHello) error {
+func (s *Server) refuse(send func(*Message) error, hello *worldv3.ClientHello) error {
 	hash := s.opts.Catalog.SchemaHash()
 
-	data, err := proto.Marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
-		Hello: &worldv2.ServerHello{
+	data, err := proto.Marshal(&worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Hello{
+		Hello: &worldv3.ServerHello{
 			ProtocolEpoch: s.opts.Catalog.Epoch(),
 			SchemaHash:    hash[:],
 			StreamEpoch:   s.opts.StreamEpoch,
-			Status:        worldv2.HelloStatus_HELLO_STATUS_UPDATE_REQUIRED,
+			Status:        worldv3.HelloStatus_HELLO_STATUS_UPDATE_REQUIRED,
 			Message:       refusal(s.opts.Catalog, hello),
 			TickRate:      uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
 		},
@@ -496,7 +493,7 @@ func (s *Server) refuse(send func(*Message) error, hello *worldv2.ClientHello) e
 // Inside one epoch the shard cannot tell a client of a sibling of its lock from one of a newer
 // revision of it: it knows its own lock's history, and neither hash is in it. So that refusal
 // names both, and the remedy of each.
-func refusal(catalog *wire.Catalog, hello *worldv2.ClientHello) string {
+func refusal(catalog *wire.Catalog, hello *worldv3.ClientHello) string {
 	epoch, theirs := catalog.Epoch(), hello.GetProtocolEpoch()
 	hash, ours := hello.GetSchemaHash(), catalog.SchemaHash()
 
@@ -527,7 +524,7 @@ func refusal(catalog *wire.Catalog, hello *worldv2.ClientHello) string {
 // loop. It decides which sequence space the session's commands are counted in and queues the
 // ServerHello that says so, as the session's first message: the tick loop learns of the session,
 // and can queue its baseline, only from the inbox entry made here.
-func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
+func (s *Server) register(sess *session, hello *worldv3.ClientHello) error {
 	if token := hello.GetReconnectToken(); len(token) == tokenLen {
 		sess.retryToken = [tokenLen]byte(token)
 		sess.attempt = hello.GetReconnectAttempt()
@@ -639,7 +636,7 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 // No two client instances of an identity ever count in one space. A number is handed out once,
 // under this lock here and by ReserveSpaces across restarts, and it is told to the session it was
 // handed out for and from then on only to a client that names it: the instance that was told it.
-func (s *Server) peekSpace(id world.Identity, hello *worldv2.ClientHello) (uint32, bool, bool) {
+func (s *Server) peekSpace(id world.Identity, hello *worldv3.ClientHello) (uint32, bool, bool) {
 	if current, known := s.spaces[id]; known && s.tokenIs(hello.GetReconnectToken(), current) {
 		return current, false, true
 	}
@@ -683,7 +680,7 @@ func (s *Server) unregister(sess *session) {
 
 // arrive puts one command of a session in the inbox. It reports false when the session has ended,
 // which a session with too many commands waiting does here.
-func (s *Server) arrive(sess *session, cmd *worldv2.Command) bool {
+func (s *Server) arrive(sess *session, cmd *worldv3.Command) bool {
 	if sess.ctx.Err() != nil {
 		return false
 	}

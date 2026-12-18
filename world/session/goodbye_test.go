@@ -15,18 +15,18 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world/session"
 	"github.com/argus-labs/world-engine/world/sync"
 )
 
 // The reasons of a goodbye, as the tests name them.
 const (
-	byeReplaced = worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED
-	byeFlooded  = worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED
-	byeLagged   = worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED
-	byeStopping = worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING
+	byeReplaced = worldv3.GoodbyeReason_GOODBYE_REASON_REPLACED
+	byeFlooded  = worldv3.GoodbyeReason_GOODBYE_REASON_FLOODED
+	byeLagged   = worldv3.GoodbyeReason_GOODBYE_REASON_LAGGED
+	byeStopping = worldv3.GoodbyeReason_GOODBYE_REASON_STOPPING
 )
 
 // endStreamFlag marks the envelope a stream of the Connect protocol ends with.
@@ -35,12 +35,12 @@ const endStreamFlag = 0x02
 // messagesOf returns the server messages among the frames of a stream, in order: what the DATA
 // frames carry, envelope by envelope, without the envelope the Connect protocol ends a stream
 // with. An envelope that has not arrived whole yet is left out.
-func messagesOf(t *testing.T, frames []h2Frame) []*worldv2.ServerMessage {
+func messagesOf(t *testing.T, frames []h2Frame) []*worldv3.ServerMessage {
 	t.Helper()
 
 	const prefix = 5
 
-	var messages []*worldv2.ServerMessage
+	var messages []*worldv3.ServerMessage
 
 	for body := []byte(bodyOf(frames)); len(body) >= prefix; {
 		size := int(binary.BigEndian.Uint32(body[1:prefix]))
@@ -49,7 +49,7 @@ func messagesOf(t *testing.T, frames []h2Frame) []*worldv2.ServerMessage {
 		}
 
 		if body[0]&endStreamFlag == 0 {
-			msg := &worldv2.ServerMessage{}
+			msg := &worldv3.ServerMessage{}
 			require.NoError(t, proto.Unmarshal(body[prefix:prefix+size], msg))
 
 			messages = append(messages, msg)
@@ -62,7 +62,7 @@ func messagesOf(t *testing.T, frames []h2Frame) []*worldv2.ServerMessage {
 }
 
 // goodbyeOf returns the goodbye the shard has sent on the stream, or nil.
-func goodbyeOf(t *testing.T, frames []h2Frame) *worldv2.Goodbye {
+func goodbyeOf(t *testing.T, frames []h2Frame) *worldv3.Goodbye {
 	t.Helper()
 
 	messages := messagesOf(t, frames)
@@ -81,9 +81,9 @@ func rawOpen(t *testing.T, h *harness, contentType, player string) *h2Conn {
 	hello := freshHello(h)
 
 	conn := dialH2(t, h.http.URL)
-	conn.request(worldv2connect.SessionServiceOpenProcedure, contentType,
+	conn.request(worldv3connect.SessionServiceOpenProcedure, contentType,
 		connectVersion, "1", session.DevPlayerIDHeader, player)
-	conn.data(enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}}), false)
+	conn.data(enveloped(t, &worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Hello{Hello: hello}}), false)
 
 	// The hello, and the baseline once the tick loop has seen the session.
 	require.Eventually(t, func() bool {
@@ -99,16 +99,16 @@ func rawOpen(t *testing.T, h *harness, contentType, player string) *h2Conn {
 func rawPut(t *testing.T, h *harness, seq uint64, value int64) []byte {
 	t.Helper()
 
-	return enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{
-		Command: &worldv2.Command{Seq: seq, TypeId: h.putID, Payload: h.putPayload(value)},
+	return enveloped(t, &worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Command{
+		Command: &worldv3.Command{Seq: seq, TypeId: h.putID, Payload: h.putPayload(value)},
 	}})
 }
 
 // awaitGoodbye waits for the shard's goodbye on the stream and returns it.
-func awaitGoodbye(t *testing.T, conn *h2Conn) *worldv2.Goodbye {
+func awaitGoodbye(t *testing.T, conn *h2Conn) *worldv3.Goodbye {
 	t.Helper()
 
-	var goodbye *worldv2.Goodbye
+	var goodbye *worldv3.Goodbye
 
 	require.Eventually(t, func() bool {
 		goodbye = goodbyeOf(t, conn.sent())
@@ -145,7 +145,7 @@ func awaitGoodbyes(t *testing.T, h *harness, want session.GoodbyeStats) {
 // rawEnd is one way the shard ends a raw session while its client goes on sending.
 type rawEnd struct {
 	name   string
-	reason worldv2.GoodbyeReason
+	reason worldv3.GoodbyeReason
 	status string
 	tune   func(*session.Options)
 	// end makes the shard end the session of the player.
@@ -180,8 +180,8 @@ func rawEnds() []rawEnd {
 				t.Helper()
 
 				// A command larger than the shard reads.
-				conn.data(enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{
-					Command: &worldv2.Command{Seq: 1, TypeId: h.putID, Payload: make([]byte, 8<<10)},
+				conn.data(enveloped(t, &worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Command{
+					Command: &worldv3.Command{Seq: 1, TypeId: h.putID, Payload: make([]byte, 8<<10)},
 				}}), false)
 			},
 		},
@@ -353,9 +353,9 @@ func TestSubscribeIsSaidGoodbyeAndEndsAtOnce(t *testing.T) {
 			hello := freshHello(h)
 
 			conn := dialH2(t, h.http.URL)
-			conn.request(worldv2connect.SessionServiceSubscribeProcedure, protocol.contentType,
+			conn.request(worldv3connect.SessionServiceSubscribeProcedure, protocol.contentType,
 				connectVersion, "1", session.DevPlayerIDHeader, "dana")
-			conn.data(enveloped(t, &worldv2.SubscribeRequest{Hello: hello}), true)
+			conn.data(enveloped(t, &worldv3.SubscribeRequest{Hello: hello}), true)
 
 			require.Eventually(t, func() bool {
 				h.poll()
@@ -397,7 +397,7 @@ func TestEveryEndTheShardChoosesSaysGoodbye(t *testing.T) {
 		window int
 		// end makes the shard end c's session.
 		end    func(t *testing.T, h *harness, c *client)
-		reason worldv2.GoodbyeReason
+		reason worldv3.GoodbyeReason
 		code   connect.Code
 		want   session.StreamEnd
 	}{
@@ -512,13 +512,13 @@ func TestEveryEndTheShardChoosesSaysGoodbye(t *testing.T) {
 
 // fakeShard serves SessionService.Open by hand: it reads the client's hello, sends the messages,
 // and then does what after says with the stream.
-func fakeShard(t *testing.T, messages []*worldv2.ServerMessage, after func(ctx context.Context) error) string {
+func fakeShard(t *testing.T, messages []*worldv3.ServerMessage, after func(ctx context.Context) error) string {
 	t.Helper()
 
 	mux := http.NewServeMux()
-	mux.Handle(worldv2connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
-		worldv2connect.SessionServiceOpenProcedure,
-		func(ctx context.Context, stream *connect.BidiStream[worldv2.ClientMessage, worldv2.ServerMessage]) error {
+	mux.Handle(worldv3connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
+		worldv3connect.SessionServiceOpenProcedure,
+		func(ctx context.Context, stream *connect.BidiStream[worldv3.ClientMessage, worldv3.ServerMessage]) error {
 			if _, err := stream.Receive(); err != nil {
 				return err
 			}
@@ -553,19 +553,19 @@ func fakeShard(t *testing.T, messages []*worldv2.ServerMessage, after func(ctx c
 func TestTheGoodbyeIsTheVerdict(t *testing.T) {
 	t.Parallel()
 
-	hello := &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: &worldv2.ServerHello{
-		Status: worldv2.HelloStatus_HELLO_STATUS_OK,
+	hello := &worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Hello{Hello: &worldv3.ServerHello{
+		Status: worldv3.HelloStatus_HELLO_STATUS_OK,
 	}}}
 
-	said := func(reason worldv2.GoodbyeReason) *worldv2.ServerMessage {
-		return &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Goodbye{
-			Goodbye: &worldv2.Goodbye{Reason: reason, Message: "by hand"},
+	said := func(reason worldv3.GoodbyeReason) *worldv3.ServerMessage {
+		return &worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Goodbye{
+			Goodbye: &worldv3.Goodbye{Reason: reason, Message: "by hand"},
 		}}
 	}
 
 	for _, tc := range []struct {
 		name   string
-		reason worldv2.GoodbyeReason
+		reason worldv3.GoodbyeReason
 		// after is what the shard does with the stream once it has said goodbye.
 		after func(ctx context.Context) error
 		want  session.StreamEnd
@@ -607,7 +607,7 @@ func TestTheGoodbyeIsTheVerdict(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			url := fakeShard(t, []*worldv2.ServerMessage{hello, said(tc.reason)}, tc.after)
+			url := fakeShard(t, []*worldv3.ServerMessage{hello, said(tc.reason)}, tc.after)
 
 			httpClient, closeIdle := session.NewH2CClient()
 			defer closeIdle()
@@ -615,7 +615,7 @@ func TestTheGoodbyeIsTheVerdict(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 
-			sess, err := session.NewClient(httpClient, url).Open(ctx, &worldv2.ClientHello{}, nil)
+			sess, err := session.NewClient(httpClient, url).Open(ctx, &worldv3.ClientHello{}, nil)
 			require.NoError(t, err)
 
 			// The hello, and the goodbye: the session hands both over.
@@ -715,8 +715,8 @@ func TestWhatArrivesAfterAGoodbyeIsDroppedUpToABound(t *testing.T) {
 	// Commands with a payload that fills most of a frame, a little more of them than the bound.
 	const size = 12 << 10
 
-	command := enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{
-		Command: &worldv2.Command{Seq: 1, TypeId: h.putID, Payload: make([]byte, size)},
+	command := enveloped(t, &worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Command{
+		Command: &worldv3.Command{Seq: 1, TypeId: h.putID, Payload: make([]byte, size)},
 	}})
 
 	before := h.srv.Stats()
@@ -756,7 +756,7 @@ func TestWhatArrivesAfterAGoodbyeCountsAsItArrived(t *testing.T) {
 				hello := freshHello(h)
 				hello.SchemaHash = make([]byte, size)
 
-				return enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}})
+				return enveloped(t, &worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Hello{Hello: hello}})
 			},
 		},
 		{
@@ -777,7 +777,7 @@ func TestWhatArrivesAfterAGoodbyeCountsAsItArrived(t *testing.T) {
 				message := protowire.AppendTag(nil, 2, protowire.BytesType)
 				message = protowire.AppendBytes(message, command)
 
-				decoded := &worldv2.ClientMessage{}
+				decoded := &worldv3.ClientMessage{}
 				require.NoError(t, proto.Unmarshal(message, decoded))
 				require.Less(t, proto.Size(decoded), 2<<10, "the payload did not decode to one kilobyte")
 
@@ -844,7 +844,7 @@ func TestTheBoundAfterAGoodbyeIsTheBytesThatArrive(t *testing.T) {
 				hello := freshHello(h)
 				hello.SchemaHash = make([]byte, len(chunk)-64)
 
-				return enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}})
+				return enveloped(t, &worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Hello{Hello: hello}})
 			},
 		},
 	} {
@@ -887,18 +887,18 @@ func TestTheBoundAfterAGoodbyeIsTheBytesThatArrive(t *testing.T) {
 func TestGoodbyeIn(t *testing.T) {
 	t.Parallel()
 
-	marshal := func(msg *worldv2.ServerMessage) []byte {
+	marshal := func(msg *worldv3.ServerMessage) []byte {
 		data, err := proto.Marshal(msg)
 		require.NoError(t, err)
 
 		return data
 	}
 
-	goodbye := marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Goodbye{
-		Goodbye: &worldv2.Goodbye{Reason: byeFlooded, Message: "too many"},
+	goodbye := marshal(&worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Goodbye{
+		Goodbye: &worldv3.Goodbye{Reason: byeFlooded, Message: "too many"},
 	}})
 	frame := marshal(
-		&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Tick{Tick: &worldv2.TickFrame{Tick: 7}}},
+		&worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Tick{Tick: &worldv3.TickFrame{Tick: 7}}},
 	)
 
 	// A field nobody knows, number 99, as a varint.
@@ -919,8 +919,8 @@ func TestGoodbyeIn(t *testing.T) {
 			msg:  append(append([]byte{}, goodbye...), frame...),
 		},
 		{name: "a tick frame and then a goodbye", msg: append(append([]byte{}, frame...), goodbye...), want: true},
-		{name: "bytes that are no message", msg: []byte{0x2a, 0x7f, 0x01}},
-		{name: "field 5 as a number", msg: []byte{0x28, 0x01}},
+		{name: "bytes that are no message", msg: []byte{0x22, 0x7f, 0x01}},
+		{name: "field 4 as a number", msg: []byte{0x20, 0x01}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

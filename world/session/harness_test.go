@@ -17,7 +17,7 @@ import (
 	"connectrpc.com/otelconnect"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/session"
 	worldsync "github.com/argus-labs/world-engine/world/sync"
@@ -28,7 +28,7 @@ import (
 // The game the transport's tests serve
 // -------------------------------------------------------------------------------------------------
 
-// Clock is a public singleton that changes every tick, so every frame carries something.
+// Clock is a public var that changes every tick, so every frame carries something.
 type Clock struct {
 	Ticks uint64
 }
@@ -46,10 +46,10 @@ type Put struct {
 
 // Applied counts the Put commands that ran, by value: a command that ran twice shows here.
 type Applied struct {
-	Runs world.Map[int64, uint32]
+	Runs map[int64]uint32
 }
 
-// Blast is a host signal that makes the shard emit Bytes of event payload to everyone.
+// Blast is a host input that makes the shard emit Bytes of event payload to everyone.
 type Blast struct {
 	Bytes  uint32
 	Number uint64
@@ -63,99 +63,97 @@ type Blob struct {
 
 // Seen records the session signals the shard received, in order.
 type Seen struct {
-	Log world.List[string]
+	Log []string
 }
 
-type clockSystem struct {
-	Clock world.WriteSingleton[Clock]
+type probeGame struct {
+	Clock   world.Var[Clock]
+	Applied world.Var[Applied]
+	Seen    world.Var[Seen]
+	Notes   world.Table[Note]
+	Puts    world.Command[Put]
+	Blasts  world.Input[Blast]
+	Blobs   world.Event[Blob]
+	Signals session.Signals
+
+	// panicOnValue, when non-zero, causes Put with that value to panic inside Update.
+	panicOnValue int64
+	ownerNote    map[world.Identity]world.Entity
 }
 
-func (s clockSystem) Run(world.Tick) {
-	s.Clock.Mut().Ticks++
-}
+func newProbeFactory(extra func(*world.Registry), panicOn int64) (world.Factory, **probeGame) {
+	var out *probeGame
 
-type putSystem struct {
-	Puts     world.Cmds[Put]
-	Applied  world.WriteSingleton[Applied]
-	Notes    world.Write[Note]
-	Entities world.Entities
-}
+	factory := func(reg *world.Registry) world.Game {
+		g := &probeGame{
+			Clock:        world.NewVar[Clock](reg, "probe.Clock", world.Public),
+			Applied:      world.NewVar[Applied](reg, "probe.Applied", world.Public),
+			Seen:         world.NewVar[Seen](reg, "probe.Seen", world.Public),
+			Notes:        world.NewTable[Note](reg, "probe.Note", world.Owner),
+			Puts:         world.NewCommand[Put](reg, "probe.Put"),
+			Blasts:       world.NewInput[Blast](reg, "probe.Blast"),
+			Blobs:        world.NewEvent[Blob](reg, "probe.Blob"),
+			Signals:      session.NewSignals(reg),
+			panicOnValue: panicOn,
+			ownerNote:    make(map[world.Identity]world.Entity),
+		}
 
-func (s putSystem) Run(world.Tick) {
-	s.Puts.Each(func(cmd world.Cmd[Put]) error { return s.put(cmd.Sender, cmd.Body.Value) })
-}
+		if extra != nil {
+			extra(reg)
+		}
 
-func (s putSystem) put(sender world.Identity, value int64) error {
-	if value < 0 {
-		return world.Reject("negative")
+		out = g
+
+		return g
 	}
 
-	applied := s.Applied.Mut()
-	runs, _ := applied.Runs.Get(value)
-	applied.Runs.Set(value, runs+1)
-
-	for e := range s.Entities.OwnedBy(sender) {
-		s.Notes.Set(e, Note{Value: value})
-
-		return nil
-	}
-
-	s.Notes.Set(s.Entities.Spawn(sender), Note{Value: value})
-
-	return nil
+	return factory, &out
 }
 
-type blastSystem struct {
-	Blasts world.Recv[Blast]
-	Blobs  world.Emit[Blob]
-}
+func (g *probeGame) Update(ctx *world.Context) {
+	g.Clock.Mut().Ticks++
 
-func (s blastSystem) Run(world.Tick) {
-	for blast := range s.Blasts.All() {
-		s.Blobs.Send(Blob{Number: blast.Number, Data: incompressible(int(blast.Bytes))})
-	}
-}
+	for cmd := range g.Puts.All(ctx) {
+		val := cmd.Body.Value
+		if g.panicOnValue != 0 && val == g.panicOnValue {
+			panic("probe panic on poison value")
+		}
 
-type seenSystem struct {
-	Connected    world.Recv[session.Connected]
-	Disconnected world.Recv[session.Disconnected]
-	Started      world.Recv[session.Started]
-	Seen         world.WriteSingleton[Seen]
-}
+		if val < 0 {
+			cmd.Reject("negative")
 
-func (s seenSystem) Run(world.Tick) {
-	seen := s.Seen.Mut()
+			continue
+		}
 
-	for range s.Started.All() {
-		seen.Log.Append("started")
-	}
+		applied := g.Applied.Mut()
+		if applied.Runs == nil {
+			applied.Runs = make(map[int64]uint32)
+		}
 
-	for c := range s.Connected.All() {
-		seen.Log.Append("+" + string(c.Identity))
-	}
+		applied.Runs[val]++
 
-	for d := range s.Disconnected.All() {
-		seen.Log.Append("-" + string(d.Identity))
-	}
-}
+		e, ok := g.ownerNote[cmd.Sender]
+		if !ok || !ctx.Entities.Alive(e) {
+			e = ctx.Entities.Spawn(cmd.Sender)
+			g.ownerNote[cmd.Sender] = e
+		}
 
-// probeModule is the module the tests serve, with extra parts a test adds to it.
-func probeModule(extra ...world.Part) world.ModuleDef {
-	parts := []world.Part{
-		world.Singleton[Clock](world.Public),
-		world.Singleton[Applied](world.Public),
-		world.Singleton[Seen](world.Public),
-		world.Component[Note](world.Owner),
-		world.Command[Put](),
-		world.Signal[Blast](world.External),
-		world.Event[Blob](),
-		world.System(clockSystem{}),
-		world.System(putSystem{}),
-		world.System(blastSystem{}),
-		world.System(seenSystem{}),
+		g.Notes.Set(e, Note{Value: val})
 	}
 
-	return world.Module("probe", append(parts, extra...)...)
+	for in := range g.Blasts.All(ctx) {
+		g.Blobs.Broadcast(ctx, Blob{Number: in.Body.Number, Data: incompressible(int(in.Body.Bytes))})
+	}
+
+	seen := g.Seen.Mut()
+
+	for c := range g.Signals.Connected.All(ctx) {
+		seen.Log = append(seen.Log, "+"+string(c.Body.Identity))
+	}
+
+	for d := range g.Signals.Disconnected.All(ctx) {
+		seen.Log = append(seen.Log, "-"+string(d.Body.Identity))
+	}
 }
 
 // incompressible returns n bytes that a compressor cannot shrink, so that a test that fills a
@@ -187,6 +185,7 @@ const testTickRate = 50
 type harness struct {
 	t       *testing.T
 	shard   *world.World
+	game    *probeGame
 	catalog *wire.Catalog
 	builder *worldsync.Builder
 	srv     *session.Server
@@ -194,17 +193,13 @@ type harness struct {
 	putID   uint32
 	blobID  uint32
 
-	// logging makes tick keep what a journal would have of each tick, in logged: its number and
-	// its replies as the shard gave them, before the server put the clients' numbers in them.
-	logging bool
-	logged  []world.TickResult
-	// taken is the journal's record of the sequence space numbers its hosts have reserved, for a
-	// harness that plays a shard with a journal.
+	// taken is the durable store's record of the sequence space numbers its hosts have reserved,
+	// for a harness that plays a shard with persistent snapshots.
 	taken *numbers
 	// mu serializes the ticks of tests that tick from more than one goroutine.
 	mu     sync.Mutex
-	blasts []world.Input
-	inputs []world.Input
+	blasts []world.InputItem
+	inputs []world.InputItem
 	// exits records when each stream's handler returned, by the test stream ID header.
 	exitsMu sync.Mutex
 	exits   map[string]time.Time
@@ -223,17 +218,20 @@ func newHarness(t *testing.T, tune func(*session.Options)) *harness {
 
 // harnessGame changes the game a harness serves.
 type harnessGame struct {
-	// extra are parts added to the probe module.
-	extra []world.Part
+	// extra registers additional types on the shard's registry.
+	extra func(*world.Registry)
 	// lock returns the lock the shard is bound to, given its schema. Nil means a new lock.
 	lock func(wire.Schema) *wire.Lock
+	// panicOnValue, when non-zero, causes Put with that value to panic inside Update.
+	panicOnValue int64
 }
 
 func newHarnessOf(t *testing.T, game harnessGame, tune func(*session.Options)) *harness {
 	t.Helper()
 
-	shard, err := world.NewWithOptions(world.Options{TickRate: testTickRate}, probeModule(game.extra...),
-		session.Module())
+	factory, gamePtr := newProbeFactory(game.extra, game.panicOnValue)
+
+	shard, err := world.New(factory, world.Options{TickRate: testTickRate})
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())
@@ -244,8 +242,9 @@ func newHarnessOf(t *testing.T, game harnessGame, tune func(*session.Options)) *
 		lock = game.lock(schema)
 	}
 
-	catalog, err := wire.Bind(shard.Schema(), lock)
+	catalog, err := wire.Bind(shard.Schema(), lock, wire.WithReflection())
 	require.NoError(t, err)
+	require.NoError(t, shard.BindCodecs(catalog.Codecs()))
 
 	builder, err := worldsync.NewBuilder(shard, catalog)
 	require.NoError(t, err)
@@ -261,7 +260,7 @@ func newHarnessOf(t *testing.T, game harnessGame, tune func(*session.Options)) *
 		Authenticator: session.DevAuthenticator{},
 		StreamEpoch:   77,
 		TickRate:      testTickRate,
-		Notices:       session.HasModule(shard.Schema()),
+		Notices:       session.HasSignals(shard.Schema()),
 		Interceptors:  []connect.Interceptor{telemetry},
 	}
 	if tune != nil {
@@ -272,7 +271,8 @@ func newHarnessOf(t *testing.T, game harnessGame, tune func(*session.Options)) *
 	require.NoError(t, err)
 
 	h := &harness{
-		t: t, shard: shard, catalog: catalog, builder: builder, srv: srv, exits: make(map[string]time.Time),
+		t: t, shard: shard, game: *gamePtr, catalog: catalog, builder: builder, srv: srv,
+		exits: make(map[string]time.Time),
 	}
 
 	put, ok := catalog.ByName("probe.Put")
@@ -317,7 +317,7 @@ func (h *harness) blast(number uint64, n int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	h.blasts = append(h.blasts, world.Input{
+	h.blasts = append(h.blasts, world.InputItem{
 		Sender: world.HostIdentity, Body: Blast{Bytes: uint32(n), Number: number},
 	})
 }
@@ -348,10 +348,6 @@ func (h *harness) tickErr() (world.TickNum, error) {
 	res, err := h.shard.Tick(h.inputs...)
 	if err != nil {
 		return 0, err
-	}
-
-	if h.logging {
-		h.logged = append(h.logged, world.TickResult{Tick: res.Tick, Replies: slices.Clone(res.Replies)})
 	}
 
 	framed := res
@@ -444,7 +440,7 @@ type client struct {
 	id     string
 	sess   *session.ClientSession
 	mirror *worldsync.Mirror
-	hello  *worldv2.ClientHello
+	hello  *worldv3.ClientHello
 	cancel context.CancelFunc
 
 	mu      sync.Mutex
@@ -471,7 +467,7 @@ type clientOptions struct {
 	// hello, when set, is the hello the client sends: the one a mirror gives, which carries the
 	// reconnect token. Without it the client sends a hello with no token field, which is that of a
 	// client that has just started.
-	hello *worldv2.ClientHello
+	hello *worldv3.ClientHello
 	// via, when set, is the HTTP client the session is opened with: sessions opened with one
 	// client share its HTTP/2 connection. Without it the session gets a connection of its own.
 	via *http.Client
@@ -574,7 +570,7 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 	h.t.Cleanup(cancel)
 
 	hash := h.catalog.SchemaHash()
-	hello := &worldv2.ClientHello{
+	hello := &worldv3.ClientHello{
 		ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:], StreamEpoch: opts.lastStream,
 	}
 

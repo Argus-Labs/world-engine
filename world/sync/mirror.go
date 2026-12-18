@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 )
@@ -47,13 +47,13 @@ func (e Event) Value() any {
 // Reply is the outcome of one command, as a frame delivered it.
 type Reply struct {
 	Seq     uint64
-	Code    worldv2.ReplyCode
+	Code    worldv3.ReplyCode
 	Message string
 }
 
 // OK reports whether the command was accepted. A code the client does not know is a failure.
 func (r Reply) OK() bool {
-	return r.Code == worldv2.ReplyCode_REPLY_CODE_OK
+	return r.Code == worldv3.ReplyCode_REPLY_CODE_OK
 }
 
 // mirrorTable holds the rows of one table in the order they arrived, with the hole a delete
@@ -97,7 +97,7 @@ func (t *mirrorTable) clear() {
 	t.ents, t.rows = t.ents[:0], t.rows[:0]
 }
 
-// stagedRow is a decoded row or singleton value that has not been applied yet.
+// stagedRow is a decoded row or var value that has not been applied yet.
 type stagedRow struct {
 	table  *mirrorTable
 	single *mirrorSingle
@@ -136,7 +136,7 @@ type Mirror struct {
 	kept bool
 
 	// goodbye is the goodbye the shard ended the session with, when it said one.
-	goodbye *worldv2.Goodbye
+	goodbye *worldv3.Goodbye
 
 	events  []Event
 	replies []Reply
@@ -145,7 +145,7 @@ type Mirror struct {
 	gaps    uint64
 	onEvent func(Event)
 
-	msg     worldv2.ServerMessage
+	msg     worldv3.ServerMessage
 	scratch []stagedRow
 }
 
@@ -161,13 +161,14 @@ func NewMirror(catalog *wire.Catalog) *Mirror {
 
 	for _, entry := range catalog.Entries() {
 		switch entry.Kind {
-		case wire.KindComponent:
+		case wire.KindTable:
 			t := &mirrorTable{entry: entry, index: map[world.Entity]int{}}
 			m.tables[entry.ID], m.byType[entry.Type] = t, t
-		case wire.KindSingleton:
+		case wire.KindVar:
 			s := &mirrorSingle{entry: entry, value: reflect.New(entry.Type).UnsafePointer()}
 			m.singles[entry.ID], m.oneOf[entry.Type] = s, s
-		case wire.KindQueue, wire.KindOutbox, wire.KindCommand, wire.KindEvent, wire.KindSignal, wire.KindStruct:
+		case wire.KindTimers, wire.KindOutbox, wire.KindCommand, wire.KindInput,
+			wire.KindEvent, wire.KindSnapshotter, wire.KindStruct:
 		}
 	}
 
@@ -252,9 +253,8 @@ func (m *Mirror) ReconnectToken() []byte {
 // mirror applies, which has no space before it.
 //
 // The space is kept when the hello names the token the mirror held, under the stream epoch the
-// mirror held, or under another one when the token has bytes in it: the shard started again and
-// its journal brought the space back. A shard from before the token sends none, and remembers
-// nothing across a restart.
+// mirror held, or under another one when the token has bytes in it: the shard restarted from a
+// snapshot that preserved the space.
 func (m *Mirror) SequenceSpaceKept() bool {
 	return m.kept
 }
@@ -264,7 +264,7 @@ func (m *Mirror) SequenceSpaceKept() bool {
 // ServerHello applied. A mirror that has applied none says so with a zero epoch and a token with
 // no bytes in it, which is how a client that has just started asks for a sequence space of its
 // own. Call Hello once per attempt, even when the previous dial timed out.
-func (m *Mirror) Hello() *worldv2.ClientHello {
+func (m *Mirror) Hello() *worldv3.ClientHello {
 	hash := m.catalog.SchemaHash()
 
 	token := []byte{}
@@ -276,7 +276,7 @@ func (m *Mirror) Hello() *worldv2.ClientHello {
 		m.attempt++
 	}
 
-	return &worldv2.ClientHello{
+	return &worldv3.ClientHello{
 		ProtocolEpoch:    m.catalog.Epoch(),
 		SchemaHash:       hash[:],
 		StreamEpoch:      m.epoch,
@@ -289,14 +289,14 @@ func (m *Mirror) Hello() *worldv2.ClientHello {
 //
 // A hello with a status other than OK is ErrRefused. A hello whose stream epoch differs from the
 // one the mirror held drops the mirror's state. A baseline replaces the state; a tick frame
-// changes it, and must be newer than it. A goodbye
-// changes nothing the mirror holds and is kept for Goodbye to return. A type ID the catalog does
-// not have, and a message kind this build does not know, are skipped.
+// changes it, and must be newer than it. A goodbye changes nothing the mirror holds and is kept
+// for Goodbye to return. A type ID the catalog does not have, and a message kind this build does
+// not know, are skipped.
 //
 // A mirror holds the shard's whole catalog, which a generated client does not, and uses it as a
 // check on the shard: a type ID the catalog has as another kind than its section holds (an event's
 // among the upserts, a table's among the events) is ErrMalformed here, where FRAME.md has a client
-// skip it as a type it has no table, singleton or event for.
+// skip it as a type it has no table, var or event for.
 func (m *Mirror) Apply(msg []byte) error {
 	defer m.msg.Reset()
 
@@ -305,13 +305,13 @@ func (m *Mirror) Apply(msg []byte) error {
 	}
 
 	switch kind := m.msg.GetKind().(type) {
-	case *worldv2.ServerMessage_Hello:
+	case *worldv3.ServerMessage_Hello:
 		return m.applyHello(kind.Hello)
-	case *worldv2.ServerMessage_Baseline:
+	case *worldv3.ServerMessage_Baseline:
 		return m.applyBaseline(kind.Baseline)
-	case *worldv2.ServerMessage_Tick:
+	case *worldv3.ServerMessage_Tick:
 		return m.applyFrame(kind.Tick)
-	case *worldv2.ServerMessage_Goodbye:
+	case *worldv3.ServerMessage_Goodbye:
 		// It brings nothing to read either: what the message before it brought is not read twice.
 		m.goodbye = proto.CloneOf(kind.Goodbye)
 		m.events, m.replies, m.reset, m.skipped = nil, nil, false, 0
@@ -327,15 +327,15 @@ func (m *Mirror) Apply(msg []byte) error {
 // the reason the session ended, whatever the stream then ended with: the table under "How a
 // stream ends" in FRAME.md says what a client does about each. The next hello the mirror applies
 // begins another session, which has none.
-func (m *Mirror) Goodbye() (*worldv2.Goodbye, bool) {
+func (m *Mirror) Goodbye() (*worldv3.Goodbye, bool) {
 	return m.goodbye, m.goodbye != nil
 }
 
 // serverMessageGoodbye is the field number of ServerMessage.goodbye, and serverMessageMembers the
 // highest field number of a member of the message's oneof.
 const (
-	serverMessageGoodbye = 5
-	serverMessageMembers = 5
+	serverMessageGoodbye = 4
+	serverMessageMembers = 4
 )
 
 // GoodbyeIn returns the goodbye an encoded ServerMessage carries, and whether it carries one. It
@@ -344,7 +344,7 @@ const (
 // so it costs a frame nothing. As for any oneof, the last member on the wire is the one that is
 // set. Bytes that are no message carry no goodbye: the mirror that applies them says what is
 // wrong with them.
-func GoodbyeIn(msg []byte) (*worldv2.Goodbye, bool) {
+func GoodbyeIn(msg []byte) (*worldv3.Goodbye, bool) {
 	var member []byte
 
 	found := false
@@ -380,7 +380,7 @@ func GoodbyeIn(msg []byte) (*worldv2.Goodbye, bool) {
 		return nil, false
 	}
 
-	goodbye := &worldv2.Goodbye{}
+	goodbye := &worldv3.Goodbye{}
 	if err := proto.Unmarshal(member, goodbye); err != nil {
 		return nil, false
 	}
@@ -388,8 +388,8 @@ func GoodbyeIn(msg []byte) (*worldv2.Goodbye, bool) {
 	return goodbye, true
 }
 
-func (m *Mirror) applyHello(hello *worldv2.ServerHello) error {
-	if status := hello.GetStatus(); status != worldv2.HelloStatus_HELLO_STATUS_OK {
+func (m *Mirror) applyHello(hello *worldv3.ServerHello) error {
+	if status := hello.GetStatus(); status != worldv3.HelloStatus_HELLO_STATUS_OK {
 		return fmt.Errorf("%w: %s: %s", ErrRefused, status, hello.GetMessage())
 	}
 
@@ -419,7 +419,7 @@ func (m *Mirror) applyHello(hello *worldv2.ServerHello) error {
 	return nil
 }
 
-func (m *Mirror) applyBaseline(baseline *worldv2.Baseline) error {
+func (m *Mirror) applyBaseline(baseline *worldv3.Baseline) error {
 	tick := world.TickNum(baseline.GetTick())
 	if m.partial && tick != m.tick {
 		return fmt.Errorf("%w: a baseline part of tick %d follows one of tick %d", ErrMalformed, tick, m.tick)
@@ -442,7 +442,7 @@ func (m *Mirror) applyBaseline(baseline *worldv2.Baseline) error {
 	return nil
 }
 
-func (m *Mirror) applyFrame(frame *worldv2.TickFrame) error {
+func (m *Mirror) applyFrame(frame *worldv3.TickFrame) error {
 	if !m.ready {
 		return ErrNoBaseline
 	}
@@ -511,7 +511,7 @@ func (m *Mirror) clear() {
 
 // Decode into separate values until the entire message passes validation.
 // Only store returns the cleared workspace. A failure drops the partial batch.
-func (m *Mirror) stage(tables []*worldv2.TableUpserts, singles []*worldv2.SingletonUpsert) ([]stagedRow, error) {
+func (m *Mirror) stage(tables []*worldv3.TableUpserts, singles []*worldv3.SingletonUpsert) ([]stagedRow, error) {
 	buf := m.scratch
 	m.scratch = nil
 
@@ -538,7 +538,7 @@ func (m *Mirror) store(staged []stagedRow) {
 
 // decodeUpserts decodes the rows of every table the catalog knows, and checks the ones it does
 // not know only for shape.
-func (m *Mirror) decodeUpserts(staged []stagedRow, upserts []*worldv2.TableUpserts) ([]stagedRow, error) {
+func (m *Mirror) decodeUpserts(staged []stagedRow, upserts []*worldv3.TableUpserts) ([]stagedRow, error) {
 	for _, up := range upserts {
 		idx, gen, rows := up.GetIndexes(), up.GetGenerations(), up.GetRows()
 		if len(idx) != len(gen) || len(idx) != len(rows) {
@@ -574,11 +574,11 @@ func (m *Mirror) decodeUpserts(staged []stagedRow, upserts []*worldv2.TableUpser
 	return staged, nil
 }
 
-func (m *Mirror) decodeSingletons(staged []stagedRow, upserts []*worldv2.SingletonUpsert) ([]stagedRow, error) {
+func (m *Mirror) decodeSingletons(staged []stagedRow, upserts []*worldv3.SingletonUpsert) ([]stagedRow, error) {
 	for _, up := range upserts {
 		s := m.singles[up.GetTypeId()]
 		if s == nil {
-			if err := m.unknown(up.GetTypeId(), "singleton"); err != nil {
+			if err := m.unknown(up.GetTypeId(), "var"); err != nil {
 				return nil, err
 			}
 
@@ -587,7 +587,7 @@ func (m *Mirror) decodeSingletons(staged []stagedRow, upserts []*worldv2.Singlet
 
 		value := reflect.New(s.entry.Type).UnsafePointer()
 		if err := s.entry.Codec.Decode(up.GetValue(), value); err != nil {
-			return nil, fmt.Errorf("%w: singleton %s: %w", ErrMalformed, s.entry.Name, err)
+			return nil, fmt.Errorf("%w: var %s: %w", ErrMalformed, s.entry.Name, err)
 		}
 
 		staged = append(staged, stagedRow{single: s, value: value})
@@ -596,11 +596,15 @@ func (m *Mirror) decodeSingletons(staged []stagedRow, upserts []*worldv2.Singlet
 	return staged, nil
 }
 
-func (m *Mirror) decodeEvents(batches []*worldv2.EventBatch) ([]Event, error) {
-	var events []Event
+func (m *Mirror) decodeEvents(raw []*worldv3.Event) ([]Event, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
 
-	for _, batch := range batches {
-		entry, ok := m.catalog.ByID(batch.GetTypeId())
+	events := make([]Event, 0, len(raw))
+
+	for _, ev := range raw {
+		entry, ok := m.catalog.ByID(ev.GetTypeId())
 		if !ok {
 			continue
 		}
@@ -610,22 +614,18 @@ func (m *Mirror) decodeEvents(batches []*worldv2.EventBatch) ([]Event, error) {
 				ErrMalformed, entry.ID, entry.Name, entry.Kind)
 		}
 
-		events = slices.Grow(events, len(batch.GetPayloads()))
-
-		for _, payload := range batch.GetPayloads() {
-			value := reflect.New(entry.Type).UnsafePointer()
-			if err := entry.Codec.Decode(payload, value); err != nil {
-				return nil, fmt.Errorf("%w: event %s: %w", ErrMalformed, entry.Name, err)
-			}
-
-			events = append(events, Event{Type: entry, ptr: value})
+		value := reflect.New(entry.Type).UnsafePointer()
+		if err := entry.Codec.Decode(ev.GetPayload(), value); err != nil {
+			return nil, fmt.Errorf("%w: event %s: %w", ErrMalformed, entry.Name, err)
 		}
+
+		events = append(events, Event{Type: entry, ptr: value})
 	}
 
 	return events, nil
 }
 
-// unknown decides what a type ID that is not a table, or not a singleton, means where one was
+// unknown decides what a type ID that is not a table, or not a var, means where one was
 // expected: nothing when the catalog does not have it, an error when it has it as something else.
 func (m *Mirror) unknown(typeID uint32, want string) error {
 	entry, ok := m.catalog.ByID(typeID)
@@ -637,7 +637,7 @@ func (m *Mirror) unknown(typeID uint32, want string) error {
 		ErrMalformed, typeID, entry.Name, want, entry.Kind)
 }
 
-func (m *Mirror) checkDeletes(deletes []*worldv2.TableDeletes) error {
+func (m *Mirror) checkDeletes(deletes []*worldv3.TableDeletes) error {
 	for _, del := range deletes {
 		if len(del.GetIndexes()) != len(del.GetGenerations()) {
 			return fmt.Errorf("%w: type %d has %d deleted indexes and %d generations",
@@ -672,9 +672,9 @@ func (m *Mirror) Rows(typeID uint32) iter.Seq2[world.Entity, unsafe.Pointer] {
 	}
 }
 
-// Singleton returns a pointer to the value the mirror holds of the singleton with the given type
-// ID, whose type is the catalog entry's, or nil when the catalog has no such singleton.
-func (m *Mirror) Singleton(typeID uint32) unsafe.Pointer {
+// Var returns a pointer to the value the mirror holds of the var with the given type ID, whose
+// type is the catalog entry's, or nil when the catalog has no such var.
+func (m *Mirror) Var(typeID uint32) unsafe.Pointer {
 	if s := m.singles[typeID]; s != nil {
 		return s.value
 	}
@@ -727,9 +727,9 @@ func All[T any](m *Mirror) iter.Seq2[world.Entity, T] {
 	}
 }
 
-// GetSingleton returns singleton T as the mirror holds it. It reports false when T is not a
-// singleton of the catalog. A singleton no message has set holds its zero value.
-func GetSingleton[T any](m *Mirror) (T, bool) {
+// GetVar returns var T as the mirror holds it. It reports false when T is not a var of the
+// catalog. A var no message has set holds its zero value.
+func GetVar[T any](m *Mirror) (T, bool) {
 	if s := m.oneOf[reflect.TypeFor[T]()]; s != nil {
 		return *(*T)(s.value), true
 	}

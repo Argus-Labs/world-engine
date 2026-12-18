@@ -2,8 +2,6 @@ package session_test
 
 import (
 	"errors"
-	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -11,23 +9,25 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/session"
 )
 
-const codeMalformed = worldv2.ReplyCode_REPLY_CODE_MALFORMED
+const (
+	codeMalformed = worldv3.ReplyCode_REPLY_CODE_MALFORMED
+	codeInternal  = worldv3.ReplyCode_REPLY_CODE_INTERNAL
+)
 
 // -------------------------------------------------------------------------------------------------
-// A shard that is started again
+// A shard that is started again from a snapshot
 // -------------------------------------------------------------------------------------------------
 
-// testHistory is the history of the journal the restart tests play.
+// testHistory is the history of the durable store the restart tests play.
 const testHistory = 0x1234
 
-// numbers is a journal's record of the sequence space numbers its hosts have reserved: what a
-// host keeps in its journal directory, and what makes a number one process handed out never come
-// from the next.
+// numbers is a durable store's record of the sequence space numbers its hosts have reserved: what
+// makes a number one process handed out never come from the next.
 type numbers struct {
 	next atomic.Uint32
 }
@@ -46,72 +46,84 @@ func (n *numbers) reserve(from uint32) (uint32, uint32, error) {
 	}
 }
 
-// journaled returns a harness whose server remembers as a host with a journal makes it: it names
-// a history, its sequence space numbers are reserved in the journal's record of them, and its
-// memory is one the test holds, as the host does, to store it and to bring it back.
-func journaled(
+// durable returns a harness whose server remembers across restarts: it names a history, its
+// sequence space numbers are reserved in taken, and its memory is one the test holds to snapshot
+// and restore.
+func durable(
 	t *testing.T, epoch uint64, mem *session.Memory, taken *numbers, tune func(*session.Options),
 ) *harness {
 	t.Helper()
 
-	h := newHarness(t, func(o *session.Options) {
+	return durableWithGame(t, harnessGame{}, epoch, mem, taken, tune)
+}
+
+func durableWithGame(
+	t *testing.T, game harnessGame, epoch uint64, mem *session.Memory, taken *numbers,
+	tune func(*session.Options),
+) *harness {
+	t.Helper()
+
+	h := newHarnessOf(t, game, func(o *session.Options) {
 		o.StreamEpoch, o.History, o.Memory, o.ReserveSpaces = epoch, testHistory, mem, taken.reserve
 
 		if tune != nil {
 			tune(o)
 		}
 	})
-	h.logging, h.taken = true, taken
+	h.taken = taken
 
 	return h
 }
 
-// snapshot returns the section the server's memory writes into a snapshot now, and how many ticks
-// are logged before it.
-func (h *harness) snapshot(mem *session.Memory) ([]byte, int) {
+// snapshot returns the section the server's memory writes into a snapshot now, and the shard's
+// current tick.
+func (h *harness) snapshot(mem *session.Memory) ([]byte, world.TickNum) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	return mem.AppendSnapshot(nil, nil), len(h.logged)
+	return mem.Encode(), h.shard.TickNum()
 }
 
-// restart plays the death of the process and the start of the next one on its journal: a server
-// under another stream epoch, whose memory is what a recovery makes of the snapshot's section and
-// of the logged ticks from the snapshot up to kept. The ticks after kept were lost with the
-// process. The new harness's shard is run to the tick the recovery reached, as a recovered shard
-// is.
-func (h *harness) restart(section []byte, snapshot, kept int, tune func(*session.Options)) *harness {
+// restart plays the death of the process and the start of the next one from a snapshot: a server
+// under another stream epoch whose memory is restored from section, run to snapshotTick.
+func (h *harness) restart(
+	section []byte, snapshotTick world.TickNum, tune func(*session.Options),
+) *harness {
+	h.t.Helper()
+
+	return h.restartWith(harnessGame{}, section, snapshotTick, nil, tune)
+}
+
+func (h *harness) restartWith(
+	game harnessGame, section []byte, snapshotTick world.TickNum,
+	prep func(*session.Memory), tune func(*session.Options),
+) *harness {
 	h.t.Helper()
 
 	mem := session.NewMemory(0)
 	require.NoError(h.t, mem.Restore(section))
 
-	h.mu.Lock()
-	logged := h.logged[snapshot:kept]
-	h.mu.Unlock()
-
-	for _, res := range logged {
-		mem.Replay(res)
+	if prep != nil {
+		prep(mem)
 	}
 
-	after := journaled(h.t, 78, mem, h.taken, tune)
+	after := durableWithGame(h.t, game, 78, mem, h.taken, tune)
 
-	for range kept {
+	for range snapshotTick {
 		after.tick()
 	}
 
 	return after
 }
 
-// TestRestartKeepsTheSequenceSpace: the shard is killed and started again on its journal. A client
-// comes back with the token it held, is told the same token under the new stream epoch, and sends
-// its commands again: the ones that ran before the snapshot the recovery started from, and the
-// one that ran after it, which only the log has. None runs again, and each is answered as it was.
+// TestRestartKeepsTheSequenceSpace: the shard is killed and started again from its snapshot. A
+// client comes back with the token it held, is told the same token under the new stream epoch, and
+// sends its commands again. None runs again, and each is answered as it was.
 func TestRestartKeepsTheSequenceSpace(t *testing.T) {
 	t.Parallel()
 
 	mem := session.NewMemory(0)
-	before := journaled(t, 77, mem, new(numbers), nil)
+	before := durable(t, 77, mem, new(numbers), nil)
 
 	first := before.open("alice", before.fresh()).join()
 	first.put(1, 5)
@@ -121,14 +133,14 @@ func TestRestartKeepsTheSequenceSpace(t *testing.T) {
 	requireReply(t, first, 1, codeOK)
 	requireReply(t, first, 2, codeRejected)
 
-	section, snapshot := before.snapshot(mem)
-
 	first.put(3, 7)
 	awaitStats(t, before, func(s session.Stats) bool { return s.Admitted == 3 })
 	first.awaitTick(before.tick())
 	requireReply(t, first, 3, codeOK)
 
-	after := before.restart(section, snapshot, len(before.logged), nil)
+	section, snapTick := before.snapshot(mem)
+
+	after := before.restart(section, snapTick, nil)
 
 	second := after.open("alice", first.again()).join()
 
@@ -165,13 +177,13 @@ func TestRestartKeepsTheSequenceSpace(t *testing.T) {
 // TestRestartStartsOverForAClientThatHasJustStarted: after a restart, as before one, a client
 // instance that has just started holds no token, whether its hello sends the field empty or leaves
 // it out, and gets a sequence space of its own, in which its number 1 is a new command. The space
-// the journal brought back for its identity goes with that: the instance that held it is told so
+// the snapshot brought back for its identity goes with that: the instance that held it is told so
 // when it comes back.
 func TestRestartStartsOverForAClientThatHasJustStarted(t *testing.T) {
 	t.Parallel()
 
 	mem := session.NewMemory(0)
-	before := journaled(t, 77, mem, new(numbers), nil)
+	before := durable(t, 77, mem, new(numbers), nil)
 
 	bob := before.open("bob", before.fresh()).join()
 	carol := before.open("carol", before.fresh()).join()
@@ -186,8 +198,8 @@ func TestRestartStartsOverForAClientThatHasJustStarted(t *testing.T) {
 		requireReply(t, c, 1, codeOK)
 	}
 
-	section, snapshot := before.snapshot(mem)
-	after := before.restart(section, snapshot, snapshot, nil)
+	section, snapTick := before.snapshot(mem)
+	after := before.restart(section, snapTick, nil)
 
 	// One new instance leaves the token field out, and one sends it with no bytes in it.
 	bare := after.open("bob", clientOptions{lastStream: 77}).join()
@@ -196,7 +208,7 @@ func TestRestartStartsOverForAClientThatHasJustStarted(t *testing.T) {
 	assert.NotEqual(t, bob.token(), bare.token())
 	assert.NotEqual(t, carol.token(), started.token())
 
-	// The space the journal brought back for carol went with that: the instance that held it is
+	// The space the snapshot brought back for carol went with that: the instance that held it is
 	// told so when it comes back.
 	carolAgain := after.open("carol", carol.again())
 
@@ -220,16 +232,16 @@ func TestRestartStartsOverForAClientThatHasJustStarted(t *testing.T) {
 	assert.Zero(t, after.srv.Stats().Duplicate)
 }
 
-// TestRestartWithATokenTheJournalDoesNotHave: after a restart a token names a sequence space only
-// for the identity the journal has it for. A space whose every command ran in ticks the restart
-// lost is in no journal: its client is told another token, and what it sends again runs, for the
-// first time as far as the journal goes. A token of another identity's space, and one of another
-// history, name nothing.
-func TestRestartWithATokenTheJournalDoesNotHave(t *testing.T) {
+// TestRestartWithATokenTheSnapshotDoesNotHave: after a restart a token names a sequence space only
+// for the identity the snapshot has it for. A space whose every command ran after the snapshot is
+// not in the snapshot: its client is told another token, and what it sends again runs, for the
+// first time as far as the restored state goes. A token of another identity's space, and one of
+// another history, name nothing.
+func TestRestartWithATokenTheSnapshotDoesNotHave(t *testing.T) {
 	t.Parallel()
 
 	mem := session.NewMemory(0)
-	before := journaled(t, 77, mem, new(numbers), nil)
+	before := durable(t, 77, mem, new(numbers), nil)
 
 	alice := before.open("alice", before.fresh()).join()
 	alice.put(1, 5)
@@ -237,19 +249,19 @@ func TestRestartWithATokenTheJournalDoesNotHave(t *testing.T) {
 	alice.awaitTick(before.tick())
 	requireReply(t, alice, 1, codeOK)
 
-	section, snapshot := before.snapshot(mem)
+	section, snapTick := before.snapshot(mem)
 
-	// Carol's first command runs in a tick the journal does not get to keep.
+	// Carol's first command runs after the snapshot, in a tick the restart loses.
 	carol := before.open("carol", before.fresh()).join()
 	carol.put(1, 8)
 	awaitStats(t, before, func(s session.Stats) bool { return s.Admitted == 2 })
 	carol.awaitTick(before.tick())
 	requireReply(t, carol, 1, codeOK)
 
-	after := before.restart(section, snapshot, snapshot, nil)
+	after := before.restart(section, snapTick, nil)
 
 	carolAgain := after.open("carol", carol.again()).join()
-	assert.NotEqual(t, carol.token(), carolAgain.token(), "the space had no command in the journal")
+	assert.NotEqual(t, carol.token(), carolAgain.token(), "the space had no command in the snapshot")
 
 	carolAgain.put(1, 8)
 	awaitStats(t, after, func(s session.Stats) bool { return s.Admitted == 1 })
@@ -276,10 +288,9 @@ func TestRestartWithATokenTheJournalDoesNotHave(t *testing.T) {
 	requireReply(t, aliceAgain, 1, codeOK)
 	assert.Equal(t, []uint32{0, 1}, after.runs(5, 6))
 
-	// The same memory under another history: a journal directory that was wiped and filled anew
-	// could not hold the same spaces, and a host gives its server the memory of its own history
-	// only. The token of the first history names nothing here.
-	elsewhere := before.restart(section, snapshot, snapshot, func(o *session.Options) { o.History = testHistory + 1 })
+	// The same memory under another history: a store that was wiped and initialized anew cannot
+	// hold the same spaces, and the token of the first history names nothing here.
+	elsewhere := before.restart(section, snapTick, func(o *session.Options) { o.History = testHistory + 1 })
 
 	stranger := elsewhere.open("alice", alice.again()).join()
 	assert.NotEqual(t, alice.token(), stranger.token())
@@ -299,7 +310,7 @@ func TestRestartKeepsTheLastWindowOfNumbers(t *testing.T) {
 	)
 
 	mem := session.NewMemory(wide)
-	before := journaled(t, 77, mem, new(numbers), func(o *session.Options) {
+	before := durable(t, 77, mem, new(numbers), func(o *session.Options) {
 		o.DedupeWindow, o.CommandRate = wide, -1
 	})
 
@@ -312,17 +323,17 @@ func TestRestartKeepsTheLastWindowOfNumbers(t *testing.T) {
 	awaitStats(t, before, func(s session.Stats) bool { return s.Admitted == sent })
 	first.awaitTick(before.tick())
 
-	section, snapshot := before.snapshot(mem)
+	section, snapTick := before.snapshot(mem)
 
-	// A recovery into a narrower window.
+	// A restore into a narrower window.
 	narrow := session.NewMemory(window)
 	require.NoError(t, narrow.Restore(section))
 	assert.Equal(t, 1, narrow.Identities())
 
-	after := journaled(t, 78, narrow, before.taken, func(o *session.Options) {
+	after := durable(t, 78, narrow, before.taken, func(o *session.Options) {
 		o.DedupeWindow, o.CommandRate = window, -1
 	})
-	for range snapshot {
+	for range snapTick {
 		after.tick()
 	}
 
@@ -349,8 +360,7 @@ func TestRestartKeepsTheLastWindowOfNumbers(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "the memory keeps 256 numbers")
 
-	// And a server of a journal has its sequence space numbers reserved in it: counted from the
-	// memory's highest, a number could be one that a client still holds the token of.
+	// And a server with a durable history has its sequence space numbers reserved by the host.
 	_, err = session.New(session.Options{
 		Catalog: before.catalog, Builder: before.builder, Authenticator: session.DevAuthenticator{},
 		StreamEpoch: 79, TickRate: testTickRate, History: testHistory,
@@ -362,80 +372,40 @@ func TestRestartKeepsTheLastWindowOfNumbers(t *testing.T) {
 // The memory's section of a snapshot
 // -------------------------------------------------------------------------------------------------
 
-// sealed returns the number a command of a sequence space is logged under.
-func sealed(space uint32, seq uint64) uint64 { return 1<<63 | uint64(space)<<32 | seq }
-
 // TestMemorySectionRoundTrips: the section a memory writes into a snapshot restores the same
-// memory, and the same memory is the same bytes whatever order it was filled in. Only the replies
-// to the commands of sessions are in it.
+// memory, and the same memory encodes identically regardless of identity insertion order.
 func TestMemorySectionRoundTrips(t *testing.T) {
 	t.Parallel()
 
 	alice, bob := world.PlayerIdentity("alice"), world.PlayerIdentity("bob")
 
-	ticks := []world.TickResult{
-		{Tick: 3, Replies: []world.Reply{
-			{Sender: alice, Seq: sealed(2, 1), Code: world.CodeOK},
-			{Sender: bob, Seq: sealed(3, 7), Code: world.CodeRejected, Message: "not now"},
-			// The host's own inputs and another shard's carry numbers of their own, and a signal none.
-			{Sender: world.HostIdentity, Seq: sealed(9, 1), Code: world.CodeOK},
-			{Sender: world.Address("other").Identity(), Seq: 12, Code: world.CodeOK},
-			{Sender: alice, Seq: 0, Code: world.CodeOK},
-			{Sender: alice, Seq: 4, Code: world.CodeOK},
-		}},
-		{Tick: 4, Replies: []world.Reply{
-			{Sender: alice, Seq: sealed(2, 2), Code: world.CodeInternal, Message: "internal error"},
-		}},
-		// Alice starts over in a newer space: what the older one held is gone.
-		{Tick: 5, Replies: []world.Reply{
-			{Sender: alice, Seq: sealed(6, 1), Code: world.CodeUnhandled},
-			// A command of the space before, which a live server would have dropped.
-			{Sender: alice, Seq: sealed(2, 3), Code: world.CodeOK},
-		}},
-	}
+	memA := session.NewMemory(0)
+	memA.Poison(alice, 2, 1)
+	memA.Poison(bob, 3, 7)
+	memA.Poison(alice, 6, 1) // newer space replaces space 2
 
-	filled := session.NewMemory(0)
-	for _, res := range ticks {
-		filled.Replay(res)
-	}
+	assert.Equal(t, 2, memA.Identities())
 
-	assert.Equal(t, 2, filled.Identities())
+	section := memA.Encode()
 
-	section := filled.AppendSnapshot(nil, nil)
-
-	// The same ticks with bob's replies before alice's.
-	turned := session.NewMemory(0)
-
-	for _, res := range ticks {
-		replies := append([]world.Reply(nil), res.Replies...)
-		slices.SortStableFunc(replies, func(a, b world.Reply) int {
-			return strings.Compare(string(b.Sender), string(a.Sender))
-		})
-
-		turned.Replay(world.TickResult{Tick: res.Tick, Replies: replies})
-	}
-
-	assert.Equal(t, section, turned.AppendSnapshot(nil, nil), "the same memory is the same bytes")
+	// Same state built in opposite identity order produces identical bytes.
+	memB := session.NewMemory(0)
+	memB.Poison(bob, 3, 7)
+	memB.Poison(alice, 6, 1)
+	assert.Equal(t, section, memB.Encode(), "the same memory is the same bytes")
 
 	restored := session.NewMemory(0)
 	require.NoError(t, restored.Restore(section))
 	assert.Equal(t, 2, restored.Identities())
-	assert.Equal(t, section, restored.AppendSnapshot(nil, nil))
+	assert.Equal(t, section, restored.Encode())
 
-	// Appended after what the destination holds, as the journal's hook is called.
-	prefixed := restored.AppendSnapshot([]byte("head"), nil)
+	// AppendEncode appends after dst's existing bytes.
+	prefixed := restored.AppendEncode([]byte("head"))
 	assert.Equal(t, append([]byte("head"), section...), prefixed)
 
-	// A snapshot at a snapshot tick is handed the tick's result, which the memory has not seen.
-	early := session.NewMemory(0)
-	early.Replay(ticks[0])
-	early.Replay(ticks[1])
-	assert.Equal(t, section, early.AppendSnapshot(nil, &ticks[2]), "the tick's replies are in the section")
-	assert.Equal(t, section, early.AppendSnapshot(nil, nil), "and in the memory from then on")
-
-	// An empty memory, and a snapshot from before the memory was stored.
+	// An empty memory, and a snapshot with no session memory section.
 	empty := session.NewMemory(0)
-	blank := empty.AppendSnapshot(nil, nil)
+	blank := empty.Encode()
 	require.NoError(t, restored.Restore(blank))
 	assert.Zero(t, restored.Identities())
 
@@ -444,19 +414,15 @@ func TestMemorySectionRoundTrips(t *testing.T) {
 	assert.Zero(t, restored.Identities(), "a snapshot with no section restores an empty memory")
 }
 
-// TestRestartFromASnapshotWhoseMemoryDoesNotDecode: the recovery starts from a snapshot whose
-// section it cannot read, and the log after the snapshot holds a command of a sequence space that
-// began before it. That tick brings nothing back: brought back, the space would be offered to its
-// client as kept with its beginning forgotten, and the command the client ran before the snapshot
-// would run again when it is sent again. The client is told another space, which is the truth:
-// the shard does not know what it ran. The server that takes the memory over records its own
-// ticks as any server does.
+// TestRestartFromASnapshotWhoseMemoryDoesNotDecode: when Restore fails on a damaged section, the
+// memory stays empty so every returning client is told a new sequence space instead of risking a
+// repeat, and the server that takes the memory over records its own ticks normally.
 func TestRestartFromASnapshotWhoseMemoryDoesNotDecode(t *testing.T) {
 	t.Parallel()
 
 	mem := session.NewMemory(0)
 	taken := new(numbers)
-	before := journaled(t, 77, mem, taken, nil)
+	before := durable(t, 77, mem, taken, nil)
 
 	first := before.open("alice", before.fresh()).join()
 	first.put(1, 5)
@@ -464,59 +430,28 @@ func TestRestartFromASnapshotWhoseMemoryDoesNotDecode(t *testing.T) {
 	first.awaitTick(before.tick())
 	requireReply(t, first, 1, codeOK)
 
-	section, snapshot := before.snapshot(mem)
+	section, snapTick := before.snapshot(mem)
 
-	first.put(2, 7)
-	awaitStats(t, before, func(s session.Stats) bool { return s.Admitted == 2 })
-	first.awaitTick(before.tick())
-	requireReply(t, first, 2, codeOK)
-
-	before.mu.Lock()
-	logged := slices.Clone(before.logged)
-	before.mu.Unlock()
-
-	// The recovery: the section is cut short, and the ticks after the snapshot are run again. The
-	// last of them is run as a live tick is, and takes a snapshot.
 	recovered := session.NewMemory(0)
 	require.ErrorIs(t, recovered.Restore(section[:len(section)-1]), session.ErrMemory)
+	require.Zero(t, recovered.Identities())
 
-	for _, res := range logged[snapshot:] {
-		recovered.Replay(res)
-	}
-
-	taken2 := recovered.AppendSnapshot(nil, &logged[len(logged)-1])
-	require.Zero(t, recovered.Identities(), "a space was brought back without its beginning")
-
-	empty := session.NewMemory(0)
-	require.NoError(t, empty.Restore(taken2))
-	require.Zero(t, empty.Identities(), "the snapshot the recovery took holds such a space")
-
-	after := journaled(t, 78, recovered, taken, nil)
-	for range logged {
+	after := durable(t, 78, recovered, taken, nil)
+	for range snapTick {
 		after.tick()
 	}
 
 	second := after.open("alice", first.again()).join()
-	assert.NotEqual(t, first.token(), second.token(), "the client was told that its space is kept")
+	assert.NotEqual(t, first.token(), second.token(), "a damaged memory must not keep the client's space")
 
-	// The server remembers from here on: a snapshot tick stores the tick's own replies, and what
-	// the client runs in its new space is there for the process after this one.
+	// The server remembers normally from here on.
 	second.put(1, 9)
 	awaitStats(t, after, func(s session.Stats) bool { return s.Admitted == 1 })
 	second.awaitTick(after.tick())
 	requireReply(t, second, 1, codeOK)
 
-	after.mu.Lock()
-	live := recovered.AppendSnapshot(nil, &world.TickResult{Tick: 99, Replies: []world.Reply{
-		{Sender: world.PlayerIdentity("bob"), Seq: sealed(500, 1), Code: world.CodeOK},
-	}})
-	after.mu.Unlock()
-
-	stored := session.NewMemory(0)
-	require.NoError(t, stored.Restore(live))
-	assert.Equal(t, 2, stored.Identities(), "alice in her new space, and the reply of the snapshot's own tick")
-
-	next := after.restart(live, len(after.logged), len(after.logged), nil)
+	nextSection, nextTick := after.snapshot(recovered)
+	next := after.restart(nextSection, nextTick, nil)
 
 	third := next.open("alice", second.again()).join()
 	assert.Equal(t, second.token(), third.token())
@@ -529,24 +464,18 @@ func TestRestartFromASnapshotWhoseMemoryDoesNotDecode(t *testing.T) {
 }
 
 // TestMemoryRejectsADamagedSection: a section that does not decode restores an empty memory and
-// says so, whatever was in the memory before: every identity is then told that its sequence space
-// is gone, and nothing is taken for a repeat that is none. The ticks the recovery goes on to run
-// again do not fill it: they hold the end of a space and not its beginning, and a space brought
-// back from them would be offered to its client as kept, with the commands from before the
-// snapshot forgotten.
+// returns ErrMemory, whatever was in the memory before.
 func TestMemoryRejectsADamagedSection(t *testing.T) {
 	t.Parallel()
 
 	alice, bob := world.PlayerIdentity("alice"), world.PlayerIdentity("bob")
 
 	filled := session.NewMemory(0)
-	filled.Replay(world.TickResult{Tick: 9, Replies: []world.Reply{
-		{Sender: alice, Seq: sealed(2, 1), Code: world.CodeOK},
-		{Sender: alice, Seq: sealed(2, 2), Code: world.CodeRejected, Message: "no"},
-		{Sender: bob, Seq: sealed(3, 300), Code: world.CodeOK},
-	}})
+	filled.Poison(alice, 2, 1)
+	filled.Poison(alice, 2, 2)
+	filled.Poison(bob, 3, 300)
 
-	section := filled.AppendSnapshot(nil, nil)
+	section := filled.Encode()
 
 	damaged := func(name string, bad []byte) {
 		m := session.NewMemory(0)
@@ -557,17 +486,8 @@ func TestMemoryRejectsADamagedSection(t *testing.T) {
 		require.ErrorIs(t, err, session.ErrMemory, name)
 		assert.Zero(t, m.Identities(), name)
 
-		m.Replay(world.TickResult{Tick: 10, Replies: []world.Reply{
-			{Sender: alice, Seq: sealed(2, 3), Code: world.CodeOK},
-		}})
-		assert.Zero(t, m.Identities(), "%s: a tick after a snapshot whose section was not read", name)
-
-		// The next snapshot that is read makes the memory whole again.
+		// A subsequent valid snapshot restores the memory cleanly.
 		require.NoError(t, m.Restore(section), name)
-
-		m.Replay(world.TickResult{Tick: 10, Replies: []world.Reply{
-			{Sender: alice, Seq: sealed(4, 1), Code: world.CodeOK},
-		}})
 		assert.Equal(t, 2, m.Identities(), name)
 	}
 
@@ -583,14 +503,14 @@ func TestMemoryRejectsADamagedSection(t *testing.T) {
 	damaged("another layout", other)
 
 	// An identity the memory never holds anything of, and a space that is none.
-	host := session.NewMemory(0).AppendSnapshot(nil, nil)
+	host := session.NewMemory(0).Encode()
 	host[1] = 1
 	host = append(host, byte(len(world.HostIdentity)))
 	host = append(host, world.HostIdentity...)
 	host = append(host, 1, 0, 0)
 	damaged("the host's identity", host)
 
-	none := session.NewMemory(0).AppendSnapshot(nil, nil)
+	none := session.NewMemory(0).Encode()
 	none[1] = 1
 	none = append(none, byte(len(alice)))
 	none = append(none, alice...)
@@ -598,7 +518,7 @@ func TestMemoryRejectsADamagedSection(t *testing.T) {
 	damaged("sequence space 0", none)
 
 	// An answer to a number above the identity's highest.
-	above := session.NewMemory(0).AppendSnapshot(nil, nil)
+	above := session.NewMemory(0).Encode()
 	above[1] = 1
 	above = append(above, byte(len(alice)))
 	above = append(above, alice...)
@@ -607,12 +527,109 @@ func TestMemoryRejectsADamagedSection(t *testing.T) {
 }
 
 // -------------------------------------------------------------------------------------------------
+// Crash-loop safety: InFlight & Memory.Poison (RFC §2.6)
+// -------------------------------------------------------------------------------------------------
+
+// TestInFlightAndPoisonPillPreventsCrashLoop verifies the full crash-loop safety flow:
+//   - Server.InFlight() exposes the admitted player commands (excluding host signals) while a tick
+//     is running, and clears once Committed finishes.
+//   - When World.Tick panics, recording InFlight() and calling Memory.Poison on restart makes
+//     reconnecting clients receive REPLY_CODE_INTERNAL immediately on retry without the fatal
+//     command ever re-entering the tick loop (both after a non-zero snapshot and from tick 0).
+func TestInFlightAndPoisonPillPreventsCrashLoop(t *testing.T) {
+	t.Parallel()
+
+	const poisonVal = 9999
+
+	for _, tc := range []struct {
+		name        string
+		preSnapshot bool
+		poisonSeq   uint64
+		followUpSeq uint64
+	}{
+		{name: "after_snapshot", preSnapshot: true, poisonSeq: 2, followUpSeq: 3},
+		{name: "from_genesis_tick_0", preSnapshot: false, poisonSeq: 1, followUpSeq: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mem := session.NewMemory(0)
+			before := durableWithGame(t, harnessGame{panicOnValue: poisonVal}, 77, mem, new(numbers), nil)
+
+			first := before.open("alice", before.fresh()).join()
+
+			var (
+				section  []byte
+				snapTick world.TickNum
+			)
+
+			if tc.preSnapshot {
+				first.put(1, 5)
+				awaitStats(t, before, func(s session.Stats) bool { return s.Admitted == 1 })
+				first.awaitTick(before.tick())
+				requireReply(t, first, 1, codeOK)
+				assert.Empty(t, before.srv.InFlight(), "InFlight must be empty after Committed")
+
+				section, snapTick = before.snapshot(mem)
+			}
+
+			// Alice sends the poison command that panics Update.
+			wantAdmitted := before.srv.Stats().Admitted + 1
+
+			first.put(tc.poisonSeq, poisonVal)
+			awaitStats(t, before, func(s session.Stats) bool { return s.Admitted == wantAdmitted })
+
+			// Drive the tick manually as world/server does so we can inspect InFlight on panic.
+			before.srv.Poll()
+			inputs := before.srv.Inputs(nil)
+			inflight := before.srv.InFlight()
+			require.Len(t, inflight, 1, "only player commands (not host session signals) appear in InFlight")
+			assert.Equal(t, world.PlayerIdentity("alice"), inflight[0].Identity)
+			assert.Equal(t, tc.poisonSeq, inflight[0].Seq)
+			assert.NotZero(t, inflight[0].Space)
+
+			_, err := before.shard.Tick(inputs...)
+			require.ErrorIs(t, err, world.ErrTickPanicked)
+
+			// Restart from the last snapshot and poison every in-flight player command.
+			after := before.restartWith(
+				harnessGame{panicOnValue: poisonVal},
+				section,
+				snapTick,
+				func(m *session.Memory) {
+					for _, cmd := range inflight {
+						m.Poison(cmd.Identity, cmd.Space, cmd.Seq)
+					}
+				},
+				nil,
+			)
+
+			// Alice reconnects with her existing token, keeps her sequence space, and retries the
+			// poisoned command: she immediately gets REPLY_CODE_INTERNAL without crashing the shard.
+			second := after.open("alice", first.again()).join()
+			assert.Equal(t, first.token(), second.token())
+
+			second.put(tc.poisonSeq, poisonVal)
+			second.put(tc.followUpSeq, 12)
+			awaitStats(t, after, func(s session.Stats) bool { return s.Replayed == 1 && s.Admitted == 1 })
+
+			// Tick runs cleanly without panicking; poisoned command never entered Update.
+			second.awaitTick(after.tick())
+			requireReply(t, second, tc.poisonSeq, codeInternal)
+			requireReply(t, second, tc.followUpSeq, codeOK)
+			assert.Equal(t, []uint32{0, 1}, after.runs(poisonVal, 12))
+			assert.Empty(t, after.srv.InFlight())
+		})
+	}
+}
+
+// -------------------------------------------------------------------------------------------------
 // Sequence numbers and sequence spaces
 // -------------------------------------------------------------------------------------------------
 
-// TestSequenceNumbersEndAtTheLimit: the number of a command is logged with its sequence space
-// above it, so it has 32 bits. The last number is taken, and one above it is answered as a number
-// that is none: MALFORMED, with nothing run and nothing remembered.
+// TestSequenceNumbersEndAtTheLimit: the number of a command carries its sequence space above it,
+// so it has 32 bits. The last number is taken, and one above it is answered as a number that is
+// none: MALFORMED, with nothing run and nothing remembered.
 func TestSequenceNumbersEndAtTheLimit(t *testing.T) {
 	t.Parallel()
 
@@ -687,69 +704,7 @@ func TestHelloWithoutTheTokenFieldStartsASpace(t *testing.T) {
 	assert.NotEqual(t, bare.token(), back.token())
 }
 
-// TestRestartBringsTheSpaceBackFromEitherSnapshot: a command is logged under its client's number
-// with its sequence space above it, marked, and the space is in every snapshot taken after the
-// command ran. A recovery brings the space back whether it starts from a snapshot taken before the
-// command ran, whose tick it runs again, or from one taken after it: the client is told the token
-// it holds, and what it sends again is answered from memory.
-func TestRestartBringsTheSpaceBackFromEitherSnapshot(t *testing.T) {
-	t.Parallel()
-
-	bob := world.PlayerIdentity("bob")
-
-	mem := session.NewMemory(0)
-	before := journaled(t, 77, mem, new(numbers), nil)
-
-	early, start := before.snapshot(mem)
-
-	first := before.open("bob", before.fresh()).join()
-
-	first.put(1, 6)
-	awaitStats(t, before, func(s session.Stats) bool { return s.Admitted == 1 })
-	first.awaitTick(before.tick())
-	requireReply(t, first, 1, codeOK)
-
-	// The log has the number under its sequence space.
-	before.mu.Lock()
-	replies := slices.Clone(before.logged[len(before.logged)-1].Replies)
-	before.mu.Unlock()
-
-	under := make(map[world.Identity]uint64, len(replies))
-	for _, reply := range replies {
-		under[reply.Sender] = reply.Seq
-	}
-
-	assert.Equal(t, uint64(1), under[bob]>>63, "a number with its sequence space is marked")
-	assert.Equal(t, uint64(1), under[bob]&session.MaxSeq)
-
-	late, end := before.snapshot(mem)
-
-	stored := session.NewMemory(0)
-	require.NoError(t, stored.Restore(late))
-	assert.Equal(t, 1, stored.Identities())
-
-	// Once from a snapshot taken before the command ran, whose tick is run again, and once from
-	// one taken after it.
-	for _, from := range []struct {
-		section  []byte
-		snapshot int
-	}{{early, start}, {late, end}} {
-		after := before.restart(from.section, from.snapshot, end, nil)
-
-		again := after.open("bob", first.again()).join()
-		assert.Equal(t, first.token(), again.token())
-
-		// What it sends again is answered from memory.
-		again.put(1, 6)
-		awaitStats(t, after, func(s session.Stats) bool { return s.Replayed == 1 })
-		again.awaitTick(after.tick())
-
-		requireReply(t, again, 1, codeOK)
-		assert.Equal(t, []uint32{0}, after.runs(6))
-	}
-}
-
-// TestSequenceSpacesAreReservedInBlocks: a server with a journal takes the numbers of its
+// TestSequenceSpacesAreReservedInBlocks: a server with durable history takes the numbers of its
 // sequence spaces from its host, a block at a time, and asks for the next block only when one is
 // used up. It never hands out a number its memory already holds, whatever the host returns, and a
 // session that needs a number the host cannot reserve is refused, not served in a space that may
@@ -759,11 +714,9 @@ func TestSequenceSpacesAreReservedInBlocks(t *testing.T) {
 
 	alice := world.PlayerIdentity("alice")
 
-	// The journal brought back alice's space, number 6.
+	// The restored memory holds alice's space, number 6.
 	mem := session.NewMemory(0)
-	mem.Replay(world.TickResult{Tick: 1, Replies: []world.Reply{
-		{Sender: alice, Seq: sealed(6, 1), Code: world.CodeOK},
-	}})
+	mem.Poison(alice, 6, 1)
 
 	var (
 		calls atomic.Int64
@@ -772,7 +725,7 @@ func TestSequenceSpacesAreReservedInBlocks(t *testing.T) {
 		asked atomic.Uint32
 	)
 
-	// A host whose record of the numbers it reserved is behind its journal: it would start at 5.
+	// A host whose record of the numbers it reserved is behind its snapshot: it would start at 5.
 	// It is told the lowest number that is free, and starts there.
 	next.Store(5)
 
@@ -790,11 +743,11 @@ func TestSequenceSpacesAreReservedInBlocks(t *testing.T) {
 		return first, 2, nil
 	}
 
-	h := journaled(t, 78, mem, new(numbers), func(o *session.Options) { o.ReserveSpaces = reserve })
+	h := durable(t, 78, mem, new(numbers), func(o *session.Options) { o.ReserveSpaces = reserve })
 	h.tick()
 
 	require.Equal(t, int64(1), calls.Load(), "a block is reserved before the server serves")
-	require.Equal(t, uint32(7), asked.Load(), "one above the highest space the journal brought back")
+	require.Equal(t, uint32(7), asked.Load(), "one above the highest space the snapshot brought back")
 
 	tokens := map[string]string{}
 

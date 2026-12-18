@@ -12,9 +12,9 @@ import (
 // Nearby makes a server.Options.Interest factory for a circular area around
 // the viewer's first owned root with a position, in spawn order. Only roots
 // with a position qualify. Children follow their root. A spectator without a
-// center sees no public entities. Singletons and owner rows keep their routes.
+// center sees no public entities. Vars and owner rows keep their routes.
 //
-// Supply a pure function of the component in game units. The radius must be
+// Supply a pure function of the table row in game units. The radius must be
 // positive and finite. A grid is built at most once per tick for all viewers
 // of the same shard. The factory may be reused across shard instances.
 func Nearby[T any](radius float64, position func(T) (x, y float64)) func(*world.World) Interest {
@@ -43,7 +43,13 @@ func Nearby[T any](radius float64, position func(T) (x, y float64)) func(*world.
 			}
 		}
 
-		fresh := &grid[T]{w: w, position: position, radius: radius, heads: make(map[cell]int)}
+		fresh := &grid[T]{
+			w:        w,
+			position: position,
+			radius:   radius,
+			heads:    make(map[cell]int),
+			centers:  make(map[world.Identity]centerEntry),
+		}
 		grids[key] = weak.Make(fresh)
 
 		return fresh
@@ -58,17 +64,35 @@ type point struct {
 	next   int
 }
 
+type centerEntry struct {
+	seq     uint64
+	pt      point
+	key     cell
+	located bool
+}
+
 type grid[T any] struct {
-	w        *world.World
-	radius   float64
-	position func(T) (float64, float64)
-	tableIdx int
-	tableSet bool
-	digest   uint64
-	ready    bool
-	heads    map[cell]int
-	points   []point
-	visible  EntitySet
+	w           *world.World
+	radius      float64
+	position    func(T) (float64, float64)
+	tableIdx    int
+	tableSet    bool
+	tick        world.TickNum
+	spawnSeq    uint64
+	tableLen    int
+	resyncEpoch uint64
+	ready       bool
+	heads       map[cell]int
+	centers     map[world.Identity]centerEntry
+	points      []point
+	visible     EntitySet
+}
+
+func (g *grid[T]) onResync(epoch uint64) {
+	if g.resyncEpoch != epoch {
+		g.resyncEpoch = epoch
+		g.ready = false
+	}
 }
 
 // Limit cell coordinates to the interval where adjacent integer cells are
@@ -105,30 +129,42 @@ func (g *grid[T]) resolveTable(view world.StateView) (world.TableView, bool) {
 	return view.Table(g.tableIdx), true
 }
 
-func (g *grid[T]) rebuild(view world.StateView) {
-	g.digest, g.ready = g.w.Digest(), true
+func (g *grid[T]) rebuild(view world.StateView, table world.TableView, hasTable bool) {
+	g.tick = view.Tick()
+	g.spawnSeq = view.SpawnSeq()
+	g.ready = true
+
 	clear(g.heads)
+	clear(g.centers)
 	g.points = g.points[:0]
 
-	table, ok := g.resolveTable(view)
-	if !ok {
+	if !hasTable {
+		g.tableLen = 0
 		return
 	}
 
+	g.tableLen = table.Len()
+
 	for j := range table.Len() {
 		e, ptr := table.Row(j)
-		if !g.w.Parent(e).IsZero() {
+
+		slot := view.EntitySlot(int(e.Index()))
+		if !slot.Parent.IsZero() {
 			continue
 		}
 
 		p, key, located := g.locate(*(*T)(ptr))
-		if !located {
-			continue
+		if located {
+			p.entity, p.next = e, g.heads[key]
+			g.points = append(g.points, p)
+			g.heads[key] = len(g.points)
 		}
 
-		p.entity, p.next = e, g.heads[key]
-		g.points = append(g.points, p)
-		g.heads[key] = len(g.points)
+		if slot.Owner != "" {
+			if prev, ok := g.centers[slot.Owner]; !ok || slot.Seq < prev.seq {
+				g.centers[slot.Owner] = centerEntry{seq: slot.Seq, pt: p, key: key, located: located}
+			}
+		}
 	}
 }
 
@@ -136,34 +172,23 @@ func (g *grid[T]) Visible(viewer world.Identity) EntitySet {
 	g.visible.Clear()
 
 	view := g.w.View()
+	table, ok := g.resolveTable(view)
 
-	// A restore can replace a tick even while no viewers are connected.
-	// The world maintains its digest incrementally across both ticks and edits.
-	if !g.ready || g.digest != g.w.Digest() {
-		g.rebuild(view)
+	tableLen := 0
+	if ok {
+		tableLen = table.Len()
 	}
 
-	table, ok := g.resolveTable(view)
+	if !g.ready || g.tick != view.Tick() || g.spawnSeq != view.SpawnSeq() || g.tableLen != tableLen {
+		g.rebuild(view, table, ok)
+	}
+
 	if !ok {
 		return g.visible
 	}
 
-	for root := range g.w.OwnedBy(viewer) {
-		if !g.w.Parent(root).IsZero() {
-			continue
-		}
-
-		ptr, found := table.Lookup(root)
-		if !found {
-			continue
-		}
-
-		center, key, located := g.locate(*(*T)(ptr))
-		if located {
-			g.query(center, key)
-		}
-
-		break
+	if center, found := g.centers[viewer]; found && center.located {
+		g.query(center.pt, center.key)
 	}
 
 	return g.visible

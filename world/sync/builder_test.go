@@ -8,13 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// The seed system leaves four entities: an unowned root and its child, then a root owned by p:a
+// The seed helper leaves four entities: an unowned root and its child, then a root owned by p:a
 // and its child.
 const (
 	freeRoot  = world.Entity(0<<32 | 1)
@@ -22,19 +22,20 @@ const (
 	aliceRoot = world.Entity(2<<32 | 1)
 	aliceKid  = world.Entity(3<<32 | 1)
 
-	alice world.Identity = "p:a"
-	bob   world.Identity = "p:b"
+	alice   world.Identity = "p:a"
+	bob     world.Identity = "p:b"
+	charlie world.Identity = "p:c"
 )
 
 // tickFrame decodes the frame the builder made for a client, with the stock protobuf decoder.
-func (w *testWorld) tickFrame(frames []sync.Frame, c *client) *worldv2.TickFrame {
+func (w *testWorld) tickFrame(frames []sync.Frame, c *client) *worldv3.TickFrame {
 	w.t.Helper()
 
 	return frameFor(w.t, w, frames, c.id)
 }
 
 // frameFor decodes the frame the builder made for a session.
-func frameFor(tb testing.TB, w *testWorld, frames []sync.Frame, id sync.SessionID) *worldv2.TickFrame {
+func frameFor(tb testing.TB, w *testWorld, frames []sync.Frame, id sync.SessionID) *worldv3.TickFrame {
 	tb.Helper()
 
 	for _, frame := range frames {
@@ -42,7 +43,7 @@ func frameFor(tb testing.TB, w *testWorld, frames []sync.Frame, id sync.SessionI
 			continue
 		}
 
-		var msg worldv2.ServerMessage
+		var msg worldv3.ServerMessage
 		require.NoError(tb, proto.Unmarshal(frame.AppendTo(nil), &msg))
 		require.NotNil(tb, msg.GetTick(), "a frame is a ServerMessage holding a TickFrame")
 		require.Equal(tb, uint64(w.shard.TickNum()), msg.GetTick().GetTick())
@@ -56,7 +57,7 @@ func frameFor(tb testing.TB, w *testWorld, frames []sync.Frame, id sync.SessionI
 }
 
 // upserted returns the rows of table T a frame upserts.
-func upserted[T any](w *testWorld, frame *worldv2.TickFrame) map[world.Entity]T {
+func upserted[T any](w *testWorld, frame *worldv3.TickFrame) map[world.Entity]T {
 	w.t.Helper()
 
 	codec, err := wire.CodecFor[T](w.catalog)
@@ -76,7 +77,7 @@ func upserted[T any](w *testWorld, frame *worldv2.TickFrame) map[world.Entity]T 
 			var v T
 			require.NoError(w.t, codec.Decode(row, &v))
 
-			e := world.Entity(uint64(up.GetIndexes()[i])<<32 | uint64(up.GetGenerations()[i]))
+			e := world.EntityFromSlot(up.GetIndexes()[i], up.GetGenerations()[i])
 			require.NotContains(w.t, out, e, "one row per entity in a frame")
 			out[e] = v
 		}
@@ -86,7 +87,7 @@ func upserted[T any](w *testWorld, frame *worldv2.TickFrame) map[world.Entity]T 
 }
 
 // deleted returns the entities whose row of table T a frame deletes.
-func deleted[T any](w *testWorld, frame *worldv2.TickFrame) []world.Entity {
+func deleted[T any](w *testWorld, frame *worldv3.TickFrame) []world.Entity {
 	w.t.Helper()
 
 	var out []world.Entity
@@ -99,11 +100,18 @@ func deleted[T any](w *testWorld, frame *worldv2.TickFrame) []world.Entity {
 		require.Len(w.t, del.GetGenerations(), len(del.GetIndexes()))
 
 		for i, idx := range del.GetIndexes() {
-			out = append(out, world.Entity(uint64(idx)<<32|uint64(del.GetGenerations()[i])))
+			out = append(out, world.EntityFromSlot(idx, del.GetGenerations()[i]))
 		}
 	}
 
 	return out
+}
+
+// backingEnd returns the address of the final byte of b's backing array, used to verify that
+// shared slices alias the same builder buffer.
+func backingEnd(b []byte) *byte {
+	full := b[:cap(b)]
+	return &full[len(full)-1]
 }
 
 func TestBaselineThenTheNextTick(t *testing.T) {
@@ -201,6 +209,39 @@ func TestOwnerDeleteOfADestroyedEntity(t *testing.T) {
 	w.requireExact(b)
 }
 
+func TestOwnerUpdatesAcrossReconnects(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	first, other, second := w.connect(alice, nil), w.connect(bob, nil), w.connect(alice, nil)
+
+	update := func(n int64) []sync.Frame {
+		return w.step(w.do(alice, Op{Kind: opSetOwn, Entity: aliceRoot, N: n}))
+	}
+
+	w.deliver(update(10), first, other, second)
+	require.NoError(t, w.builder.Disconnect(first.id))
+	w.deliver(update(20), other, second)
+
+	row, ok := sync.Get[Own](second.mirror, aliceRoot)
+	require.True(t, ok)
+	assert.Equal(t, int64(20), row.N)
+	require.NoError(t, w.builder.Disconnect(second.id))
+
+	w.deliver(update(30), other)
+	w.deliver(update(40), other)
+	w.requireExact(other)
+
+	back := w.connect(alice, nil)
+	row, ok = sync.Get[Own](back.mirror, aliceRoot)
+	require.True(t, ok)
+	assert.Equal(t, int64(40), row.N)
+
+	w.deliver(update(50), other, back)
+	w.requireExact(other)
+	w.requireExact(back)
+}
+
 func TestPrivateStateNeverLeaves(t *testing.T) {
 	t.Parallel()
 
@@ -216,14 +257,14 @@ func TestPrivateStateNeverLeaves(t *testing.T) {
 
 	frame := w.tickFrame(frames, a)
 	assert.Empty(t, frame.GetUpserts())
-	// Of the three singletons only the Public one travels. An Owner singleton has no owner.
+	// Of the three vars only the Public one travels.
 	require.Len(t, frame.GetSingletons(), 1)
 	assert.Equal(t, typeID[Score](w), frame.GetSingletons()[0].GetTypeId())
 	assert.NotContains(t, string(frames[0].AppendTo(nil)), markSecret)
 
 	w.deliver(frames, a)
 
-	score, ok := sync.GetSingleton[Score](a.mirror)
+	score, ok := sync.GetVar[Score](a.mirror)
 	require.True(t, ok)
 	assert.Equal(t, Score{N: 3}, score)
 }
@@ -244,14 +285,13 @@ func TestEventRouting(t *testing.T) {
 	))
 	w.deliver(frames, a, b)
 
-	// An event with neither option reaches everyone, and so does one about an entity when the
-	// viewers see the whole shard.
+	// Broadcast and About events reach every Everything session.
 	for _, c := range []*client{a, b} {
 		assert.Equal(t, []Shout{{N: 1}}, sync.EventsOf[Shout](c.mirror))
 		assert.Equal(t, []Seen{{Entity: freeRoot, N: 2}}, sync.EventsOf[Seen](c.mirror))
 	}
 
-	// An event with To reaches that identity alone, also when it names an entity.
+	// To events reach their target identity alone.
 	assert.Empty(t, sync.EventsOf[Whisper](a.mirror))
 	assert.Equal(t, []Whisper{{To: string(bob), Mark: toMark(string(bob)), N: 3}}, sync.EventsOf[Whisper](b.mirror))
 	assert.Equal(t,
@@ -262,6 +302,95 @@ func TestEventRouting(t *testing.T) {
 	// Event.Value boxes an event for code that has no Go type for it.
 	require.Len(t, b.mirror.Events(), 3)
 	assert.Equal(t, Shout{N: 1}, b.mirror.Events()[0].Value())
+}
+
+// TestInterleavedEventOrderingEverything verifies that Broadcast, About and To events arrive in
+// exact emission order for Everything sessions while broadcast spans are encoded once and shared
+// across sessions via Frame.Parts().
+func TestInterleavedEventOrderingEverything(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	a, b, c := w.connect(alice, nil), w.connect(bob, nil), w.connect(charlie, nil)
+
+	frames := w.step(w.do(alice,
+		Op{Kind: opShout, N: 1},
+		Op{Kind: opWhisper, Who: string(alice), N: 2},
+		Op{Kind: opWhisper, Who: string(alice), N: 3},
+		Op{Kind: opWhisper, Who: string(bob), N: 4},
+		Op{Kind: opShout, N: 5},
+		Op{Kind: opSeen, Entity: freeRoot, N: 6},
+		Op{Kind: opWhisper, Who: string(alice), N: 7},
+		Op{Kind: opWhisper, Who: string(bob), N: 8},
+		Op{Kind: opShout, N: 9},
+		Op{Kind: opWhisper, Who: string(alice), N: 10},
+		Op{Kind: opShout, N: 0}, // zero-value event payload
+	))
+
+	// Charlie received no To events, Owner rows or replies: one shared part covering the shared
+	// tick buffer.
+	pc := frames[2].Parts()
+	require.Len(t, pc, 1)
+	require.True(t, pc[0].Shared)
+	sharedEnd := backingEnd(pc[0].Bytes)
+
+	// Every Shared part in Alice's and Bob's frames must alias that exact same shared backing
+	// buffer (encoded once, never re-encoded per session).
+	var aliceShared, bobShared int
+
+	for _, part := range frames[0].Parts() {
+		if part.Shared {
+			aliceShared++
+
+			assert.Same(t, sharedEnd, backingEnd(part.Bytes))
+		}
+	}
+
+	for _, part := range frames[1].Parts() {
+		if part.Shared {
+			bobShared++
+
+			assert.Same(t, sharedEnd, backingEnd(part.Bytes))
+		}
+	}
+
+	// Alice has 3 cut points (after Shout(1) coalescing Whisper(2)&Whisper(3), after Seen(6),
+	// after Shout(9)), producing 4 shared spans around her 3 private event runs.
+	assert.Equal(t, 4, aliceShared)
+	// Bob has 2 cut points (after Shout(1) and after Seen(6)), producing 3 shared spans.
+	assert.Equal(t, 3, bobShared)
+
+	w.deliver(frames, a, b, c)
+
+	assert.Equal(t, []any{
+		Shout{N: 1},
+		Whisper{To: string(alice), Mark: toMark(string(alice)), N: 2},
+		Whisper{To: string(alice), Mark: toMark(string(alice)), N: 3},
+		Shout{N: 5},
+		Seen{Entity: freeRoot, N: 6},
+		Whisper{To: string(alice), Mark: toMark(string(alice)), N: 7},
+		Shout{N: 9},
+		Whisper{To: string(alice), Mark: toMark(string(alice)), N: 10},
+		Shout{N: 0},
+	}, gotEvents(a.mirror))
+
+	assert.Equal(t, []any{
+		Shout{N: 1},
+		Whisper{To: string(bob), Mark: toMark(string(bob)), N: 4},
+		Shout{N: 5},
+		Seen{Entity: freeRoot, N: 6},
+		Whisper{To: string(bob), Mark: toMark(string(bob)), N: 8},
+		Shout{N: 9},
+		Shout{N: 0},
+	}, gotEvents(b.mirror))
+
+	assert.Equal(t, []any{
+		Shout{N: 1},
+		Shout{N: 5},
+		Seen{Entity: freeRoot, N: 6},
+		Shout{N: 9},
+		Shout{N: 0},
+	}, gotEvents(c.mirror))
 }
 
 func TestAnEventIsHandledBeforeItsEntityIsDeleted(t *testing.T) {
@@ -336,8 +465,8 @@ func TestARepliesTravelWithItsEffects(t *testing.T) {
 
 	w.deliver(frames, a, b)
 	assert.Equal(t, []sync.Reply{
-		{Seq: accepted.Seq, Code: worldv2.ReplyCode_REPLY_CODE_OK},
-		{Seq: rejected.Seq, Code: worldv2.ReplyCode_REPLY_CODE_REJECTED, Message: "no:p:a"},
+		{Seq: accepted.Seq, Code: worldv3.ReplyCode_REPLY_CODE_OK},
+		{Seq: rejected.Seq, Code: worldv3.ReplyCode_REPLY_CODE_REJECTED, Message: "no:p:a"},
 	}, a.mirror.Replies())
 	assert.True(t, a.mirror.Replies()[0].OK())
 	assert.False(t, a.mirror.Replies()[1].OK())
@@ -350,15 +479,15 @@ func TestATransportReplyGoesToItsSession(t *testing.T) {
 	first, second := w.connect(alice, nil), w.connect(alice, nil)
 
 	// The transport refused a command before any tick saw it.
-	require.NoError(t, w.builder.Reply(second.id, 7, worldv2.ReplyCode_REPLY_CODE_MALFORMED, "bad"))
+	require.NoError(t, w.builder.Reply(second.id, 7, worldv3.ReplyCode_REPLY_CODE_MALFORMED, "bad"))
 	require.ErrorIs(t,
-		w.builder.Reply(9999, 7, worldv2.ReplyCode_REPLY_CODE_MALFORMED, ""), sync.ErrUnknownSession)
+		w.builder.Reply(9999, 7, worldv3.ReplyCode_REPLY_CODE_MALFORMED, ""), sync.ErrUnknownSession)
 
 	frames := w.step()
 	w.deliver(frames, first, second)
 	assert.Empty(t, first.mirror.Replies())
 	assert.Equal(t,
-		[]sync.Reply{{Seq: 7, Code: worldv2.ReplyCode_REPLY_CODE_MALFORMED, Message: "bad"}},
+		[]sync.Reply{{Seq: 7, Code: worldv3.ReplyCode_REPLY_CODE_MALFORMED, Message: "bad"}},
 		second.mirror.Replies())
 
 	// It is sent once.
@@ -429,15 +558,15 @@ func TestReset(t *testing.T) {
 	frames = w.step(w.do(alice, Op{Kind: opShout, N: 1}, Op{Kind: opReset}))
 	frame := w.tickFrame(frames, a)
 
-	// The reset frame deletes every row the session held, zeroes the run's singletons, and still
-	// carries the tick's events and replies.
+	// The reset frame deletes every row the session held, zeroes the run's vars, and still carries
+	// the tick's events and replies.
 	assert.True(t, frame.GetReset_())
 	assert.Len(t, deleted[Pub](w, frame), 4)
 	assert.Len(t, deleted[Own](w, frame), 2)
 	assert.Len(t, frame.GetEvents(), 1)
 	assert.Len(t, frame.GetReplies(), 1)
 
-	// A singleton set back to zero is an upsert with an empty value. The PerWorld one is untouched.
+	// A var set back to zero is an upsert with an empty value. The PerWorld one is untouched.
 	require.Len(t, frame.GetSingletons(), 1)
 	assert.Equal(t, typeID[Score](w), frame.GetSingletons()[0].GetTypeId())
 	assert.Empty(t, frame.GetSingletons()[0].GetValue())
@@ -448,10 +577,10 @@ func TestReset(t *testing.T) {
 	assert.Zero(t, sync.Len[Own](a.mirror))
 	w.requireExact(a)
 
-	season, _ := sync.GetSingleton[Season](a.mirror)
+	season, _ := sync.GetVar[Season](a.mirror)
 	assert.Equal(t, Season{N: 5}, season)
 
-	// The next tick runs the Init systems: the same entity IDs come back as new entities.
+	// The next tick runs Init: the same entity IDs come back as new entities.
 	frames = w.step()
 	w.deliver(frames, a)
 	assert.False(t, a.mirror.WasReset())
@@ -539,14 +668,22 @@ func TestEditsOutsideATickNeedAResync(t *testing.T) {
 	w := newWorld(t)
 
 	// Before anyone connects the shard can be set up freely: the first Connect reads it whole.
-	extra, err := w.shard.Spawn(alice, Pub{N: 1}, Slow{X: 3}, Own{Mark: ownMark(alice), N: 3})
-	require.NoError(t, err)
+	var extra world.Entity
+
+	require.NoError(t, w.shard.Do(func(ctx *world.Context) {
+		extra = ctx.Entities.Spawn(alice)
+		w.game.Pub.Set(extra, Pub{N: 1})
+		w.game.Pos.Set(extra, Pos{X: 3})
+		w.game.Own.Set(extra, Own{Mark: ownMark(alice), N: 3})
+	}))
 
 	a := w.connect(alice, nil)
 	w.requireExact(a)
 
 	// With a session connected an edit outside a tick is invisible to Build.
-	require.NoError(t, world.Set(w.shard, extra, Pub{N: 2}))
+	require.NoError(t, w.shard.Do(func(*world.Context) {
+		w.game.Pub.Set(extra, Pub{N: 2})
+	}))
 	w.builder.Resync()
 	w.baseline(a)
 	w.requireExact(a)
@@ -557,7 +694,7 @@ func TestSharedBytesAreNotCopied(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
-	a, b, c := w.connect(alice, nil), w.connect(bob, nil), w.connect("p:c", nil)
+	a, b, c := w.connect(alice, nil), w.connect(bob, nil), w.connect(charlie, nil)
 
 	frames := w.step(w.do(alice,
 		Op{Kind: opSetPub, Entity: freeRoot, N: 1}, Op{Kind: opSetOwn, Entity: aliceRoot, N: 1}))
@@ -566,17 +703,21 @@ func TestSharedBytesAreNotCopied(t *testing.T) {
 	// Bob and the third session have nothing of their own this tick: each frame is the one shared
 	// message, the same memory.
 	pb, pc := frames[1].Parts(), frames[2].Parts()
-	require.NotEmpty(t, pb[0])
-	assert.Same(t, &pb[0][0], &pc[0][0])
-	assert.Empty(t, pb[1])
-	assert.Empty(t, pb[2])
+	require.Len(t, pb, 1)
+	require.Len(t, pc, 1)
+	assert.True(t, pb[0].Shared)
+	assert.True(t, pc[0].Shared)
+	assert.Same(t, &pb[0].Bytes[0], &pc[0].Bytes[0])
 
 	// Alice has a reply and an Owner row: her frame is a head of her own, the shared body, and
 	// her own fields. The body is still the shared memory.
 	pa := frames[0].Parts()
-	assert.True(t, bytes.HasSuffix(pb[0], pa[1]))
-	assert.Same(t, &pb[0][len(pb[0])-1], &pa[1][len(pa[1])-1])
-	assert.NotEmpty(t, pa[2])
+	require.Len(t, pa, 3)
+	assert.False(t, pa[0].Shared)
+	assert.True(t, pa[1].Shared)
+	assert.False(t, pa[2].Shared)
+	assert.True(t, bytes.HasSuffix(pb[0].Bytes, pa[1].Bytes))
+	assert.Same(t, &pb[0].Bytes[len(pb[0].Bytes)-1], &pa[1].Bytes[len(pa[1].Bytes)-1])
 
 	var buf bytes.Buffer
 
@@ -598,19 +739,19 @@ func TestAZeroRowKeepsItsPlace(t *testing.T) {
 	w := newWorld(t)
 	a := w.connect(alice, nil)
 
-	// Slow{} encodes to no bytes at all. Its row is still an element of the rows column, so the
+	// Pos{} encodes to no bytes at all. Its row is still an element of the rows column, so the
 	// three columns of the table stay the same length.
 	frames := w.step(w.do(alice,
 		Op{Kind: opSpawn, Who: string(alice), Out: 1},
-		Op{Kind: opSetSlow, Reg: 1, N: 0},
+		Op{Kind: opSetPos, Reg: 1, N: 0},
 		Op{Kind: opSpawn, Who: string(alice), Out: 2},
-		Op{Kind: opSetSlow, Reg: 2, N: 4},
+		Op{Kind: opSetPos, Reg: 2, N: 4},
 	))
 
-	rows := upserted[Slow](w, w.tickFrame(frames, a))
+	rows := upserted[Pos](w, w.tickFrame(frames, a))
 	require.Len(t, rows, 2)
-	assert.Contains(t, rows, world.Entity(4<<32|1))
-	assert.Equal(t, Slow{}, rows[world.Entity(4<<32|1)])
+	assert.Contains(t, rows, world.EntityFromSlot(4, 1))
+	assert.Equal(t, Pos{}, rows[world.EntityFromSlot(4, 1)])
 
 	w.deliver(frames, a)
 	w.requireExact(a)
@@ -645,7 +786,7 @@ func TestABaselineInParts(t *testing.T) {
 	mirror := sync.NewMirror(w.catalog)
 
 	for i, part := range parts {
-		var msg worldv2.ServerMessage
+		var msg worldv3.ServerMessage
 		require.NoError(t, proto.Unmarshal(part, &msg))
 		require.NotNil(t, msg.GetBaseline())
 		assert.Equal(t, uint64(3), msg.GetBaseline().GetTick())
@@ -657,24 +798,38 @@ func TestABaselineInParts(t *testing.T) {
 	w.requireExact(&client{id: id, identity: alice, mirror: mirror})
 }
 
-func TestBuilderNeedsTheShardsCatalog(t *testing.T) {
+func TestBuilderNeedsTheShardsCatalogAndBoundEventCodecs(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
 
-	other, err := world.New(world.Module("other",
-		world.Component[struct{ N int64 }](world.Public),
-	))
-	require.Error(t, err, "an unnamed type cannot be registered")
-	assert.Nil(t, other)
-
 	type Extra struct{ N int64 }
 
-	other, err = world.New(world.Module("other",
-		world.Component[Extra](world.Public),
-	))
+	other, err := world.New(func(reg *world.Registry) world.Game {
+		_ = world.NewTable[Extra](reg, "other.Extra", world.Public)
+		return noopGame{}
+	})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Close() })
 
 	_, err = sync.NewBuilder(other, w.catalog)
 	require.ErrorIs(t, err, sync.ErrNotBound)
+
+	// A world whose event codecs were not bound via BindCodecs is refused so private reflectCodec
+	// bytes can never leak onto the wire.
+	unbound, err := world.New(func(reg *world.Registry) world.Game {
+		return newTestGame(reg)
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = unbound.Close() })
+
+	cat, err := wire.ReflectCatalog(unbound.Schema())
+	require.NoError(t, err)
+
+	_, err = sync.NewBuilder(unbound, cat)
+	require.ErrorIs(t, err, sync.ErrNotBound)
 }
+
+type noopGame struct{}
+
+func (noopGame) Update(*world.Context) {}

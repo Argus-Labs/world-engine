@@ -7,31 +7,31 @@ type Point struct{ X, Y float64 }
 type Step struct{ Amount int }
 type Moved struct{ Distance int }
 
-// Advance moves the whole grid and emits one notification per input.
-type Advance struct {
-	Points world.Write[Point]
-	Steps  world.Cmds[Step]
-	Moved  world.Emit[Moved]
+// Game moves every Point each tick and emits one Moved event per Step command.
+type Game struct {
+	Points world.Table[Point]
+	Steps  world.Command[Step]
+	Moved  world.Event[Moved]
 }
 
-func (s Advance) Run(t world.Tick) {
-	for id, p := range s.Points.All() {
+// New constructs a loadtest game against reg.
+func New(reg *world.Registry) world.Game {
+	return &Game{
+		Points: world.NewTable[Point](reg, "loadtest.Point", world.Public),
+		Steps:  world.NewCommand[Step](reg, "loadtest.Step"),
+		Moved:  world.NewEvent[Moved](reg, "loadtest.Moved"),
+	}
+}
+
+// Update advances every point and broadcasts one Moved event per Step command.
+func (g *Game) Update(ctx *world.Context) {
+	for id, p := range g.Points.All() {
 		p.X++
-		p.Y = float64(t.Number % 17)
-		s.Points.Set(id, p)
+		p.Y = float64(ctx.Tick % 17)
+		g.Points.Set(id, p)
 	}
 
-	s.Steps.Each(func(cmd world.Cmd[Step]) error {
-		s.Moved.Send(Moved{Distance: cmd.Body.Amount})
-		return nil
-	})
-}
-
-func Module(every int) world.ModuleDef {
-	return world.Module("loadtest",
-		world.Component[Point](world.Public, world.SyncEvery(every)),
-		world.Command[Step](),
-		world.Event[Moved](),
-		world.System(Advance{}),
-	)
+	for cmd := range g.Steps.All(ctx) {
+		g.Moved.Broadcast(ctx, Moved{Distance: cmd.Body.Amount})
+	}
 }

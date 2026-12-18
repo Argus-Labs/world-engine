@@ -9,7 +9,7 @@ import (
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// The builder writes the messages of proto/worldengine/world/v2/frame.proto by hand, so that a
+// The builder writes the messages of proto/worldengine/world/v3/frame.proto by hand, so that a
 // tick's frames cost no allocation and public rows are encoded once. Every field number in that
 // file is under 16, which makes each tag a single byte: number<<3 | wire type.
 const (
@@ -45,9 +45,9 @@ const (
 	tagSingletonType  = 1<<3 | wireVarint
 	tagSingletonValue = 2<<3 | wireBytes
 
-	// EventBatch.
-	tagEventType     = 1<<3 | wireVarint
-	tagEventPayloads = 2<<3 | wireBytes
+	// Event.
+	tagEventType    = 1<<3 | wireVarint
+	tagEventPayload = 2<<3 | wireBytes
 
 	// Reply.
 	tagReplySeq     = 1<<3 | wireVarint
@@ -58,8 +58,8 @@ const (
 // headRoom is the most bytes the tag and length in front of a message body take.
 const headRoom = 1 + 10
 
-// batch gathers what one destination receives of one table or one event type: the key columns
-// and the encoded values, each already framed as an element of its repeated bytes field.
+// batch gathers what one destination receives of one table: the key columns and the encoded values,
+// each already framed as an element of its repeated bytes field.
 type batch struct {
 	idx, gen, rows []byte
 	index          *batchIndex
@@ -85,38 +85,21 @@ func (s *batch) key(e world.Entity) {
 	}
 }
 
-// encode appends the value at p as one element of the repeated bytes field tag and returns its
-// encoding, which aliases the batch.
-func (s *batch) encode(tag byte, codec *wire.RowCodec, p unsafe.Pointer) []byte {
-	s.rows = append(s.rows, tag, 0)
+// encode appends the value at p as one element of the repeated rows field.
+func (s *batch) encode(codec *wire.RowCodec, p unsafe.Pointer) {
+	s.rows = append(s.rows, tagTableRows, 0)
 	start := len(s.rows)
 	s.rows = codec.Append(s.rows, p)
-	n := len(s.rows) - start
 
 	s.rows = wire.EndMessage(s.rows, start)
 	if ix := s.index; ix != nil {
 		ix.ends = append(ix.ends, len(s.rows))
 	}
-
-	return s.rows[len(s.rows)-n:]
-}
-
-// raw appends an already encoded value as one element of the repeated bytes field tag.
-func (s *batch) raw(tag byte, value []byte) {
-	s.rows = appendBytes(s.rows, tag, value)
 }
 
 // frame appends bytes that already hold one whole element: its tag, its length and its value.
 func (s *batch) frame(element []byte) {
 	s.rows = append(s.rows, element...)
-}
-
-// drop retracts a value that turned out to be unchanged, before adding its key.
-func (s *batch) drop(start int) {
-	s.rows = s.rows[:start]
-	if ix := s.index; ix != nil {
-		ix.ends = ix.ends[:len(ix.ends)-1]
-	}
 }
 
 func appendVarint(b []byte, tag byte, v uint64) []byte {
@@ -150,14 +133,21 @@ func appendTable(b []byte, tag byte, typeID uint32, s *batch) []byte {
 	return append(b, s.rows...)
 }
 
-// appendEvents appends one EventBatch message holding the batch's payloads.
-func appendEvents(b []byte, typeID uint32, s *batch) []byte {
-	body := 1 + protowire.SizeVarint(uint64(typeID)) + len(s.rows)
+// appendEvent appends one Event message as field events of TickFrame.
+func appendEvent(b []byte, typeID uint32, payload []byte) []byte {
+	body := 1 + protowire.SizeVarint(uint64(typeID))
+	if len(payload) > 0 {
+		body += 1 + protowire.SizeBytes(len(payload))
+	}
 
 	b = protowire.AppendVarint(append(b, tagFrameEvents), uint64(body)) //nolint:gosec // G115: a size is not negative
 	b = appendVarint(b, tagEventType, uint64(typeID))
 
-	return append(b, s.rows...)
+	if len(payload) > 0 {
+		b = appendBytes(b, tagEventPayload, payload)
+	}
+
+	return b
 }
 
 // appendSingleton appends one SingletonUpsert message as field tag of the enclosing message.
