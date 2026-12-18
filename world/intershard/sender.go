@@ -1,8 +1,3 @@
-// The sender publishes on the link's goroutines, outside the tick, what durable ticks posted: when
-// it publishes changes nothing a tick computes.
-//
-//world:allow nondet the sender runs on the link's goroutines, outside the tick
-
 package intershard
 
 import (
@@ -21,13 +16,14 @@ import (
 	"github.com/argus-labs/world-engine/world"
 )
 
-// destination is one address a shard posts to, with the messages waiting to go there.
+// destination is one address a shard posts to, with the durable messages waiting to go there.
 type destination struct {
 	addr world.Address
-	// subject is where its messages are published.
-	subject string
-	// unroutable is why addr is not a shard address, when it is not. Its messages then go to the
-	// posting shard's own dead letters.
+	// subject is where durable messages are published; liveSubject is where live messages go.
+	subject     string
+	liveSubject string
+	// unroutable is why addr is not a shard address, when it is not. Its durable messages then go
+	// to the posting shard's own dead letters.
 	unroutable error
 
 	// queue, head and running are guarded by the sender's lock. queue[head:] holds the released
@@ -79,7 +75,8 @@ func (d *destination) pop() {
 	}
 }
 
-// sender publishes a shard's posted messages, without the tick ever waiting for the broker.
+// sender publishes a shard's durable posted messages, without the tick ever waiting for the
+// broker.
 //
 // Each destination with messages to send has one publisher goroutine. It publishes the oldest,
 // waits for the broker to acknowledge it and only then takes the next: a destination's messages
@@ -95,8 +92,8 @@ type sender struct {
 
 	mu     sync.Mutex
 	closed bool // Guarded by mu; set before wg.Wait so no publisher starts concurrently with Wait.
-	// done holds the IDs of the messages the broker has accepted and the shard has not been told
-	// about yet. accepted is its length, readable without the lock.
+	// done holds the IDs of the messages the broker has accepted and Committed has not returned
+	// yet. accepted is its length, readable without the lock.
 	done     []world.OutboxID
 	accepted atomic.Int64
 	// parkings holds what the shard's Outbound is to record, in the order it happened, and
@@ -106,6 +103,17 @@ type sender struct {
 	// parked holds the parked destinations, by address, for Retry and Drop. stalled is its length.
 	parked  map[world.Address]*destination
 	stalled atomic.Int64
+	// active holds every non-parked destination that currently has released messages queued or in
+	// flight. wake is signalled whenever active shrinks or the sender closes, for Flush.
+	active map[*destination]struct{}
+	wake   chan struct{}
+}
+
+func (s *sender) signalFlush() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
 }
 
 // notify queues a Parking for the shard. The caller holds the lock.
@@ -140,7 +148,7 @@ func (s *sender) giveBackParkings(list []Parking) {
 	s.noticed.Store(int64(len(s.parkings)))
 }
 
-// enqueue hands released messages, in ID order, to their destinations' publishers.
+// enqueue hands released durable messages, in ID order, to their destinations' publishers.
 func (s *sender) enqueue(l *Link, msgs []*outMsg) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -148,6 +156,10 @@ func (s *sender) enqueue(l *Link, msgs []*outMsg) {
 	for _, m := range msgs {
 		dest := m.dest
 		dest.queue = append(dest.queue, m)
+
+		if !dest.parked && !s.closed {
+			s.active[dest] = struct{}{}
+		}
 
 		l.start(dest)
 	}
@@ -167,8 +179,9 @@ func (l *Link) start(dest *destination) {
 // it.
 //
 // It is an alias of an unnamed struct type, which package server names as well
-// (server.ParkedDestination): a Link is then a server.OperableLink, whose operations the host serves
-// to operators, without either package importing the other. The two must stay the same type.
+// (server.ParkedDestination): a Link is then a server.OperableLink, whose operations the host
+// serves to operators, without either package importing the other. The two must stay the same
+// type.
 type ParkedDestination = struct {
 	// To is the destination's address.
 	To world.Address
@@ -186,9 +199,9 @@ type ParkedDestination = struct {
 }
 
 // Parked lists the destinations the link has parked and waits on an operator for, in address
-// order: each gets nothing until Retry or Drop. A destination the shard's Outbound still records
-// and the link is trying again, after Retry or after a restart, is not listed until the broker
-// refuses it again. Parked may be called from any goroutine.
+// order: each gets nothing durable until Retry or Drop. A destination the shard's Outbound still
+// records and the link is trying again, after Retry or after a restart, is not listed until the
+// broker refuses it again. Parked may be called from any goroutine.
 func (l *Link) Parked() []ParkedDestination {
 	s := &l.send
 
@@ -232,11 +245,11 @@ func (l *Link) Retry(to world.Address) error {
 
 // Drop gives up on the message the broker refused for a parked destination: the link publishes a
 // dead letter for it to this shard's own dead-letter stream, without its body (reason
-// [DeadRejected], with the broker's answer), acknowledges it out of the outbox, and goes on with
-// the messages behind it. It is the one way a message leaves an outbox undelivered, and so the one
-// gap a receiver can see in a sender's messages: an operator's decision, recorded in the dead
-// letter and in the tick that acknowledges the message. Until that tick commits the drop is not
-// durable, and a crash parks the destination again.
+// [DeadRejected], with the broker's answer), returns its ID from Committed for AckOutbox, and goes
+// on with the messages behind it. It is the one way a durable message leaves an outbox
+// undelivered, and so the one gap a receiver can see in a sender's messages: an operator's
+// decision, recorded in the dead letter. Until a snapshot reflects the removal, the drop is not
+// durable and a crash parks the destination again.
 //
 // Drop may be called from any goroutine. It returns ErrNotParked for a destination that is not.
 func (l *Link) Drop(to world.Address) error {
@@ -258,6 +271,10 @@ func (l *Link) resume(to world.Address, drop bool) error {
 	s.stalled.Store(int64(len(s.parked)))
 
 	dest.parked, dest.drop = false, drop
+	if dest.first() != nil && !s.closed {
+		s.active[dest] = struct{}{}
+	}
+
 	l.start(dest)
 
 	l.log.Warn().Str("to", string(to)).Bool("drop", drop).Msg("an operator resumed a parked destination")
@@ -278,19 +295,6 @@ func (s *sender) take(dst []world.OutboxID, limit int) []world.OutboxID {
 	return dst
 }
 
-// giveBack returns IDs whose acknowledgement did not commit. They go first.
-func (s *sender) giveBack(ids []world.OutboxID) {
-	if len(ids) == 0 {
-		return
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.done = append(append(make([]world.OutboxID, 0, len(ids)+len(s.done)), ids...), s.done...)
-	s.accepted.Store(int64(len(s.done)))
-}
-
 // publish sends a destination's messages until its queue is empty or the destination is parked.
 // The check and the hand-off in enqueue share a lock, so enqueue either appends to a queue this
 // loop will still see or starts a new publisher after this one has finished.
@@ -303,6 +307,12 @@ func (l *Link) publish(ctx context.Context, dest *destination) {
 		m := dest.first()
 		if m == nil || ctx.Err() != nil || dest.parked {
 			dest.running = false
+
+			if m == nil || dest.parked || ctx.Err() != nil {
+				delete(s.active, dest)
+				s.signalFlush()
+			}
+
 			s.mu.Unlock()
 
 			return
@@ -339,9 +349,9 @@ func (l *Link) publish(ctx context.Context, dest *destination) {
 	}
 }
 
-// publishOne publishes one message and reports whether the broker accepted it. It returns false
-// when the link has stopped, and when the broker refused the message for good, after parking the
-// destination.
+// publishOne publishes one durable message and reports whether the broker accepted it. It returns
+// false when the link has stopped, and when the broker refused the message for good, after parking
+// the destination.
 func (l *Link) publishOne(ctx context.Context, dest *destination, m *outMsg) bool {
 	msg := &nats.Msg{Subject: dest.subject, Data: m.data, Header: nats.Header{}}
 	id := brokerID(l.opts.Address, l.history, m.id)
@@ -395,7 +405,11 @@ func (l *Link) park(dest *destination, m *outMsg, refusal error) {
 	dest.parked, dest.refusal, dest.recorded, dest.parkedAt = true, refusal, true, time.Now()
 	s.parked[dest.addr] = dest
 	s.stalled.Store(int64(len(s.parked)))
-	s.notify(Parking{To: string(dest.addr), Tick: uint64(m.id.Tick), Seq: m.id.Seq, Reason: refusal.Error()})
+	delete(s.active, dest)
+	s.signalFlush()
+	s.notify(Parking{
+		To: string(dest.addr), Epoch: m.id.Epoch, Tick: uint64(m.id.Tick), Seq: m.id.Seq, Reason: refusal.Error(),
+	})
 
 	s.mu.Unlock()
 

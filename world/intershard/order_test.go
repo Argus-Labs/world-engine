@@ -9,8 +9,8 @@ import (
 	"github.com/argus-labs/world-engine/world/intershard"
 )
 
-// The tests in this file are section 1.1 of DESIGN.md: the order in which a receiver's systems
-// see a sender's messages. Marks move in posting order; effects follow it per command type only.
+// The tests in this file are section 1.1 of DESIGN.md: the order in which a receiver's Update
+// sees a sender's messages. Marks move in posting order; effects follow it per command type only.
 
 // Credit and Spend are two command types a bank takes from other shards.
 type (
@@ -21,30 +21,32 @@ type (
 // Balance is the bank's one account.
 type Balance struct{ Units int64 }
 
-// Bank applies credits and spends, each type in a loop of its own, spends first. That is a
+// bankGame applies credits and spends, each type in a loop of its own, spends first. That is a
 // schedule a game may well have: the order of the loops is the game's, not the sender's.
-type Bank struct {
-	Funds   world.WriteSingleton[Balance]
-	Credits world.Cmds[Credit]
-	Spends  world.Cmds[Spend]
+type bankGame struct {
+	isc     *intershard.State
+	funds   world.Var[Balance]
+	credits world.Command[Credit]
+	spends  world.Command[Spend]
 }
 
-func (b Bank) Run(world.Tick) {
-	b.Spends.Each(func(cmd world.Cmd[Spend]) error {
-		funds := b.Funds.Mut()
+func (b *bankGame) Update(ctx *world.Context) {
+	b.isc.Process(ctx)
+
+	for cmd := range b.spends.All(ctx) {
+		funds := b.funds.Mut()
 		if funds.Units < cmd.Body.Units {
-			return world.Reject("not enough funds")
+			cmd.Reject("not enough funds")
+
+			continue
 		}
 
 		funds.Units -= cmd.Body.Units
+	}
 
-		return nil
-	})
-	b.Credits.Each(func(cmd world.Cmd[Credit]) error {
-		b.Funds.Mut().Units += cmd.Body.Units
-
-		return nil
-	})
+	for cmd := range b.credits.All(ctx) {
+		b.funds.Mut().Units += cmd.Body.Units
+	}
 }
 
 // Operation kinds of a BankOp.
@@ -68,20 +70,29 @@ type Refused struct {
 	Reason string
 }
 
-// OrderedBank applies BankOps in one loop. It answers a spend it cannot cover with a Refused
-// posted to the sender, and returns nil: the refusal is the bank's business answer, delivered
-// like any other message. RejectToo makes it return Reject as well, which takes the answer back.
-type OrderedBank struct {
-	Funds   world.WriteSingleton[Balance]
-	Ops     world.Cmds[BankOp]
-	Answers world.Post[Refused]
-
-	RejectToo bool
+// orderedBankGame applies BankOps in one loop. It answers a spend it cannot cover with a Refused
+// posted to the sender, without rejecting: the refusal is the bank's business answer, delivered
+// like any other message.
+type orderedBankGame struct {
+	isc     *intershard.State
+	funds   world.Var[Balance]
+	ops     world.Command[BankOp]
+	answers world.Outbox[Refused]
 }
 
-func (b OrderedBank) Run(world.Tick) {
-	b.Ops.Each(func(cmd world.Cmd[BankOp]) error {
-		funds := b.Funds.Mut()
+func (b *orderedBankGame) Update(ctx *world.Context) {
+	if b.isc != nil {
+		b.isc.Process(ctx)
+	}
+
+	applyBankOps(ctx, b.funds, b.ops, b.answers)
+}
+
+func applyBankOps(
+	ctx *world.Context, fundsVar world.Var[Balance], ops world.Command[BankOp], answers world.Outbox[Refused],
+) {
+	for cmd := range ops.All(ctx) {
+		funds := fundsVar.Mut()
 
 		switch cmd.Body.Kind {
 		case opCredit:
@@ -90,23 +101,19 @@ func (b OrderedBank) Run(world.Tick) {
 			if funds.Units >= cmd.Body.Units {
 				funds.Units -= cmd.Body.Units
 
-				return nil
+				continue
 			}
 
 			addr, ok := cmd.Sender.Address()
 			if !ok {
-				return world.Reject("a spend from something that is not a shard")
+				cmd.Reject("a spend from something that is not a shard")
+
+				continue
 			}
 
-			b.Answers.To(addr, Refused{Ref: cmd.Body.Ref, Reason: "not enough funds"})
-
-			if b.RejectToo {
-				return world.Reject("not enough funds")
-			}
+			_ = answers.PostDurable(ctx, addr, Refused{Ref: cmd.Body.Ref, Reason: "not enough funds"})
 		}
-
-		return nil
-	})
+	}
 }
 
 // bankSender is the shard the bank's tests deliver from, and bankHistory its history.
@@ -116,28 +123,28 @@ const (
 )
 
 // delivered returns the inputs a link admits for one message: its command and its signal.
-func delivered(seq uint32, body any) []world.Input {
-	return []world.Input{
-		{Sender: world.Address(bankSender).Identity(), Seq: uint64(seq), Body: body},
+func delivered(seq uint32, body any) []world.InputItem {
+	return []world.InputItem{
+		{Sender: world.Address(bankSender).Identity(), Seq: uint64(seq), Body: body, Durable: true},
 		{
 			Sender: world.HostIdentity, Seq: uint64(seq),
-			Body: &intershard.Arrived{Sender: bankSender, History: bankHistory, Tick: 1, Seq: seq},
+			Body: &intershard.Arrived{
+				Sender: bankSender, History: bankHistory, Epoch: 1, Tick: 1, Seq: seq, Command: true,
+			},
+			Durable: true,
 		},
 	}
 }
 
-func balanceOf(t *testing.T, shard *world.World) int64 {
+func balanceOf(t *testing.T, sim *world.World) int64 {
 	t.Helper()
 
-	balance, ok := world.GetSingleton[Balance](shard)
-	require.True(t, ok)
-
-	return balance.Units
+	return readVar[Balance](t, sim, "bank.Balance").Units
 }
 
 // TestEffectOrderAcrossTypesFollowsTheSchedule pins down what the link does not promise: a
 // sender posts a credit and then a spend, as two command types. Taken in two ticks, the spend
-// succeeds. Taken in one tick, the receiver's schedule runs spends before credits and the spend
+// succeeds. Taken in one tick, the receiver's Update runs spends before credits and the spend
 // is rejected. Which happens depends on how the deliveries fall into ticks, which nobody chooses.
 func TestEffectOrderAcrossTypesFollowsTheSchedule(t *testing.T) {
 	t.Parallel()
@@ -145,15 +152,17 @@ func TestEffectOrderAcrossTypesFollowsTheSchedule(t *testing.T) {
 	newBank := func(t *testing.T) *world.World {
 		t.Helper()
 
-		shard, err := world.NewWithOptions(world.Options{}, intershard.Module(), world.Module("bank",
-			world.Singleton[Balance](),
-			world.Command[Credit](world.From(world.Shards)),
-			world.Command[Spend](world.From(world.Shards)),
-			world.System(Bank{}),
-		))
+		sim, err := world.New(func(reg *world.Registry) world.Game {
+			return &bankGame{
+				isc:     intershard.NewState(reg),
+				funds:   world.NewVar[Balance](reg, "bank.Balance"),
+				credits: world.NewCommand[Credit](reg, "bank.Credit", world.From(world.Shards)),
+				spends:  world.NewCommand[Spend](reg, "bank.Spend", world.From(world.Shards)),
+			}
+		})
 		require.NoError(t, err)
 
-		return shard
+		return sim
 	}
 
 	credit, spend := delivered(0, &Credit{Units: 1}), delivered(1, &Spend{Units: 1})
@@ -161,31 +170,31 @@ func TestEffectOrderAcrossTypesFollowsTheSchedule(t *testing.T) {
 	t.Run("two ticks", func(t *testing.T) {
 		t.Parallel()
 
-		shard := newBank(t)
+		sim := newBank(t)
 
-		res, err := shard.Tick(credit...)
+		res, err := sim.Tick(credit...)
 		require.NoError(t, err)
 		require.True(t, res.Replies[0].OK())
 
-		res, err = shard.Tick(spend...)
+		res, err = sim.Tick(spend...)
 		require.NoError(t, err)
 		require.True(t, res.Replies[0].OK(), "%+v", res.Replies[0])
-		require.Zero(t, balanceOf(t, shard))
+		require.Zero(t, balanceOf(t, sim))
 	})
 
 	t.Run("one tick", func(t *testing.T) {
 		t.Parallel()
 
-		shard := newBank(t)
+		sim := newBank(t)
 
-		res, err := shard.Tick(append(append([]world.Input{}, credit...), spend...)...)
+		res, err := sim.Tick(append(append([]world.InputItem{}, credit...), spend...)...)
 		require.NoError(t, err)
 		require.True(t, res.Replies[0].OK(), "the credit")
 		require.Equal(t, world.CodeRejected, res.Replies[2].Code, "the spend ran before the credit")
-		require.Equal(t, int64(1), balanceOf(t, shard))
+		require.Equal(t, int64(1), balanceOf(t, sim))
 
 		// The marks moved in posting order all the same: both messages are taken.
-		require.Equal(t, map[string]intershard.Mark{"world.east/7": {Tick: 1, Seq: 1}}, marksOf(t, shard))
+		require.Equal(t, map[string]intershard.Mark{"world.east/7": {Epoch: 1, Tick: 1, Seq: 1}}, marksOf(t, sim))
 	})
 }
 
@@ -193,66 +202,40 @@ func TestEffectOrderAcrossTypesFollowsTheSchedule(t *testing.T) {
 // envelope: the credit and the spend are both BankOps. In one tick the spend succeeds, because one
 // type is one queue and one loop, and a queue keeps a sender's messages in posting order.
 //
-// A spend the bank cannot cover is answered with a Refused posted to the sender. The answer is a
-// message of its own: returning Reject after posting it takes the post back with everything else
-// the command did.
+// A spend the bank cannot cover is answered with a Refused posted to the sender.
 func TestOneCommandTypeKeepsDependentOperationsInOrder(t *testing.T) {
 	t.Parallel()
 
-	newBank := func(t *testing.T, bank OrderedBank) *world.World {
-		t.Helper()
-
-		shard, err := world.NewWithOptions(world.Options{}, intershard.Module(), world.Module("bank",
-			world.Singleton[Balance](),
-			world.Command[BankOp](world.From(world.Shards)),
-			world.Outbox[Refused](),
-			world.System(bank),
-		))
-		require.NoError(t, err)
-
-		return shard
-	}
-
-	inputs := func() []world.Input {
-		var in []world.Input
-
-		in = append(in, delivered(0, &BankOp{Kind: opCredit, Units: 1, Ref: 1})...)
-		in = append(in, delivered(1, &BankOp{Kind: opSpend, Units: 1, Ref: 2})...)
-
-		return append(in, delivered(2, &BankOp{Kind: opSpend, Units: 1, Ref: 3})...)
-	}
-
-	t.Run("in order", func(t *testing.T) {
-		t.Parallel()
-
-		shard := newBank(t, OrderedBank{})
-
-		res, err := shard.Tick(inputs()...)
-		require.NoError(t, err)
-
-		for i, reply := range res.Replies {
-			require.True(t, reply.OK(), "input %d: %+v", i, reply)
+	sim, err := world.New(func(reg *world.Registry) world.Game {
+		return &orderedBankGame{
+			isc:     intershard.NewState(reg),
+			funds:   world.NewVar[Balance](reg, "bank.Balance"),
+			ops:     world.NewCommand[BankOp](reg, "bank.BankOp", world.From(world.Shards)),
+			answers: world.NewOutbox[Refused](reg, "bank.Refused"),
 		}
-
-		require.Zero(t, balanceOf(t, shard), "the credit, then the first spend")
-
-		// The second spend is refused, and the sender hears of it through its own inbox.
-		require.Equal(t, []world.Posted[Refused]{{
-			ID: world.OutboxID{Tick: 1}, To: bankSender, Body: Refused{Ref: 3, Reason: "not enough funds"},
-		}}, world.PostedOf[Refused](res.Changes))
 	})
+	require.NoError(t, err)
+	sim.SetStreamEpoch(1)
 
-	t.Run("a rejection takes the answer back", func(t *testing.T) {
-		t.Parallel()
+	var in []world.InputItem
 
-		shard := newBank(t, OrderedBank{RejectToo: true})
+	in = append(in, delivered(0, &BankOp{Kind: opCredit, Units: 1, Ref: 1})...)
+	in = append(in, delivered(1, &BankOp{Kind: opSpend, Units: 1, Ref: 2})...)
+	in = append(in, delivered(2, &BankOp{Kind: opSpend, Units: 1, Ref: 3})...)
 
-		res, err := shard.Tick(inputs()...)
-		require.NoError(t, err)
-		require.Equal(t, world.CodeRejected, res.Replies[4].Code)
-		require.Empty(t, world.PostedOf[Refused](res.Changes), "Reject undid the post")
-		require.Empty(t, world.OutboxOf[Refused](shard))
-	})
+	res, err := sim.Tick(in...)
+	require.NoError(t, err)
+
+	for i, reply := range res.Replies {
+		require.True(t, reply.OK(), "input %d: %+v", i, reply)
+	}
+
+	require.Zero(t, balanceOf(t, sim), "the credit, then the first spend")
+
+	// The second spend is refused, and the sender hears of it through its own inbox.
+	require.Equal(t, []world.Posted[Refused]{{
+		ID: world.OutboxID{Epoch: 1, Tick: 1}, To: bankSender, Body: Refused{Ref: 3, Reason: "not enough funds"},
+	}}, world.PostedOf[Refused](res.Changes))
 }
 
 // Transfer is a player's command to the paying shard: post a credit and then two spends of one
@@ -261,36 +244,42 @@ type Transfer struct {
 	To string
 }
 
-// Payer posts the three operations of every Transfer, and keeps the answers it gets back.
-type Payer struct {
-	Transfers world.Cmds[Transfer]
-	Ops       world.Post[BankOp]
-	Answers   world.Cmds[Refused]
-	Heard     world.WriteSingleton[Heard]
-}
-
 // Heard is what the paying shard has been told by the bank.
 type Heard struct {
 	Refused uint64
 	LastRef uint64
 }
 
-func (p Payer) Run(world.Tick) {
-	p.Transfers.Each(func(cmd world.Cmd[Transfer]) error {
-		to := world.Address(cmd.Body.To)
-		p.Ops.To(to, BankOp{Kind: opCredit, Units: 1, Ref: 1})
-		p.Ops.To(to, BankOp{Kind: opSpend, Units: 1, Ref: 2})
-		p.Ops.To(to, BankOp{Kind: opSpend, Units: 1, Ref: 3})
+func setupPayer(reg *world.Registry) func(*world.Context) {
+	transfers := world.NewCommand[Transfer](reg, "bank.Transfer")
+	ops := world.NewOutbox[BankOp](reg, "bank.BankOp")
+	answers := world.NewCommand[Refused](reg, "bank.Refused", world.From(world.Shards))
+	heardVar := world.NewVar[Heard](reg, "bank.Heard", world.PerWorld)
 
-		return nil
-	})
-	p.Answers.Each(func(cmd world.Cmd[Refused]) error {
-		heard := p.Heard.Mut()
-		heard.Refused++
-		heard.LastRef = cmd.Body.Ref
+	return func(ctx *world.Context) {
+		for cmd := range transfers.All(ctx) {
+			to := world.Address(cmd.Body.To)
+			_ = ops.PostDurable(ctx, to, BankOp{Kind: opCredit, Units: 1, Ref: 1})
+			_ = ops.PostDurable(ctx, to, BankOp{Kind: opSpend, Units: 1, Ref: 2})
+			_ = ops.PostDurable(ctx, to, BankOp{Kind: opSpend, Units: 1, Ref: 3})
+		}
 
-		return nil
-	})
+		for cmd := range answers.All(ctx) {
+			heard := heardVar.Mut()
+			heard.Refused++
+			heard.LastRef = cmd.Body.Ref
+		}
+	}
+}
+
+func setupOrderedBank(reg *world.Registry) func(*world.Context) {
+	funds := world.NewVar[Balance](reg, "bank.Balance", world.PerWorld)
+	ops := world.NewCommand[BankOp](reg, "bank.BankOp", world.From(world.Shards))
+	answers := world.NewOutbox[Refused](reg, "bank.Refused")
+
+	return func(ctx *world.Context) {
+		applyBankOps(ctx, funds, ops, answers)
+	}
 }
 
 // TestDependentOperationsInOneTickThroughTheBroker runs the envelope between two real links: the
@@ -301,40 +290,28 @@ func TestDependentOperationsInOneTickThroughTheBroker(t *testing.T) {
 
 	b := startBroker(t)
 
-	payer := newNode(t, b, "world.east", mail{extra: []world.Part{
-		world.Command[Transfer](), world.Outbox[BankOp](),
-		world.Command[Refused](world.From(world.Shards)), world.Singleton[Heard](world.PerWorld),
-		world.System(Payer{}),
-	}}).start()
-	bank := newNode(t, b, "world.west", mail{west: true, extra: []world.Part{
-		world.Singleton[Balance](world.PerWorld), world.Command[BankOp](world.From(world.Shards)),
-		world.Outbox[Refused](), world.System(OrderedBank{}),
-	}}).start()
+	payer := newNode(t, b, "world.east", mail{setup: setupPayer}).start()
+	bank := newNode(t, b, "world.west", mail{west: true, setup: setupOrderedBank}).start()
 
 	await(t, func() bool { return bank.link.Stats().Sessions > 0 }, "the bank's first session")
 
-	payer.step(world.Input{Sender: world.PlayerIdentity("p"), Body: Transfer{To: string(bank.addr)}})
+	payer.step(world.InputItem{Sender: world.PlayerIdentity("p"), Body: Transfer{To: string(bank.addr)}})
 
 	// The bank is not ticked until its reader holds all three: they are then one tick's inputs.
 	pump(t, func() bool { return bank.link.Stats().Queued == 3 }, "the three operations to reach the bank", payer)
 
 	res := bank.step()
-	require.Len(t, res.Replies, 7, "three commands and their signals, and the Batch, in one tick")
+	require.Len(t, res.Replies, 6, "three commands and their three Arrived inputs, in one tick")
 
 	for i, reply := range res.Replies {
 		require.True(t, reply.OK(), "input %d: %+v", i, reply)
 	}
 
-	balance, ok := world.GetSingleton[Balance](bank.shard)
-	require.True(t, ok)
-	require.Zero(t, balance.Units)
+	require.Zero(t, readVar[Balance](t, bank.shard, "bank.Balance").Units)
 
 	pump(t, func() bool {
-		heard, _ := world.GetSingleton[Heard](payer.shard)
-
-		return heard.Refused == 1
+		return readVar[Heard](t, payer.shard, "bank.Heard").Refused == 1
 	}, "the bank's answer to reach the payer", payer, bank)
 
-	heard, _ := world.GetSingleton[Heard](payer.shard)
-	require.Equal(t, Heard{Refused: 1, LastRef: 3}, heard)
+	require.Equal(t, Heard{Refused: 1, LastRef: 3}, readVar[Heard](t, payer.shard, "bank.Heard"))
 }

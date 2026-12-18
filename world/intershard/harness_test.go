@@ -2,8 +2,10 @@ package intershard_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +23,7 @@ import (
 
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/intershard"
-	"github.com/argus-labs/world-engine/world/journal"
+	"github.com/argus-labs/world-engine/world/snapshot"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -127,12 +129,12 @@ func deadStream(addr world.Address) string {
 	return "ISC_DEAD_" + strings.ReplaceAll(string(addr), ".", "_")
 }
 
-// inboxSubject is where the shard at from publishes its messages for the shard at to.
+// inboxSubject is where the shard at from publishes its durable messages for the shard at to.
 func inboxSubject(to, from world.Address) string {
 	return string(to) + ".inbox." + string(from)
 }
 
-// markKey is the key of the mark a shard keeps for one sender in one life of its journal.
+// markKey is the key of the mark a shard keeps for one sender in one life of its storage.
 func markKey(sender world.Address, history uint64) string {
 	return string(sender) + "/" + strconv.FormatUint(history, 10)
 }
@@ -157,25 +159,46 @@ func streamState(tb testing.TB, js jetstream.JetStream, name string) (jetstream.
 	return info.State, true
 }
 
+// readVar reads the named Var[T] from sim's StateView.
+func readVar[T any](tb testing.TB, sim *world.World, name string) T {
+	tb.Helper()
+
+	v, ok := sim.View().VarByName(name)
+	require.True(tb, ok, "var %s not found", name)
+	require.Equal(tb, reflect.TypeFor[T](), v.Entry().Type, "var %s type mismatch", name)
+
+	return *(*T)(v.Ptr())
+}
+
 // ---------------------------------------------------------------------------------------------
-// The game: a mail module. One side posts East and takes West, the other the reverse, because a
-// shard cannot declare one type as both an outbox and a command.
+// The game: a mail game. One side posts East and takes West, the other the reverse, because a
+// shard cannot register one Go type as both an outbox and a command.
 // ---------------------------------------------------------------------------------------------
 
-// East and West are the messages. N numbers a sender's messages to one destination from 1, and
-// Nonce is the test's own mark on the message.
+// East and West are the messages. N numbers a sender's messages to one destination from 1, Nonce
+// is the test's own mark on the message, and Live distinguishes at-most-once live sends on the
+// same outbox type.
 type East struct {
 	N     uint64
 	Nonce uint64
+	Live  bool
 }
 
 type West struct {
 	N     uint64
 	Nonce uint64
+	Live  bool
 }
 
-// Send is a player's command: post Count messages to the shard at To.
+// Send is a player's command: post Count durable messages to the shard at To.
 type Send struct {
+	To    string
+	Count uint32
+	Nonce uint64
+}
+
+// SendLive is a player's command: send Count at-most-once live messages to the shard at To.
+type SendLive struct {
 	To    string
 	Count uint32
 	Nonce uint64
@@ -208,306 +231,573 @@ func (t *Tally) add(n, nonce uint64) {
 }
 
 // Ledger is what a shard has posted, by destination, and what it has applied, by sender. Both
-// are state, so a tick a crash takes back takes its entries back too.
+// are state, so a tick lost before snapshot takes its entries back too.
 type Ledger struct {
-	Sent world.Map[string, Tally]
-	Got  world.Map[string, Tally]
+	Sent     map[string]Tally
+	Got      map[string]Tally
+	LiveSent map[string]Tally
+	LiveGot  map[string]Tally
 }
 
 func (l *Ledger) sent(to string, nonce uint64) uint64 {
-	tally, _ := l.Sent.Get(to)
+	if l.Sent == nil {
+		l.Sent = make(map[string]Tally)
+	}
+
+	tally := l.Sent[to]
 	tally.add(tally.Last+1, nonce)
-	l.Sent.Set(to, tally)
+	l.Sent[to] = tally
 
 	return tally.Last
 }
 
 func (l *Ledger) got(sender world.Identity, n, nonce uint64) {
+	if l.Got == nil {
+		l.Got = make(map[string]Tally)
+	}
+
 	from, _ := sender.Address()
-	tally, _ := l.Got.Get(string(from))
+	tally := l.Got[string(from)]
 	tally.add(n, nonce)
-	l.Got.Set(string(from), tally)
+	l.Got[string(from)] = tally
 }
 
-// eastSide is the mail system of the shard that posts East and takes West.
-type eastSide struct {
-	Sends  world.Cmds[Send]
-	In     world.Cmds[West]
-	Out    world.Post[East]
-	Ledger world.WriteSingleton[Ledger]
-
-	// Poison is the nonce of a message that makes the system panic, and Refuse the nonce of one
-	// the system rejects. Zero means none.
-	Poison uint64
-	Refuse uint64
-	// Deaf makes the system leave its inbound commands alone.
-	Deaf bool
-}
-
-func (s eastSide) Run(world.Tick) {
-	s.Sends.Each(func(cmd world.Cmd[Send]) error {
-		ledger := s.Ledger.Mut()
-
-		for i := range uint64(cmd.Body.Count) {
-			nonce := cmd.Body.Nonce + i
-			s.Out.To(world.Address(cmd.Body.To), East{N: ledger.sent(cmd.Body.To, nonce), Nonce: nonce})
-		}
-
-		return nil
-	})
-
-	if s.Deaf {
-		return
+func (l *Ledger) liveSent(to string, nonce uint64) uint64 {
+	if l.LiveSent == nil {
+		l.LiveSent = make(map[string]Tally)
 	}
 
-	s.In.Each(func(cmd world.Cmd[West]) error {
-		if s.Poison != 0 && cmd.Body.Nonce == s.Poison {
-			panic("mail: poison")
-		}
+	tally := l.LiveSent[to]
+	tally.add(tally.Last+1, nonce)
+	l.LiveSent[to] = tally
 
-		if s.Refuse != 0 && cmd.Body.Nonce == s.Refuse {
-			return world.Reject("not this one")
-		}
-
-		s.Ledger.Mut().got(cmd.Sender, cmd.Body.N, cmd.Body.Nonce)
-
-		return nil
-	})
+	return tally.Last
 }
 
-// westSide is the mail system of the shard that posts West and takes East.
-type westSide struct {
-	Sends  world.Cmds[Send]
-	In     world.Cmds[East]
-	Out    world.Post[West]
-	Ledger world.WriteSingleton[Ledger]
-
-	Poison uint64
-	Refuse uint64
-	Deaf   bool
-}
-
-func (s westSide) Run(world.Tick) {
-	s.Sends.Each(func(cmd world.Cmd[Send]) error {
-		ledger := s.Ledger.Mut()
-
-		for i := range uint64(cmd.Body.Count) {
-			nonce := cmd.Body.Nonce + i
-			s.Out.To(world.Address(cmd.Body.To), West{N: ledger.sent(cmd.Body.To, nonce), Nonce: nonce})
-		}
-
-		return nil
-	})
-
-	if s.Deaf {
-		return
+func (l *Ledger) liveGot(sender world.Identity, n, nonce uint64) {
+	if l.LiveGot == nil {
+		l.LiveGot = make(map[string]Tally)
 	}
 
-	s.In.Each(func(cmd world.Cmd[East]) error {
-		if s.Poison != 0 && cmd.Body.Nonce == s.Poison {
-			panic("mail: poison")
-		}
-
-		if s.Refuse != 0 && cmd.Body.Nonce == s.Refuse {
-			return world.Reject("not this one")
-		}
-
-		s.Ledger.Mut().got(cmd.Sender, cmd.Body.N, cmd.Body.Nonce)
-
-		return nil
-	})
+	from, _ := sender.Address()
+	tally := l.LiveGot[string(from)]
+	tally.add(n, nonce)
+	l.LiveGot[string(from)] = tally
 }
 
-// mail says how a shard's mail module is built.
+// mail says how a shard's mail game is built.
 type mail struct {
 	// west makes the shard the one that posts West and takes East.
 	west   bool
 	poison uint64
 	refuse uint64
 	deaf   bool
-	// extra are more parts for the mail module, and stage the stage its systems go in.
-	extra []world.Part
-	stage world.StageName
+	// setup, when non-nil, registers extra stores/inputs/commands/events/outboxes on reg and
+	// optionally returns a per-tick update callback run after mail processing.
+	setup func(reg *world.Registry) func(ctx *world.Context)
 }
 
-const mailModule = "mail"
+type mailGame struct {
+	cfg mail
 
-func (m mail) modules() []world.ModuleDef {
-	parts := []world.Part{
-		world.Singleton[Ledger](world.PerWorld),
-		world.Command[Send](),
+	isc      *intershard.State
+	ledger   world.Var[Ledger]
+	sends    world.Command[Send]
+	liveCmds world.Command[SendLive]
+
+	eastOut world.Outbox[East]
+	westIn  world.Command[West]
+
+	westOut world.Outbox[West]
+	eastIn  world.Command[East]
+
+	extraUpdate func(ctx *world.Context)
+}
+
+func newMailGame(m mail) world.Factory {
+	return func(reg *world.Registry) world.Game {
+		g := &mailGame{
+			cfg:      m,
+			isc:      intershard.NewState(reg),
+			ledger:   world.NewVar[Ledger](reg, "mail.Ledger", world.PerWorld),
+			sends:    world.NewCommand[Send](reg, "mail.Send"),
+			liveCmds: world.NewCommand[SendLive](reg, "mail.SendLive"),
+		}
+
+		if m.west {
+			g.westOut = world.NewOutbox[West](reg, "mail.West")
+			g.eastIn = world.NewCommand[East](reg, "mail.East", world.From(world.Shards))
+		} else {
+			g.eastOut = world.NewOutbox[East](reg, "mail.East")
+			g.westIn = world.NewCommand[West](reg, "mail.West", world.From(world.Shards))
+		}
+
+		if m.setup != nil {
+			g.extraUpdate = m.setup(reg)
+		}
+
+		return g
 	}
+}
 
-	var system world.Part
+func (g *mailGame) Update(ctx *world.Context) {
+	g.isc.Process(ctx)
 
-	if m.west {
-		parts = append(parts, world.Outbox[West](), world.Command[East](world.From(world.Shards)))
-		system = world.System(westSide{Poison: m.poison, Refuse: m.refuse, Deaf: m.deaf})
+	if g.cfg.west {
+		g.updateWest(ctx)
 	} else {
-		parts = append(parts, world.Outbox[East](), world.Command[West](world.From(world.Shards)))
-		system = world.System(eastSide{Poison: m.poison, Refuse: m.refuse, Deaf: m.deaf})
+		g.updateEast(ctx)
 	}
 
-	var opts []intershard.ModuleOption
-
-	if m.stage != "" {
-		system = world.Stage(m.stage, system)
-		opts = append(opts, intershard.InStage(m.stage))
+	if g.extraUpdate != nil {
+		g.extraUpdate(ctx)
 	}
-
-	parts = append(append(parts, system), m.extra...)
-
-	return []world.ModuleDef{world.Module(mailModule, parts...), intershard.Module(opts...)}
 }
 
-func (m mail) worldOptions() world.Options {
-	if m.stage == "" {
-		return world.Options{}
+func (g *mailGame) updateEast(ctx *world.Context) {
+	for cmd := range g.sends.All(ctx) {
+		ledger := g.ledger.Mut()
+
+		for i := range uint64(cmd.Body.Count) {
+			nonce := cmd.Body.Nonce + i
+			_ = g.eastOut.PostDurable(ctx, world.Address(cmd.Body.To), East{
+				N: ledger.sent(cmd.Body.To, nonce), Nonce: nonce,
+			})
+		}
 	}
 
-	return world.Options{Stages: []world.StageName{m.stage}}
+	for cmd := range g.liveCmds.All(ctx) {
+		ledger := g.ledger.Mut()
+
+		for i := range uint64(cmd.Body.Count) {
+			nonce := cmd.Body.Nonce + i
+			g.eastOut.SendLive(ctx, world.Address(cmd.Body.To), East{
+				N: ledger.liveSent(cmd.Body.To, nonce), Nonce: nonce, Live: true,
+			})
+		}
+	}
+
+	if g.cfg.deaf {
+		return
+	}
+
+	for cmd := range g.westIn.All(ctx) {
+		if g.cfg.poison != 0 && cmd.Body.Nonce == g.cfg.poison {
+			panic("mail: poison")
+		}
+
+		if g.cfg.refuse != 0 && cmd.Body.Nonce == g.cfg.refuse {
+			cmd.Reject("not this one")
+
+			continue
+		}
+
+		if cmd.Body.Live {
+			g.ledger.Mut().liveGot(cmd.Sender, cmd.Body.N, cmd.Body.Nonce)
+		} else {
+			g.ledger.Mut().got(cmd.Sender, cmd.Body.N, cmd.Body.Nonce)
+		}
+	}
+}
+
+func (g *mailGame) updateWest(ctx *world.Context) {
+	for cmd := range g.sends.All(ctx) {
+		ledger := g.ledger.Mut()
+
+		for i := range uint64(cmd.Body.Count) {
+			nonce := cmd.Body.Nonce + i
+			_ = g.westOut.PostDurable(ctx, world.Address(cmd.Body.To), West{
+				N: ledger.sent(cmd.Body.To, nonce), Nonce: nonce,
+			})
+		}
+	}
+
+	for cmd := range g.liveCmds.All(ctx) {
+		ledger := g.ledger.Mut()
+
+		for i := range uint64(cmd.Body.Count) {
+			nonce := cmd.Body.Nonce + i
+			g.westOut.SendLive(ctx, world.Address(cmd.Body.To), West{
+				N: ledger.liveSent(cmd.Body.To, nonce), Nonce: nonce, Live: true,
+			})
+		}
+	}
+
+	if g.cfg.deaf {
+		return
+	}
+
+	for cmd := range g.eastIn.All(ctx) {
+		if g.cfg.poison != 0 && cmd.Body.Nonce == g.cfg.poison {
+			panic("mail: poison")
+		}
+
+		if g.cfg.refuse != 0 && cmd.Body.Nonce == g.cfg.refuse {
+			cmd.Reject("not this one")
+
+			continue
+		}
+
+		if cmd.Body.Live {
+			g.ledger.Mut().liveGot(cmd.Sender, cmd.Body.N, cmd.Body.Nonce)
+		} else {
+			g.ledger.Mut().got(cmd.Sender, cmd.Body.N, cmd.Body.Nonce)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------------------------
-// Storage that can withhold sync, and so hold the journal's durable watermark back.
+// In-memory snapshot store and gated async writer mirroring world/snapshot.Writer + halt.json.
 // ---------------------------------------------------------------------------------------------
 
-type gate struct {
-	*journal.MemStorage
-
-	mu      sync.Mutex
-	cond    *sync.Cond
-	held    bool
-	blocked int
+type snapRecord struct {
+	tick world.TickNum
+	data []byte
 }
 
-func newGate(mem *journal.MemStorage) *gate {
-	g := &gate{MemStorage: mem}
-	g.cond = sync.NewCond(&g.mu)
-
-	return g
+// memStore holds completed snapshots and any active halt record across lives of a node.
+type memStore struct {
+	mu    sync.Mutex
+	snaps []snapRecord
+	halt  *snapshot.HaltRecord
 }
 
-// SyncSegment waits while the gate is held. What the journal's writer appended before the call
-// is written, as the bytes a process has handed to the operating system are, and is not synced.
-func (g *gate) SyncSegment(ctx context.Context, id uint64) error {
-	g.mu.Lock()
-	g.blocked++
-	g.cond.Broadcast()
+func (s *memStore) put(tick world.TickNum, data []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	for g.held {
-		g.cond.Wait()
+	// Replace any snapshot of the same tick (e.g. after rollback/re-run).
+	for i := range s.snaps {
+		if s.snaps[i].tick == tick {
+			s.snaps[i].data = data
+			s.clearHaltLocked(tick)
+
+			return
+		}
 	}
 
-	g.blocked--
-	g.mu.Unlock()
+	s.snaps = append(s.snaps, snapRecord{tick: tick, data: data})
 
-	return g.MemStorage.SyncSegment(ctx, id)
+	const retain = 16
+	if len(s.snaps) > retain {
+		s.snaps = append(s.snaps[:0], s.snaps[len(s.snaps)-retain:]...)
+	}
+
+	s.clearHaltLocked(tick)
 }
 
-func (g *gate) hold() {
-	g.mu.Lock()
-	g.held = true
-	g.mu.Unlock()
-}
-
-func (g *gate) isHeld() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	return g.held
-}
-
-func (g *gate) release() {
-	g.mu.Lock()
-	g.held = false
-	g.cond.Broadcast()
-	g.mu.Unlock()
-}
-
-// waitBlocked returns when a sync is waiting at the gate. The journal's writer appends a batch
-// of records and then syncs it, so the records of the ticks run since the gate was held are
-// written, provided the tick before them was in the same segment: the first record after a
-// snapshot starts a segment, and starting one syncs before it appends. Tests that need "written
-// and not synced" therefore run a tick, and sync, before they hold the gate.
-func (g *gate) waitBlocked() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	for g.blocked == 0 {
-		g.cond.Wait()
+func (s *memStore) clearHaltLocked(tick world.TickNum) {
+	if s.halt != nil && tick > s.halt.SnapshotTick {
+		s.halt = nil
 	}
 }
 
+func (s *memStore) latest() (snapRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.snaps) == 0 {
+		return snapRecord{}, false
+	}
+
+	return s.snaps[len(s.snaps)-1], true
+}
+
+// rollbackTo drops every completed snapshot newer than tick.
+func (s *memStore) rollbackTo(tick world.TickNum) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	n := 0
+	for n < len(s.snaps) && s.snaps[n].tick <= tick {
+		n++
+	}
+
+	if n == 0 {
+		return false
+	}
+
+	s.snaps = s.snaps[:n]
+
+	return true
+}
+
+func (s *memStore) recordHalt(rec snapshot.HaltRecord) snapshot.HaltRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec.HaltCount = 1
+	if s.halt != nil && s.halt.SnapshotTick == rec.SnapshotTick {
+		rec.HaltCount = s.halt.HaltCount + 1
+	}
+
+	cp := rec
+	s.halt = &cp
+
+	return rec
+}
+
+func (s *memStore) checkHalt(snapTick world.TickNum) (snapshot.HaltRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.halt == nil || s.halt.SnapshotTick != snapTick {
+		return snapshot.HaltRecord{}, false
+	}
+
+	return *s.halt, true
+}
+
+// snapWriter is a single-slot async snapshot writer with a hold/release gate for durability tests.
+type snapWriter struct {
+	store *memStore
+
+	mu        sync.Mutex
+	cond      *sync.Cond
+	slot      *snapRecord
+	writing   bool
+	held      bool
+	blocked   int
+	closed    bool
+	abandoned bool
+	durable   world.TickNum
+	submitted world.TickNum
+	done      chan struct{}
+}
+
+func newSnapWriter(store *memStore, durable world.TickNum) *snapWriter {
+	w := &snapWriter{
+		store:     store,
+		durable:   durable,
+		submitted: durable,
+		done:      make(chan struct{}),
+	}
+	w.cond = sync.NewCond(&w.mu)
+
+	go w.run()
+
+	return w
+}
+
+func (w *snapWriter) run() {
+	defer close(w.done)
+
+	for {
+		w.mu.Lock()
+
+		for w.slot == nil && !w.closed && !w.abandoned {
+			w.cond.Wait()
+		}
+
+		if w.abandoned || w.slot == nil {
+			w.mu.Unlock()
+
+			return
+		}
+
+		job := w.slot
+		w.slot = nil
+		w.writing = true
+
+		if w.held {
+			w.blocked++
+			w.cond.Broadcast()
+
+			for w.held && !w.abandoned {
+				w.cond.Wait()
+			}
+
+			w.blocked--
+		}
+
+		abandoned := w.abandoned
+		w.mu.Unlock()
+
+		if abandoned {
+			w.mu.Lock()
+			w.writing = false
+			w.cond.Broadcast()
+			w.mu.Unlock()
+
+			return
+		}
+
+		w.store.put(job.tick, job.data)
+
+		w.mu.Lock()
+		if job.tick > w.durable {
+			w.durable = job.tick
+		}
+
+		w.writing = false
+		w.cond.Broadcast()
+		w.mu.Unlock()
+	}
+}
+
+func (w *snapWriter) submit(tick world.TickNum, data []byte) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed || w.abandoned {
+		return
+	}
+
+	w.slot = &snapRecord{tick: tick, data: data}
+	if tick > w.submitted {
+		w.submitted = tick
+	}
+
+	w.cond.Broadcast()
+}
+
+func (w *snapWriter) hold() {
+	w.mu.Lock()
+	w.held = true
+	w.mu.Unlock()
+}
+
+func (w *snapWriter) isHeld() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.held
+}
+
+func (w *snapWriter) release() {
+	w.mu.Lock()
+	w.held = false
+	w.cond.Broadcast()
+	w.mu.Unlock()
+}
+
+func (w *snapWriter) waitBlocked() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	for w.blocked == 0 {
+		w.cond.Wait()
+	}
+}
+
+func (w *snapWriter) durableTick() world.TickNum {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.durable
+}
+
+func (w *snapWriter) submittedTick() world.TickNum {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.submitted
+}
+
+func (w *snapWriter) flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	for (w.slot != nil || w.writing) && !w.abandoned {
+		w.cond.Wait()
+	}
+}
+
+func (w *snapWriter) close() {
+	w.mu.Lock()
+	w.held = false
+	w.closed = true
+	w.cond.Broadcast()
+	w.mu.Unlock()
+
+	<-w.done
+}
+
+func (w *snapWriter) abandon() {
+	w.mu.Lock()
+	w.abandoned = true
+	w.held = false
+	w.slot = nil
+	w.cond.Broadcast()
+	w.mu.Unlock()
+
+	<-w.done
+}
+
 // ---------------------------------------------------------------------------------------------
-// A node plays the host for one shard: journal driver, shard, link, in that order.
+// Contract §3.1 compile-time assertions and node host harness.
 // ---------------------------------------------------------------------------------------------
 
-// hostLink is the interface a host calls a link through, as the host declares it. The link does
-// not import the host, so this is what keeps the two from drifting apart unnoticed.
+// hostLink and operableLink mirror server.Link and server.OperableLink verbatim so any drift in
+// signature or the unnamed ParkedDestination alias fails to compile here.
 type hostLink interface {
-	Recovered(shard *world.World, history uint64, durable world.TickNum) error
-	Admit(dst []world.Input) []world.Input
-	Committed(res *world.TickResult, replies []world.Reply)
+	Recovered(sim *world.World, history uint64, durable world.TickNum, poisoned []string) error
+	Admit(dst []world.InputItem) (out []world.InputItem, msgIDs []string)
+	Committed(res *world.TickResult, replies []world.Reply) (acked []world.OutboxID)
 	Durable(through world.TickNum)
+	Flush(ctx context.Context) error
 	Close(ctx context.Context) error
 }
 
-var _ hostLink = (*intershard.Link)(nil)
+type operableLink interface {
+	hostLink
+	Parked() []struct {
+		To       world.Address
+		Refused  world.OutboxID
+		Reason   string
+		Since    time.Time
+		Messages int
+		Bytes    int
+	}
+	Retry(to world.Address) error
+	Drop(to world.Address) error
+}
 
-type crashKind bool
-
-const (
-	// machineCrash keeps what was synced: ticks the journal had not made durable are gone.
-	machineCrash crashKind = false
-	// processCrash keeps what was written: every tick whose record reached the storage survives.
-	processCrash crashKind = true
+var (
+	_ hostLink     = (*intershard.Link)(nil)
+	_ operableLink = (*intershard.Link)(nil)
 )
 
-func (k crashKind) String() string {
-	if k == processCrash {
-		return "process crash"
-	}
-
-	return "machine crash"
-}
-
 type node struct {
-	t       testing.TB
-	broker  *broker
-	addr    world.Address
-	mail    mail
-	history uint64
-	// every is the journal's snapshot interval, and tune adjusts the link's options.
-	every uint64
-	tune  func(*intershard.Options)
-	// limits are the shard's outbox limits. With sized set, their Size is intershard.Sizer's.
+	t           testing.TB
+	broker      *broker
+	addr        world.Address
+	mail        mail
+	history     uint64
+	streamEpoch uint64
+	// every is the periodic snapshot interval in ticks (0 disables periodic snapshots; durable
+	// ticks still snapshot automatically via TickResult.SnapshotNeeded).
+	every  uint64
+	tune   func(*intershard.Options)
 	limits world.OutboxLimits
-	sized  bool
 
-	storage *gate
+	store *memStore
 
 	// The fields below belong to one life of the node's process.
-	nc       *nats.Conn
-	shard    *world.World
-	catalog  *wire.Catalog
-	journal  *journal.Journal
-	driver   *journal.Driver
-	link     *intershard.Link
-	recovery journal.Recovery
-	inputs   []world.Input
+	nc           *nats.Conn
+	shard        *world.World
+	catalog      *wire.Catalog
+	writer       *snapWriter
+	link         *intershard.Link
+	restoredTick world.TickNum
+	inputs       []world.InputItem
 }
 
-// histories hands every node a history number of its own, as a host draws one for every journal
-// it starts from nothing.
+// histories hands every node a history number of its own, as a host draws one for every new
+// shard storage directory (host.json).
 var histories atomic.Uint64
 
 func newNode(tb testing.TB, b *broker, addr string, m mail) *node {
 	tb.Helper()
 
 	n := &node{
-		t: tb, broker: b, addr: world.Address(addr), mail: m, history: 0x1000 + histories.Add(1),
-		every: 64, storage: newGate(journal.NewMemStorage()),
+		t:       tb,
+		broker:  b,
+		addr:    world.Address(addr),
+		mail:    m,
+		history: 0x1000 + histories.Add(1),
+		every:   64,
+		store:   &memStore{},
 	}
 
 	tb.Cleanup(n.cleanup)
@@ -515,53 +805,50 @@ func newNode(tb testing.TB, b *broker, addr string, m mail) *node {
 	return n
 }
 
-// start begins a life: a new shard, recovered from the node's storage, and a new link.
+// start begins a life: a new world, restored from the latest snapshot if any, with bumped stream
+// epoch and halt.json poisoned IDs handed to a fresh link.
 func (n *node) start() *node {
 	n.t.Helper()
 
-	worldOpts := n.mail.worldOptions()
-	worldOpts.Outbox = n.limits
+	shard, err := world.New(newMailGame(n.mail), world.Options{Outbox: n.limits})
+	require.NoError(n.t, err)
 
-	if n.sized {
-		// The sizer is built from the lock, which a host reads from its file before it builds the
-		// shard; here a first shard of the same modules gives it.
-		probe, err := world.NewWithOptions(n.mail.worldOptions(), n.mail.modules()...)
-		require.NoError(n.t, err)
+	catalog, err := wire.ReflectCatalog(shard.Schema())
+	require.NoError(n.t, err)
+	require.NoError(n.t, shard.BindCodecs(catalog.Codecs()))
 
-		schema, err := wire.Reflect(probe.Schema())
-		require.NoError(n.t, err)
+	var (
+		durable  world.TickNum
+		poisoned []string
+	)
 
-		worldOpts.Outbox.Size = intershard.Sizer(n.addr, string(wire.NewLock(schema).Format()))
+	if snap, ok := n.store.latest(); ok {
+		dec, decErr := snapshot.Decode(snap.data, catalog)
+		require.NoError(n.t, decErr)
+		require.NoError(n.t, shard.Load(dec))
+
+		durable = snap.tick
+
+		if rec, halted := n.store.checkHalt(durable); halted {
+			poisoned = rec.LinkMsgIDs
+		}
 	}
 
-	shard, err := world.NewWithOptions(worldOpts, n.mail.modules()...)
-	require.NoError(n.t, err)
+	n.streamEpoch++
+	shard.SetStreamEpoch(n.streamEpoch)
 
-	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(n.t, err)
-
-	lock := wire.NewLock(schema)
-
-	catalog, err := wire.Bind(shard.Schema(), lock)
-	require.NoError(n.t, err)
-
-	n.journal, err = journal.Open(n.storage, journal.Options{
-		Catalog: catalog, Lock: string(lock.Format()), SnapshotEvery: n.every, World: n.mail.worldOptions(),
-	})
-	require.NoError(n.t, err)
-
-	n.recovery, err = n.journal.Recover(shard)
-	require.NoError(n.t, err)
-
-	n.driver, err = journal.NewDriver(n.journal, shard)
-	require.NoError(n.t, err)
-
+	n.restoredTick = durable
+	n.writer = newSnapWriter(n.store, durable)
 	n.nc = n.broker.connect(n.t)
 
 	opts := intershard.Options{
-		Address: n.addr, Conn: n.nc, Catalog: catalog,
-		Log:      zerolog.New(zerolog.NewTestWriter(n.t)).Level(zerolog.Disabled),
-		RetryMin: 2 * time.Millisecond, RetryMax: 50 * time.Millisecond, FetchWait: 200 * time.Millisecond,
+		Address:        n.addr,
+		Conn:           n.nc,
+		Catalog:        catalog,
+		Log:            zerolog.New(zerolog.NewTestWriter(n.t)).Level(zerolog.Disabled),
+		RetryMin:       2 * time.Millisecond,
+		RetryMax:       50 * time.Millisecond,
+		FetchWait:      200 * time.Millisecond,
 		PublishTimeout: time.Second,
 	}
 	if n.tune != nil {
@@ -570,35 +857,70 @@ func (n *node) start() *node {
 
 	n.link, err = intershard.New(opts)
 	require.NoError(n.t, err)
-	require.NoError(n.t, n.link.Recovered(shard, n.history, n.driver.Durable()))
+	require.NoError(n.t, n.link.Recovered(shard, n.history, durable, poisoned))
 
 	n.shard, n.catalog = shard, catalog
 
 	return n
 }
 
-// tick runs one tick: the host's inputs, then the link's. It does not report durability.
-func (n *node) tick(host ...world.Input) world.TickResult {
+// tryTick runs one tick and returns any error (including *world.PanicError, recording a halt
+// record just as world/server does). It does not report durability.
+func (n *node) tryTick(host ...world.InputItem) (world.TickResult, error) {
 	n.t.Helper()
 
+	var msgIDs []string
+
 	n.inputs = append(n.inputs[:0], host...)
-	n.inputs = n.link.Admit(n.inputs)
+	n.inputs, msgIDs = n.link.Admit(n.inputs)
 
-	res, err := n.driver.Tick(n.inputs...)
+	res, err := n.shard.Tick(n.inputs...)
+	if err != nil {
+		if _, panicked := errors.AsType[*world.PanicError](err); panicked {
+			n.store.recordHalt(snapshot.HaltRecord{
+				SnapshotTick: n.writer.durableTick(),
+				FatalTick:    n.shard.TickNum() + 1,
+				LinkMsgIDs:   msgIDs,
+				Panic:        err.Error(),
+			})
+		}
+
+		return res, err
+	}
+
+	acked := n.link.Committed(&res, res.Replies[len(host):])
+	if len(acked) > 0 {
+		n.shard.AckOutbox(acked...)
+	}
+
+	periodic := n.every > 0 && uint64(res.Tick)%n.every == 0
+	if res.SnapshotNeeded || periodic {
+		data, encErr := snapshot.Encode(n.shard.View(), n.catalog, snapshot.Extra{})
+		require.NoError(n.t, encErr)
+
+		n.writer.submit(res.Tick, data)
+	}
+
+	return res, nil
+}
+
+// tick runs one tick and requires no error. It does not report durability.
+func (n *node) tick(host ...world.InputItem) world.TickResult {
+	n.t.Helper()
+
+	res, err := n.tryTick(host...)
 	require.NoError(n.t, err)
-
-	n.link.Committed(&res, res.Replies[len(host):])
 
 	return res
 }
 
-// durable tells the link how far the journal is synced.
+// durable tells the link how far snapshots are durable.
 func (n *node) durable() {
-	n.link.Durable(n.driver.Durable())
+	n.link.Durable(n.writer.durableTick())
 }
 
 // step is a tick followed by the durability report, which is what a host does at every tick.
-func (n *node) step(host ...world.Input) world.TickResult {
+func (n *node) step(host ...world.InputItem) world.TickResult {
 	n.t.Helper()
 
 	res := n.tick(host...)
@@ -607,43 +929,63 @@ func (n *node) step(host ...world.Input) world.TickResult {
 	return res
 }
 
-// sync waits until the journal has synced everything, without telling the link.
+// sync ensures a snapshot of the current tick is encoded and written to the store, without
+// reporting durability to the link.
 func (n *node) sync() {
 	n.t.Helper()
 
-	ctx, cancel := context.WithTimeout(n.t.Context(), waitLimit)
-	defer cancel()
+	tick := n.shard.TickNum()
+	if n.writer.submittedTick() < tick {
+		data, err := snapshot.Encode(n.shard.View(), n.catalog, snapshot.Extra{})
+		require.NoError(n.t, err)
 
-	require.NoError(n.t, n.journal.Sync(ctx))
-	require.Equal(n.t, n.shard.TickNum(), n.driver.Durable())
+		n.writer.submit(tick, data)
+	}
+
+	n.writer.flush()
+	require.Equal(n.t, tick, n.writer.durableTick())
 }
 
-// send returns the input of a player telling the shard to post count messages to another.
-func (n *node) send(to *node, count uint32, nonce uint64) world.Input {
-	return world.Input{
+// snapshotNow forces a fresh snapshot of the current world state (e.g. after shard.Do) and
+// flushes it to the store without reporting durability to the link.
+func (n *node) snapshotNow() {
+	n.t.Helper()
+
+	tick := n.shard.TickNum()
+
+	data, err := snapshot.Encode(n.shard.View(), n.catalog, snapshot.Extra{})
+	require.NoError(n.t, err)
+
+	n.writer.submit(tick, data)
+	n.writer.flush()
+	require.Equal(n.t, tick, n.writer.durableTick())
+}
+
+// send returns the input of a player telling the shard to post count durable messages to another.
+func (n *node) send(to *node, count uint32, nonce uint64) world.InputItem {
+	return world.InputItem{
 		Sender: world.PlayerIdentity("p"),
 		Body:   Send{To: string(to.addr), Count: count, Nonce: nonce},
 	}
 }
 
-// crash ends the life the way a crash does: the link stops where it is, with no last
-// acknowledgements, the connection goes, and the storage keeps what a crash of that kind keeps.
-func (n *node) crash(kind crashKind) {
+// sendLive returns the input of a player telling the shard to send count live messages to another.
+func (n *node) sendLive(to *node, count uint32, nonce uint64) world.InputItem {
+	return world.InputItem{
+		Sender: world.PlayerIdentity("p"),
+		Body:   SendLive{To: string(to.addr), Count: count, Nonce: nonce},
+	}
+}
+
+// crash ends the life abruptly: the link stops where it is without flushing or acking, any
+// uncompleted snapshot is abandoned, and only already-completed snapshots in store survive.
+func (n *node) crash() {
 	n.t.Helper()
 
 	n.kill()
-
-	old := n.storage
-
-	if kind == processCrash {
-		n.storage = newGate(old.Clone())
-	} else {
-		n.storage = newGate(old.Crash())
-	}
-
-	// The dead process's journal still has a writer. Let it finish into the storage nobody will
-	// read again.
-	n.abandon(old)
+	n.writer.abandon()
+	_ = n.shard.Close()
+	n.shard, n.writer, n.link = nil, nil, nil
 }
 
 func (n *node) kill() {
@@ -657,32 +999,24 @@ func (n *node) kill() {
 	n.nc.Close()
 }
 
-func (n *node) abandon(old *gate) {
-	old.release()
-
-	ctx, cancel := context.WithTimeout(n.t.Context(), waitLimit)
-	defer cancel()
-
-	_ = n.journal.Close(ctx)
-	n.shard, n.journal, n.driver, n.link = nil, nil, nil, nil
-}
-
-// stop ends the life cleanly.
+// stop ends the life cleanly: snapshots final state, reports Durable, calls Flush then Close.
 func (n *node) stop() {
 	n.t.Helper()
 
 	ctx, cancel := context.WithTimeout(n.t.Context(), waitLimit)
 	defer cancel()
 
-	n.storage.release()
+	n.writer.release()
+	n.sync()
 	n.durable()
+
+	require.NoError(n.t, n.link.Flush(ctx))
 	require.NoError(n.t, n.link.Close(ctx))
-	require.NoError(n.t, n.driver.Close(ctx))
+	n.writer.close()
+	require.NoError(n.t, n.shard.Close())
 	n.nc.Close()
 
-	// A closed MemStorage keeps its bytes: the next life recovers from it.
-	n.storage = newGate(n.storage.Clone())
-	n.shard, n.journal, n.driver, n.link = nil, nil, nil, nil
+	n.shard, n.writer, n.link = nil, nil, nil
 }
 
 func (n *node) cleanup() {
@@ -693,38 +1027,47 @@ func (n *node) cleanup() {
 	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
 	defer cancel()
 
-	n.storage.release()
+	if n.writer != nil {
+		n.writer.abandon()
+	}
 
 	_ = n.link.Close(ctx)
-	_ = n.journal.Close(ctx)
 
-	n.nc.Close()
+	if n.shard != nil {
+		_ = n.shard.Close()
+	}
+
+	if n.nc != nil {
+		n.nc.Close()
+	}
 }
 
 // ledger returns the shard's ledger.
 func (n *node) ledger() Ledger {
 	n.t.Helper()
 
-	ledger, ok := world.GetSingleton[Ledger](n.shard)
-	require.True(n.t, ok)
-
-	return ledger
+	return readVar[Ledger](n.t, n.shard, "mail.Ledger")
 }
 
-// sentTo and gotFrom return one side of the correspondence with another node.
+// sentTo and gotFrom return one side of the durable correspondence with another node.
 func (n *node) sentTo(other *node) Tally {
-	tally, _ := n.ledger().Sent.Get(string(other.addr))
-
-	return tally
+	return n.ledger().Sent[string(other.addr)]
 }
 
 func (n *node) gotFrom(other *node) Tally {
-	tally, _ := n.ledger().Got.Get(string(other.addr))
-
-	return tally
+	return n.ledger().Got[string(other.addr)]
 }
 
-// outbox returns how many messages the shard's outbox holds.
+// liveSentTo and liveGotFrom return one side of the live correspondence with another node.
+func (n *node) liveSentTo(other *node) Tally {
+	return n.ledger().LiveSent[string(other.addr)]
+}
+
+func (n *node) liveGotFrom(other *node) Tally {
+	return n.ledger().LiveGot[string(other.addr)]
+}
+
+// outbox returns how many durable messages the shard's outboxes hold.
 func (n *node) outbox() int {
 	total := 0
 
@@ -746,8 +1089,8 @@ func pump(tb testing.TB, cond func() bool, what string, nodes ...*node) {
 	for !cond() {
 		if time.Now().After(deadline) {
 			for _, n := range nodes {
-				tb.Logf("%s: tick %d durable %d outbox %d stats %+v", n.addr, n.shard.TickNum(), n.driver.Durable(),
-					n.outbox(), n.link.Stats())
+				tb.Logf("%s: tick %d durable %d outbox %d stats %+v", n.addr, n.shard.TickNum(),
+					n.writer.durableTick(), n.outbox(), n.link.Stats())
 			}
 
 			require.FailNow(tb, "timed out", "waiting for: %s", what)
@@ -777,8 +1120,8 @@ func await(tb testing.TB, cond func() bool, what string) {
 	}
 }
 
-// settled reports whether everything a posted to b has arrived, exactly as posted, and nothing
-// is left on the way: a's outbox is empty and b's stream holds nothing unacknowledged.
+// settled reports whether everything a posted durably to b has arrived, exactly as posted, and
+// nothing is left on the way: a's outbox is empty and b's stream holds nothing unacknowledged.
 func settled(tb testing.TB, js jetstream.JetStream, a, b *node) bool {
 	tb.Helper()
 
@@ -792,14 +1135,13 @@ func settled(tb testing.TB, js jetstream.JetStream, a, b *node) bool {
 	return ok && state.Msgs == 0
 }
 
-// requireCorrespondence asserts that b applied exactly what a posted to it, in order.
+// requireCorrespondence asserts that b applied exactly what a posted durably to it, in order.
 func requireCorrespondence(tb testing.TB, a, b *node) {
 	tb.Helper()
 
 	sent, got := a.sentTo(b), b.gotFrom(a)
-
-	require.Zerof(tb, got.Bad, "%s applied %d messages from %s out of turn, first at N=%d (got %+v)",
-		b.addr, got.Bad, a.addr, got.FirstBad, got)
-	require.Equalf(tb, sent.Count, got.Count, "%s posted %d and %s applied %d", a.addr, sent.Count, b.addr, got.Count)
-	require.Equal(tb, sent.Hash, got.Hash, "the messages applied are not the messages posted")
+	require.Equal(tb, sent.Count, got.Count, "%s -> %s: count mismatch", a.addr, b.addr)
+	require.Equal(tb, sent.Hash, got.Hash, "%s -> %s: hash mismatch (sent %+v, got %+v)", a.addr, b.addr, sent, got)
+	require.Zero(tb, got.Bad, "%s -> %s: %d out-of-order messages (first bad N=%d)",
+		a.addr, b.addr, got.Bad, got.FirstBad)
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,56 +34,51 @@ type SendBlob struct {
 	Size int64
 }
 
-// BlobLog is what a shard did with blobs: what it posted, what Post.To refused and why, and the
-// N of every blob it took, in order.
+// BlobLog is what a shard did with blobs: what it posted, what PostDurable refused and why, and
+// the N of every blob it took, in order.
 type BlobLog struct {
 	Posted   int64
 	TooLarge int64
 	Full     int64
-	Got      world.List[uint64]
+	Got      []uint64
 }
 
-type blobSender struct {
-	Sends world.Cmds[SendBlob]
-	Out   world.Post[Blob]
-	Log   world.WriteSingleton[BlobLog]
-}
+func setupBlobSender(reg *world.Registry) func(*world.Context) {
+	sends := world.NewCommand[SendBlob](reg, "mail.SendBlob")
+	out := world.NewOutbox[Blob](reg, "mail.Blob")
+	logVar := world.NewVar[BlobLog](reg, "mail.BlobLog", world.PerWorld)
 
-func (s blobSender) Run(world.Tick) {
-	s.Sends.Each(func(cmd world.Cmd[SendBlob]) error {
-		log := s.Log.Mut()
+	return func(ctx *world.Context) {
+		for cmd := range sends.All(ctx) {
+			log := logVar.Mut()
+			blob := Blob{N: cmd.Body.N, Data: strings.Repeat("b", int(cmd.Body.Size))}
 
-		blob := Blob{N: cmd.Body.N, Data: strings.Repeat("b", int(cmd.Body.Size))}
+			err := out.PostDurable(ctx, world.Address(cmd.Body.To), blob)
 
-		err := s.Out.To(world.Address(cmd.Body.To), blob)
-
-		switch {
-		case err == nil:
-			log.Posted++
-		case errors.Is(err, world.ErrMessageTooLarge):
-			log.TooLarge++
-		case errors.Is(err, world.ErrOutboxFull):
-			log.Full++
-		default:
-			return err
+			switch {
+			case err == nil:
+				log.Posted++
+			case errors.Is(err, world.ErrMessageTooLarge):
+				log.TooLarge++
+			case errors.Is(err, world.ErrOutboxFull):
+				log.Full++
+			default:
+				cmd.Fail(err)
+			}
 		}
-
-		return nil
-	})
+	}
 }
 
-type blobReceiver struct {
-	In  world.Cmds[Blob]
-	Log world.WriteSingleton[BlobLog]
-}
+func setupBlobReceiver(reg *world.Registry) func(*world.Context) {
+	in := world.NewCommand[Blob](reg, "mail.Blob", world.From(world.Shards))
+	logVar := world.NewVar[BlobLog](reg, "mail.BlobLog", world.PerWorld)
 
-func (s blobReceiver) Run(world.Tick) {
-	s.In.Each(func(cmd world.Cmd[Blob]) error {
-		log := s.Log.Mut()
-		log.Got.Append(cmd.Body.N)
-
-		return nil
-	})
+	return func(ctx *world.Context) {
+		for cmd := range in.All(ctx) {
+			log := logVar.Mut()
+			log.Got = append(log.Got, cmd.Body.N)
+		}
+	}
 }
 
 // blobPair is a broker with max_payload smallPayload, a sender of blobs and their receiver.
@@ -93,14 +87,8 @@ func blobPair(t *testing.T, tune func(east *node)) *pair {
 
 	b := startBrokerWith(t, smallPayload)
 	p := &pair{b: b, js: b.admin(t)}
-	p.east = newNode(t, b, "world.east", mail{extra: []world.Part{
-		world.Command[SendBlob](), world.Outbox[Blob](), world.Singleton[BlobLog](world.PerWorld),
-		world.System(blobSender{}),
-	}})
-	p.west = newNode(t, b, "world.west", mail{west: true, extra: []world.Part{
-		world.Command[Blob](world.From(world.Shards)), world.Singleton[BlobLog](world.PerWorld),
-		world.System(blobReceiver{}),
-	}})
+	p.east = newNode(t, b, "world.east", mail{setup: setupBlobSender})
+	p.west = newNode(t, b, "world.west", mail{west: true, setup: setupBlobReceiver})
 
 	if tune != nil {
 		tune(p.east)
@@ -117,25 +105,20 @@ func blobPair(t *testing.T, tune func(east *node)) *pair {
 func blobLog(t *testing.T, n *node) BlobLog {
 	t.Helper()
 
-	log, ok := world.GetSingleton[BlobLog](n.shard)
-	require.True(t, ok)
-
-	return log
+	return readVar[BlobLog](t, n.shard, "mail.BlobLog")
 }
 
 func blobsGot(t *testing.T, n *node) []uint64 {
 	t.Helper()
 
-	log := blobLog(t, n)
-
-	return slices.Collect(log.Got.Values())
+	return blobLog(t, n).Got
 }
 
 // sendBlob makes east post a blob in a tick of its own, and reports the shard's log after it.
 func (p *pair) sendBlob(t *testing.T, n uint64, size int64) BlobLog {
 	t.Helper()
 
-	p.east.step(world.Input{
+	p.east.step(world.InputItem{
 		Sender: world.PlayerIdentity("p"), Body: SendBlob{To: string(p.west.addr), N: n, Size: size},
 	})
 
@@ -145,10 +128,9 @@ func (p *pair) sendBlob(t *testing.T, n uint64, size int64) BlobLog {
 func parkedOf(t *testing.T, n *node) map[string]intershard.Parked {
 	t.Helper()
 
-	outbound, ok := world.GetSingleton[intershard.Outbound](n.shard)
-	require.True(t, ok)
+	outbound := readVar[intershard.Outbound](t, n.shard, "isc.Outbound")
 
-	return maps.Collect(outbound.Parked.All())
+	return maps.Clone(outbound.Parked)
 }
 
 // deadMessages returns the messages of a node's dead-letter stream, in order.
@@ -176,15 +158,15 @@ func deadMessages(t *testing.T, js jetstream.JetStream, n *node) []*jetstream.Ra
 	return out
 }
 
-// TestSizerRefusesWhatTheBrokerWouldRefuse posts blobs of every size around the broker's
-// max_payload from a shard whose MessageBytes is that max_payload, measured by intershard.Sizer. Post.To
-// refuses the ones too large in the tick that posts them; the broker takes every one it admitted,
-// and the line between the two is within the room the size leaves for the history number.
-func TestSizerRefusesWhatTheBrokerWouldRefuse(t *testing.T) {
+// TestMaxMessageBytesRefusesWhatTheBrokerWouldRefuse posts blobs of every size around the
+// broker's max_payload from a shard whose MessageBytes is intershard.MaxMessageBytes(smallPayload).
+// PostDurable refuses the ones too large in the tick that posts them; the broker takes every one
+// it admitted.
+func TestMaxMessageBytesRefusesWhatTheBrokerWouldRefuse(t *testing.T) {
 	t.Parallel()
 
 	p := blobPair(t, func(east *node) {
-		east.limits, east.sized = world.OutboxLimits{MessageBytes: smallPayload}, true
+		east.limits = world.OutboxLimits{MessageBytes: intershard.MaxMessageBytes(smallPayload)}
 	})
 
 	var (
@@ -193,7 +175,7 @@ func TestSizerRefusesWhatTheBrokerWouldRefuse(t *testing.T) {
 		n        uint64
 	)
 
-	for size := int64(smallPayload - 400); size <= smallPayload; size += 2 {
+	for size := int64(smallPayload - 700); size <= smallPayload; size += 4 {
 		n++
 
 		before := blobLog(t, p.east)
@@ -219,10 +201,9 @@ func TestSizerRefusesWhatTheBrokerWouldRefuse(t *testing.T) {
 	require.Zero(t, p.east.link.Stats().Parked)
 	require.Empty(t, parkedOf(t, p.east))
 
-	// The envelope and its header take a couple of hundred bytes beside the data, and the size is
-	// exact but for the history number, which it counts at twenty digits.
-	t.Logf("largest blob admitted: %d bytes of data, max_payload %d", largest, smallPayload)
-	require.Greater(t, largest, int64(smallPayload-250), "the measure is far too cautious")
+	t.Logf("largest blob admitted: %d bytes of data, max_payload %d, limit %d",
+		largest, smallPayload, intershard.MaxMessageBytes(smallPayload))
+	require.Greater(t, largest, int64(smallPayload-intershard.EnvelopeOverhead-64))
 }
 
 // TestARefusedMessageParksItsDestination posts a blob the broker will never take, with no limit
@@ -241,6 +222,7 @@ func TestARefusedMessageParksItsDestination(t *testing.T) {
 	pump(t, func() bool { return len(parkedOf(t, p.east)) == 1 }, "the destination to be parked", p.east)
 
 	parked := parkedOf(t, p.east)[string(p.west.addr)]
+	require.Equal(t, p.east.streamEpoch, parked.Epoch)
 	require.Contains(t, parked.Reason, "maximum payload")
 	require.Equal(t, 2, p.east.outbox(), "both blobs are still owed")
 
@@ -263,7 +245,8 @@ func TestARefusedMessageParksItsDestination(t *testing.T) {
 	require.Len(t, listed, 1)
 	require.Equal(t, p.west.addr, listed[0].To)
 	require.Equal(t, parked.Reason, listed[0].Reason)
-	require.Equal(t, world.OutboxID{Tick: world.TickNum(parked.Tick), Seq: parked.Seq}, listed[0].Refused)
+	require.Equal(t, parked.ID(), listed[0].Refused)
+	require.Equal(t, p.east.streamEpoch, listed[0].Refused.Epoch)
 	require.Equal(t, 2, listed[0].Messages)
 	require.Greater(t, listed[0].Bytes, 2*smallPayload)
 	require.False(t, listed[0].Since.IsZero())
@@ -302,7 +285,7 @@ func TestAParkedDestinationOutlivesTheProcess(t *testing.T) {
 
 	pump(t, func() bool { return len(parkedOf(t, p.east)) == 1 }, "the destination to be parked", p.east)
 	p.east.sync()
-	p.east.crash(processCrash)
+	p.east.crash()
 	p.east.start()
 
 	require.Len(t, parkedOf(t, p.east), 1, "the record is state")
@@ -349,25 +332,27 @@ func TestADeadLetterTooLargeForTheBrokerGoesWithoutItsBody(t *testing.T) {
 	require.Empty(t, dead[0].Data)
 	require.Equal(t, strconv.Itoa(len(big)), dead[0].Header.Get(intershard.HeaderDeadBytes))
 
-	got, _ := west.ledger().Got.Get(string(g.addr))
+	got := west.ledger().Got[string(g.addr)]
 	require.Equal(t, uint64(1), got.Count, "the message behind it was applied")
 }
 
-// TestOutboxLimitsReplayAfterACrash fills a destination's budget, with a refused post in the log
-// and snapshots every two ticks, and recovers the shard after a crash: the replay refuses what the
-// live run refused, reaches the same state, and answers the next post as the live run would.
-func TestOutboxLimitsReplayAfterACrash(t *testing.T) {
+// TestOutboxLimitsSurviveSnapshotRestore fills a destination's budget, snapshots, crashes and
+// restores from the snapshot: the restored world has the same outbox contents and refuses posts
+// past the budget.
+func TestOutboxLimitsSurviveSnapshotRestore(t *testing.T) {
 	t.Parallel()
 
 	p := blobPair(t, func(east *node) {
-		east.limits, east.sized = world.OutboxLimits{Messages: 3, MessageBytes: smallPayload}, true
+		east.limits = world.OutboxLimits{
+			Messages: 3, MessageBytes: intershard.MaxMessageBytes(smallPayload),
+		}
 		east.every = 2
 	})
 
 	// Nobody reads the shard at "world.away": its messages stay in the outbox.
 	away := &node{addr: "world.away"}
 	send := func(n uint64, size int64) BlobLog {
-		p.east.step(world.Input{
+		p.east.step(world.InputItem{
 			Sender: world.PlayerIdentity("p"), Body: SendBlob{To: string(away.addr), N: n, Size: size},
 		})
 
@@ -381,14 +366,13 @@ func TestOutboxLimitsReplayAfterACrash(t *testing.T) {
 	require.Equal(t, BlobLog{Posted: 3, TooLarge: 1, Full: 1}, send(5, 10))
 
 	p.east.sync()
+	tick := p.east.shard.TickNum()
 
-	digest, tick := p.east.shard.Digest(), p.east.shard.TickNum()
-
-	p.east.crash(processCrash)
+	p.east.crash()
 	p.east.start()
 
 	require.Equal(t, tick, p.east.shard.TickNum())
-	require.Equal(t, digest, p.east.shard.Digest(), "the recovered state is not the live one")
+	require.Equal(t, BlobLog{Posted: 3, TooLarge: 1, Full: 1}, blobLog(t, p.east))
 	require.Equal(t, 3, p.east.outbox())
-	require.Equal(t, int64(2), send(6, 10).Full, "the recovered shard posted past the budget")
+	require.Equal(t, int64(2), send(6, 10).Full, "the restored shard posted past the budget")
 }

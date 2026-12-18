@@ -1,8 +1,3 @@
-// The receiver reads and acknowledges on the link's goroutines, outside the tick: what arrives
-// reaches the tick only through Admit, whose inputs the journal records.
-//
-//world:allow nondet the receiver runs on the link's goroutines, outside the tick
-
 package intershard
 
 import (
@@ -27,12 +22,12 @@ const consumerName = "inbox"
 // fetchBatch is how many messages one pull asks for.
 const fetchBatch = 256
 
-// DeadReason says why a message was dead-lettered instead of applied.
+// DeadReason says why a durable message was dead-lettered instead of applied.
 type DeadReason string
 
-// Reasons a message becomes a dead letter.
+// Reasons a durable message becomes a dead letter.
 const (
-	// DeadMalformed: the bytes are not an envelope.
+	// DeadMalformed: the bytes are not a valid durable envelope.
 	DeadMalformed DeadReason = "malformed envelope"
 	// DeadSender: the envelope names another sender than the subject it arrived on.
 	DeadSender DeadReason = "sender mismatch"
@@ -40,19 +35,21 @@ const (
 	DeadMisrouted DeadReason = "not addressed to this shard"
 	// DeadUnknownType: the receiver has no type of that wire name.
 	DeadUnknownType DeadReason = "unknown type"
-	// DeadNotCommand: the receiver has a type of that name and it is not a command.
+	// DeadNotCommand: the receiver has a type of that name and it is neither a command nor an
+	// input.
 	DeadNotCommand DeadReason = "not a command"
-	// DeadForbidden: the command does not accept shards as senders.
+	// DeadForbidden: the command or input does not accept shards as senders.
 	DeadForbidden DeadReason = "sender not allowed"
-	// DeadUndecodable: the body is not a valid encoding of the command.
+	// DeadUndecodable: the body is not a valid encoding of the command or input.
 	DeadUndecodable DeadReason = "undecodable body"
-	// DeadAborted: the tick that took the message panicked and was run again without its commands.
-	DeadAborted DeadReason = "tick aborted"
-	// DeadUnhandled: the command's system never reached it.
+	// DeadPanicked: the message's broker ID was recorded in halt.json after a tick panicked and
+	// passed to [Link.Recovered] in poisoned.
+	DeadPanicked DeadReason = "tick panicked"
+	// DeadUnhandled: no typed reader visited the command.
 	DeadUnhandled DeadReason = "unhandled"
 	// DeadRefused: the shard refused the input as forbidden or unknown.
 	DeadRefused DeadReason = "refused by the shard"
-	// DeadUnroutable: a system posted to something that is not a shard address.
+	// DeadUnroutable: game code posted to something that is not a shard address.
 	DeadUnroutable DeadReason = "unroutable address"
 	// DeadRejected: the broker refused a posted message for good, and an operator dropped it
 	// ([Link.Drop]). The dead letter is in the posting shard's own stream and has no body.
@@ -67,13 +64,13 @@ const deadPrefix = "dead/"
 // long error message cannot trip NATS's header size limit (code 10097) and wedge dead-lettering.
 const maxDeadHeaderBytes = 2048
 
-// verdict is what the reader decided to do with a delivery.
+// verdict is what the reader decided to do with a durable delivery.
 type verdict uint8
 
 const (
-	// verdictTake: admit the command and its signal.
+	// verdictTake: admit the command or input and its Arrived input.
 	verdictTake verdict = iota + 1
-	// verdictMark: the message cannot be applied and is already a dead letter. Admit the signal
+	// verdictMark: the message cannot be applied and is already a dead letter. Admit Arrived
 	// alone, so that the mark passes it.
 	verdictMark
 	// verdictRepeat: the message is at or below its sender's mark. Admit nothing.
@@ -82,11 +79,11 @@ const (
 	// letter. Admit nothing and move no mark.
 	verdictSkip
 	// verdictBuried: the message is at or below its sender's mark, Inbox owes its dead letter,
-	// and the broker has that dead letter now. Admit the Buried signal alone.
+	// and the broker has that dead letter now. Admit Buried alone.
 	verdictBuried
 )
 
-// delivery is one message from the broker on its way through the link.
+// delivery is one durable message from JetStream on its way through the link.
 type delivery struct {
 	// session is the reader's session that delivered it, and stream its sequence in the stream.
 	session uint64
@@ -97,11 +94,12 @@ type delivery struct {
 	// verdictRepeat, so giveBack restores it cleanly if the tick fails to commit.
 	priorVerdict verdict
 
-	key    markKey
-	id     world.OutboxID
-	typ    string
-	sender world.Identity
-	// body points at the decoded command and signal at the Arrived that goes with it.
+	key      markKey
+	id       world.OutboxID
+	brokerID string
+	typ      string
+	sender   world.Identity
+	// body points at the decoded command/input and signal at the Arrived that goes with it.
 	body   any
 	signal *Arrived
 
@@ -114,10 +112,19 @@ type delivery struct {
 	detail string
 	// owed is set when Inbox records that dead letter as owed. The delivery then goes back to the
 	// tick loop once the broker has the dead letter, as verdictBuried, and is acknowledged after
-	// the tick that admitted its Buried signal is durable.
-	owed bool
-	// buried is the Buried signal of a verdictBuried delivery.
+	// the tick that admitted its Buried input is durable.
+	owed     bool
+	owedTick world.TickNum
+	// buried is the Buried input of a verdictBuried delivery.
 	buried *Buried
+}
+
+// liveDelivery is one at-most-once message from the core NATS live subscription.
+type liveDelivery struct {
+	from   string
+	typ    string
+	sender world.Identity
+	body   any
 }
 
 var (
@@ -250,6 +257,62 @@ func (l *Link) receive(ctx context.Context, msg jetstream.Msg, session, last uin
 	}
 }
 
+// onLiveMsg handles one core NATS live message on "<to>.live.<from>". Live messages are at most
+// once: any invalid message or queue overflow is logged and dropped without dead-lettering or
+// touching durable state.
+func (l *Link) onLiveMsg(msg *nats.Msg) {
+	l.count.liveReceived.Add(1)
+
+	from, ok := liveSenderOf(l.self, msg.Subject)
+	env, err := DecodeEnvelope(msg.Data)
+
+	if err != nil || !env.Live || !ok || env.From != from || env.To != l.opts.Address {
+		l.count.liveDropped.Add(1)
+		l.log.Warn().Err(err).Str("subject", msg.Subject).Bool("live", env.Live).
+			Msg("dropping invalid live inter-shard message")
+
+		return
+	}
+
+	if _, err := parseAddress(from); err != nil {
+		l.count.liveDropped.Add(1)
+		l.log.Warn().Err(err).Str("from", string(from)).Msg("dropping live message with invalid sender")
+
+		return
+	}
+
+	typ, known := l.inbound[env.Type]
+	if !known || (typ.kind != world.KindCommand && typ.kind != world.KindInput) || !typ.shards {
+		l.count.liveDropped.Add(1)
+		l.log.Warn().Str("from", string(from)).Str("type", env.Type).
+			Msg("dropping live message with unknown or disallowed type")
+
+		return
+	}
+
+	body := reflect.New(typ.typ)
+	if err := typ.codec.Decode(env.Body, body.UnsafePointer()); err != nil {
+		l.count.liveDropped.Add(1)
+		l.log.Warn().Err(err).Str("from", string(from)).Str("type", env.Type).
+			Msg("dropping undecodable live message")
+
+		return
+	}
+
+	ld := liveDelivery{
+		from:   string(from),
+		typ:    env.Type,
+		sender: from.Identity(),
+		body:   body.Interface(),
+	}
+
+	select {
+	case l.liveQueue <- ld:
+	default:
+		l.count.liveDropped.Add(1)
+	}
+}
+
 // openInbox makes sure the shard's streams exist and returns a new consumer of the inbox.
 func (l *Link) openInbox(ctx context.Context) (jetstream.Consumer, error) {
 	ctx, cancel := context.WithTimeout(ctx, l.opts.PublishTimeout)
@@ -315,39 +378,17 @@ func unlimited(n int64) int64 {
 	return n
 }
 
-// examine decides what to do with a message and returns its delivery, or nil when the link
-// stopped first. A message that cannot be applied for a reason visible here becomes a dead
-// letter here, before the tick loop is told to pass it: once the mark has passed a message, a
-// redelivery of it is a repeat and nobody looks at it again.
+// examine decides what to do with a durable message and returns its delivery, or nil when the link
+// stopped first. A message that cannot be applied for a reason visible here (including one listed
+// in poisoned) becomes a dead letter here, before the tick loop is told to pass it: once the mark
+// has passed a message, a redelivery of it is a repeat and nobody looks at it again.
 func (l *Link) examine(ctx context.Context, msg jetstream.Msg) *delivery {
 	d := &delivery{msg: msg}
 
 	from, ok := senderOf(l.self, msg.Subject())
-
 	env, err := DecodeEnvelope(msg.Data())
 
-	var (
-		reason DeadReason
-		detail string
-	)
-
-	switch {
-	case err != nil:
-		reason, detail = DeadMalformed, err.Error()
-	case !ok || env.From != from:
-		// The subject is what a broker permission can pin a sender to. An envelope that claims
-		// another sender must not move that sender's mark.
-		reason, detail = DeadSender, fmt.Sprintf("subject says %q, envelope says %q", from, env.From)
-	case env.To != l.opts.Address:
-		reason, detail = DeadMisrouted, fmt.Sprintf("addressed to %q", env.To)
-	}
-
-	if reason == "" {
-		if _, err := parseAddress(from); err != nil {
-			reason, detail = DeadSender, err.Error()
-		}
-	}
-
+	reason, detail := l.checkEnvelope(from, ok, &env, err)
 	if reason != "" {
 		d.verdict = verdictSkip
 
@@ -360,6 +401,7 @@ func (l *Link) examine(ctx context.Context, msg jetstream.Msg) *delivery {
 
 	d.key = markKey{sender: string(from), history: env.History}
 	d.id, d.typ = env.ID, env.Type
+	d.brokerID = env.BrokerID()
 
 	// A repeat is not looked at further. In particular it is not dead-lettered a second time.
 	if l.taken(d.key, d.id) {
@@ -369,26 +411,15 @@ func (l *Link) examine(ctx context.Context, msg jetstream.Msg) *delivery {
 	}
 
 	d.sender = from.Identity()
-	d.signal = &Arrived{Sender: string(from), History: env.History, Tick: uint64(env.ID.Tick), Seq: env.ID.Seq}
-
-	typ, known := l.inbound[env.Type]
-
-	switch {
-	case !known:
-		reason = DeadUnknownType
-	case typ.kind != world.KindCommand:
-		reason, detail = DeadNotCommand, "it is a "+string(typ.kind)
-	case !typ.shards:
-		reason = DeadForbidden
-	default:
-		body := reflect.New(typ.typ)
-		if err := typ.codec.Decode(env.Body, body.UnsafePointer()); err != nil {
-			reason, detail = DeadUndecodable, err.Error()
-		}
-
-		d.body = body.Interface()
+	d.signal = &Arrived{
+		Sender:  string(from),
+		History: env.History,
+		Epoch:   env.ID.Epoch,
+		Tick:    uint64(env.ID.Tick),
+		Seq:     env.ID.Seq,
 	}
 
+	reason, detail = l.decodeInbound(&env, d)
 	if reason == "" {
 		d.verdict, d.signal.Command = verdictTake, true
 
@@ -398,11 +429,58 @@ func (l *Link) examine(ctx context.Context, msg jetstream.Msg) *delivery {
 	d.verdict = verdictMark
 
 	detail = fmt.Sprintf("type %q, sender epoch %d, sender schema %x: %s", env.Type, env.Epoch, env.Schema, detail)
-	if !l.bury(ctx, msg, env.BrokerID(), reason, detail) {
+	if !l.bury(ctx, msg, d.brokerID, reason, detail) {
 		return nil
 	}
 
 	return d
+}
+
+func (l *Link) checkEnvelope(from world.Address, ok bool, env *Envelope, err error) (DeadReason, string) {
+	switch {
+	case err != nil:
+		return DeadMalformed, err.Error()
+	case env.Live:
+		return DeadMalformed, "live envelope received on durable inbox stream"
+	case !ok || env.From != from:
+		// The subject is what a broker permission can pin a sender to. An envelope that claims
+		// another sender must not move that sender's mark.
+		return DeadSender, fmt.Sprintf("subject says %q, envelope says %q", from, env.From)
+	case env.To != l.opts.Address:
+		return DeadMisrouted, fmt.Sprintf("addressed to %q", env.To)
+	}
+
+	if _, err := parseAddress(from); err != nil {
+		return DeadSender, err.Error()
+	}
+
+	return "", ""
+}
+
+func (l *Link) decodeInbound(env *Envelope, d *delivery) (DeadReason, string) {
+	typ, known := l.inbound[env.Type]
+
+	switch {
+	case !known:
+		return DeadUnknownType, ""
+	case typ.kind != world.KindCommand && typ.kind != world.KindInput:
+		return DeadNotCommand, "it is a " + string(typ.kind)
+	case !typ.shards:
+		return DeadForbidden, ""
+	}
+
+	body := reflect.New(typ.typ)
+	if err := typ.codec.Decode(env.Body, body.UnsafePointer()); err != nil {
+		return DeadUndecodable, err.Error()
+	}
+
+	if _, poisoned := l.poisoned[d.brokerID]; poisoned {
+		return DeadPanicked, "poisoned by a prior panic halt"
+	}
+
+	d.body = body.Interface()
+
+	return "", ""
 }
 
 // bury publishes a message to the shard's dead letters and reports whether the broker has it.
@@ -430,7 +508,7 @@ func (l *Link) bury(ctx context.Context, msg jetstream.Msg, id string, reason De
 	_, err := l.deliver(ctx, dead, id, failed, refusedForGood)
 	if err != nil && !errors.Is(err, errStopped) {
 		// The message with the dead letter's headers is more than the broker takes. The headers
-		// say what it was; the body stays in the journal of the tick that took it, if one did.
+		// say what it was; the body is left out so the inbox does not stall.
 		dead.Header.Set(HeaderDeadBytes, strconv.Itoa(len(dead.Data)))
 		dead.Data = nil
 
@@ -507,11 +585,13 @@ func truncateHeader(s string, limit int) string {
 	return s[:limit]
 }
 
-// acknowledger tells the broker which deliveries are done, off the tick loop.
+// acknowledger tells the broker which durable deliveries are done, off the tick loop.
 type acknowledger struct {
-	mu    sync.Mutex
-	ready []*delivery
-	wake  chan struct{}
+	mu       sync.Mutex
+	ready    []*delivery
+	inFlight bool
+	wake     chan struct{}
+	idle     chan struct{}
 	// done is closed when the acknowledger has stopped.
 	done chan struct{}
 	// drained is set when the acknowledger finished its final Close drain without cancellation.
@@ -520,6 +600,10 @@ type acknowledger struct {
 
 // push hands over deliveries whose tick is durable.
 func (a *acknowledger) push(settled []settledAt) {
+	if len(settled) == 0 {
+		return
+	}
+
 	a.mu.Lock()
 	for _, s := range settled {
 		a.ready = append(a.ready, s.d)
@@ -541,8 +625,24 @@ func (a *acknowledger) take(spare []*delivery) []*delivery {
 
 	ready := a.ready
 	a.ready = spare[:0]
+	a.inFlight = len(ready) > 0
 
 	return ready
+}
+
+// finish marks the current batch complete and wakes Flush if nothing more waits.
+func (a *acknowledger) finish() {
+	a.mu.Lock()
+	a.inFlight = false
+	empty := len(a.ready) == 0
+	a.mu.Unlock()
+
+	if empty {
+		select {
+		case a.idle <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // acknowledge acknowledges deliveries to the broker as their ticks become durable. A delivery
@@ -555,8 +655,15 @@ func (l *Link) acknowledge(ctx context.Context) {
 
 	for {
 		ready = l.acks.take(ready)
-		if !l.acknowledgeReady(ctx, ready) {
-			return
+		if len(ready) > 0 {
+			ok := l.acknowledgeReady(ctx, ready)
+			l.acks.finish()
+
+			if !ok {
+				return
+			}
+
+			continue
 		}
 
 		select {
@@ -564,7 +671,11 @@ func (l *Link) acknowledge(ctx context.Context) {
 		case <-l.drain:
 			// Close: one more look, for what the last Durable handed over, and the
 			// acknowledgements are pushed out before the link lets go of the connection.
-			if !l.acknowledgeReady(ctx, l.acks.take(ready)) {
+			ready = l.acks.take(ready)
+			ok := len(ready) == 0 || l.acknowledgeReady(ctx, ready)
+			l.acks.finish()
+
+			if !ok {
 				return
 			}
 
@@ -611,7 +722,7 @@ func (l *Link) acknowledgeReady(ctx context.Context, ready []*delivery) bool {
 }
 
 // returned carries deliveries whose owed dead letter the broker has accepted from the
-// acknowledger back to the tick loop, which admits a Buried signal for each.
+// acknowledger back to the tick loop, which admits a Buried input for each.
 type returned struct {
 	mu    sync.Mutex
 	list  []*delivery
@@ -622,8 +733,14 @@ func (r *returned) push(d *delivery) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	d.verdict, d.priorVerdict, d.inputs, d.dead, d.detail, d.owed = verdictBuried, 0, 0, "", "", false
-	d.buried = &Buried{Sender: d.key.sender, History: d.key.history, Tick: uint64(d.id.Tick), Seq: d.id.Seq}
+	d.verdict, d.priorVerdict, d.inputs, d.dead, d.detail, d.owed, d.owedTick = verdictBuried, 0, 0, "", "", false, 0
+	d.buried = &Buried{
+		Sender:  d.key.sender,
+		History: d.key.history,
+		Epoch:   d.id.Epoch,
+		Tick:    uint64(d.id.Tick),
+		Seq:     d.id.Seq,
+	}
 
 	r.list = append(r.list, d)
 	r.count.Add(1)

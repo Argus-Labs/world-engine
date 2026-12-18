@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -16,7 +17,337 @@ import (
 
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/intershard"
+	"github.com/argus-labs/world-engine/world/snapshot"
+	"github.com/argus-labs/world-engine/world/wire"
 )
+
+// TestSendLiveIsolation verifies invariant L1: SendLive publishes immediately on Committed
+// without waiting for a snapshot, delivers at most once without touching Inbox.Marks or
+// InputItem.Durable / msgIDs, and never causes unreleased durable posts behind it to be dropped.
+func TestSendLiveIsolation(t *testing.T) {
+	t.Parallel()
+
+	p := newPair(t, func(_, west *node) {
+		west.every = 0
+	})
+
+	// Hold east's snapshot writer and post 2 durable messages: they stay unreleased in waiting.
+	p.east.writer.hold()
+	p.east.step(p.east.send(p.west, 2, 100))
+	p.east.writer.waitBlocked()
+
+	require.Zero(t, p.east.link.Stats().Released)
+	require.Zero(t, p.inbox(t).Msgs)
+
+	// While durable messages are still unreleased, send 3 live messages from east to west.
+	p.east.step(p.east.sendLive(p.west, 3, 500))
+	require.Equal(t, uint64(3), p.east.link.Stats().LiveSent)
+
+	// Drive west explicitly until all 3 live messages are applied, inspecting InputItem.Durable,
+	// msgIDs, and SnapshotNeeded on every tick.
+	deadline := time.Now().Add(waitLimit)
+
+	for p.west.liveGotFrom(p.east).Count < 3 {
+		require.False(t, time.Now().After(deadline), "west did not apply all 3 live messages")
+
+		items, msgIDs := p.west.link.Admit(nil)
+		require.Empty(t, msgIDs, "live arrivals must not appear in msgIDs")
+
+		for _, item := range items {
+			require.False(t, item.Durable, "live arrivals must not set InputItem.Durable")
+		}
+
+		res, err := p.west.shard.Tick(items...)
+		require.NoError(t, err)
+		require.False(t, res.SnapshotNeeded, "live-only tick must not require a snapshot")
+
+		acked := p.west.link.Committed(&res, res.Replies)
+		require.Empty(t, acked)
+
+		time.Sleep(200 * time.Microsecond)
+	}
+
+	require.Equal(t, uint64(3), p.east.liveSentTo(p.west).Count)
+	require.Equal(t, uint64(3), p.west.liveGotFrom(p.east).Count)
+	require.Equal(t, uint64(3), p.west.link.Stats().LiveApplied)
+	require.Empty(t, marks(t, p.west), "live messages must never advance Inbox.Marks")
+	require.Zero(t, p.inbox(t).Msgs, "live messages must never enter JetStream")
+
+	// Release east's durable gate: the 2 durable messages that sat unreleased behind the live
+	// sends arrive and apply cleanly (never dropped as duplicates).
+	p.east.writer.release()
+	p.settle(t)
+
+	require.Equal(t, uint64(2), p.west.gotFrom(p.east).Count)
+	require.Zero(t, p.west.link.Stats().Duplicates)
+	require.Equal(t, uint64(3), p.east.liveSentTo(p.west).Count)
+	require.Equal(t, uint64(3), p.west.liveGotFrom(p.east).Count)
+}
+
+// TestFlushDrainsOutboundAndInboundAcks verifies that Flush drains released durable outbound
+// messages and pending inbound broker acknowledgements cleanly, does not block on parked
+// destinations, and respects ctx deadlines when the broker is unreachable.
+func TestFlushDrainsOutboundAndInboundAcks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("drains outbound posts and inbound acks", func(t *testing.T) {
+		t.Parallel()
+
+		p := newPair(t, nil)
+
+		p.post(t, 5, 100)
+
+		flushCtx, cancel := context.WithTimeout(t.Context(), waitLimit)
+		defer cancel()
+
+		require.NoError(t, p.east.link.Flush(flushCtx))
+		require.Equal(t, uint64(5), p.east.link.Stats().Published)
+		require.Equal(t, uint64(5), p.inbox(t).Msgs)
+
+		await(t, func() bool { return p.west.link.Stats().Queued == 5 }, "west to queue all 5")
+
+		p.west.tick()
+		p.west.sync()
+		p.west.durable()
+
+		require.NoError(t, p.west.link.Flush(flushCtx))
+		require.Equal(t, uint64(5), p.west.link.Stats().BrokerAcks)
+		require.Zero(t, p.inbox(t).Msgs)
+	})
+
+	t.Run("does not block on parked destination", func(t *testing.T) {
+		t.Parallel()
+
+		p := blobPair(t, nil)
+		p.sendBlob(t, 1, 2*smallPayload)
+		p.east.sync()
+		p.east.durable()
+
+		await(t, func() bool { return p.east.link.Stats().Parked == 1 }, "destination to park")
+
+		flushCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+
+		require.NoError(t, p.east.link.Flush(flushCtx))
+	})
+
+	t.Run("respects deadline when broker is down", func(t *testing.T) {
+		t.Parallel()
+
+		p := newPair(t, func(east, _ *node) {
+			east.tune = func(o *intershard.Options) {
+				o.PublishTimeout = 100 * time.Millisecond
+				o.RetryMin = 5 * time.Millisecond
+				o.RetryMax = 20 * time.Millisecond
+			}
+		})
+
+		p.east.tick(p.east.send(p.west, 2, 100))
+		p.east.sync()
+
+		p.b.stop()
+		p.east.durable()
+
+		flushCtx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+
+		err := p.east.link.Flush(flushCtx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
+// TestDiskSnapshotIntegration exercises Link end-to-end with real on-disk snapshot.Writer,
+// snapshot.Latest, snapshot.RecordHalt, and snapshot.CheckHalt across a panic halt and restart.
+func TestDiskSnapshotIntegration(t *testing.T) {
+	t.Parallel()
+
+	b := startBroker(t)
+	js := b.admin(t)
+
+	eastDir := t.TempDir()
+	westDir := t.TempDir()
+
+	type diskShard struct {
+		dir         string
+		addr        world.Address
+		history     uint64
+		streamEpoch uint64
+		mail        mail
+		sim         *world.World
+		cat         *wire.Catalog
+		writer      *snapshot.Writer
+		nc          *nats.Conn
+		link        *intershard.Link
+	}
+
+	boot := func(s *diskShard) {
+		var err error
+
+		s.sim, err = world.New(newMailGame(s.mail))
+		require.NoError(t, err)
+
+		s.cat, err = wire.ReflectCatalog(s.sim.Schema())
+		require.NoError(t, err)
+		require.NoError(t, s.sim.BindCodecs(s.cat.Codecs()))
+
+		var (
+			durable  world.TickNum
+			poisoned []string
+		)
+
+		if file, snapErr := snapshot.Latest(s.dir); snapErr == nil {
+			dec, decErr := snapshot.Decode(file.Data, s.cat)
+			require.NoError(t, decErr)
+			require.NoError(t, s.sim.Load(dec))
+
+			durable = file.Tick
+
+			rec, halted, checkErr := snapshot.CheckHalt(s.dir, durable, snapshot.MaxHaltsPerSnapshot)
+			require.NoError(t, checkErr)
+
+			if halted {
+				poisoned = rec.LinkMsgIDs
+			}
+		}
+
+		s.streamEpoch++
+		s.sim.SetStreamEpoch(s.streamEpoch)
+
+		s.nc = b.connect(t)
+		s.link, err = intershard.New(intershard.Options{
+			Address:        s.addr,
+			Conn:           s.nc,
+			Catalog:        s.cat,
+			Log:            zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.Disabled),
+			RetryMin:       2 * time.Millisecond,
+			RetryMax:       50 * time.Millisecond,
+			FetchWait:      200 * time.Millisecond,
+			PublishTimeout: time.Second,
+		})
+		require.NoError(t, err)
+		require.NoError(t, s.link.Recovered(s.sim, s.history, durable, poisoned))
+
+		s.writer, err = snapshot.NewWriter(snapshot.WriterOptions{Dir: s.dir})
+		require.NoError(t, err)
+	}
+
+	teardown := func(s *diskShard, flush bool) {
+		ctx, cancel := context.WithTimeout(t.Context(), waitLimit)
+		defer cancel()
+
+		if flush {
+			require.NoError(t, s.writer.Close())
+
+			if dt, ok := s.writer.DurableTick(); ok {
+				s.link.Durable(dt)
+			}
+
+			require.NoError(t, s.link.Flush(ctx))
+			require.NoError(t, s.link.Close(ctx))
+		} else {
+			require.NoError(t, s.link.Kill(ctx))
+			_ = s.writer.Close()
+		}
+
+		_ = s.sim.Close()
+		s.nc.Close()
+	}
+
+	stepDisk := func(s *diskShard, host ...world.InputItem) error {
+		inputs, msgIDs := s.link.Admit(append([]world.InputItem(nil), host...))
+
+		res, err := s.sim.Tick(inputs...)
+		if err != nil {
+			durable, _ := s.writer.DurableTick()
+			_, recErr := snapshot.RecordHalt(s.dir, snapshot.HaltRecord{
+				SnapshotTick: durable,
+				FatalTick:    s.sim.TickNum() + 1,
+				LinkMsgIDs:   msgIDs,
+				Panic:        err.Error(),
+			})
+			require.NoError(t, recErr)
+
+			return err
+		}
+
+		if acked := s.link.Committed(&res, res.Replies[len(host):]); len(acked) > 0 {
+			s.sim.AckOutbox(acked...)
+		}
+
+		if res.SnapshotNeeded {
+			data, encErr := snapshot.AppendEncode(s.writer.Buffer(), s.sim.View(), s.cat, snapshot.Extra{})
+			require.NoError(t, encErr)
+
+			s.writer.Submit(res.Tick, data)
+		}
+
+		if dt, ok := s.writer.DurableTick(); ok {
+			s.link.Durable(dt)
+		}
+
+		return nil
+	}
+
+	east := &diskShard{dir: eastDir, addr: "world.east", history: 9001}
+	west := &diskShard{dir: westDir, addr: "world.west", history: 9002, mail: mail{west: true, poison: 42}}
+
+	boot(east)
+	boot(west)
+
+	defer func() {
+		teardown(east, true)
+		teardown(west, true)
+	}()
+
+	await(t, func() bool { return west.link.Stats().Sessions > 0 }, "west inbox stream")
+
+	// Send one good message and one poisoned message from east to west.
+	require.NoError(t, stepDisk(east, world.InputItem{
+		Sender: world.PlayerIdentity("p"), Body: Send{To: string(west.addr), Count: 1, Nonce: 1},
+	}))
+	require.NoError(t, east.writer.Flush())
+	require.NoError(t, stepDisk(east))
+
+	await(t, func() bool { return west.link.Stats().Queued == 1 }, "first message queued on west")
+	require.NoError(t, stepDisk(west))
+	require.NoError(t, west.writer.Flush())
+	require.NoError(t, stepDisk(west))
+
+	// Now send the poison message (nonce 42).
+	require.NoError(t, stepDisk(east, world.InputItem{
+		Sender: world.PlayerIdentity("p"), Body: Send{To: string(west.addr), Count: 1, Nonce: 42},
+	}))
+	require.NoError(t, east.writer.Flush())
+	require.NoError(t, stepDisk(east))
+
+	await(t, func() bool { return west.link.Stats().Queued == 1 }, "poison message queued on west")
+
+	err := stepDisk(west)
+	require.ErrorIs(t, err, world.ErrTickPanicked)
+
+	// Restart west from disk snapshots + halt.json.
+	teardown(west, false)
+	boot(west)
+
+	await(t, func() bool {
+		require.NoError(t, stepDisk(west))
+		_ = west.writer.Flush()
+		require.NoError(t, stepDisk(west))
+
+		state, ok := streamState(t, js, inboxStream(west.addr))
+
+		return ok && state.Msgs == 0
+	}, "west to recover and dead-letter poisoned message")
+
+	// halt.json was automatically cleared by snapshot.Writer after the post-recovery snapshot.
+	_, halted, err := snapshot.ReadHalt(westDir)
+	require.NoError(t, err)
+	require.False(t, halted)
+
+	ledger := readVar[Ledger](t, west.sim, "mail.Ledger")
+	require.Equal(t, uint64(1), ledger.Got[string(east.addr)].Count)
+	require.Equal(t, uint64(1), west.link.Stats().DeadLetters)
+}
 
 // TestRetryDropRacingClose verifies that Retry and Drop cannot launch a publisher goroutine once
 // Link.Close has entered shutdown (deterministically while Close is held inside wg.Wait, as well
@@ -278,7 +609,7 @@ func TestFailedRecoveredDoesNotLeakMetricsRegistration(t *testing.T) {
 	require.NoError(t, err)
 
 	// History 0 is refused before metrics are registered; no Close is required to avoid leaking.
-	require.ErrorIs(t, l.Recovered(n.shard, 0, 0), intershard.ErrHistory)
+	require.ErrorIs(t, l.Recovered(n.shard, 0, 0, nil), intershard.ErrHistory)
 
 	var rm metricdata.ResourceMetrics
 	require.NoError(t, reader.Collect(t.Context(), &rm))
@@ -392,6 +723,6 @@ func TestBodylessDeadLetterRefusedForGoodIsDroppedWithoutCountingAsPublished(t *
 	require.Contains(t, logged, "refused for good by the broker even without its body; dropping it")
 	require.NotContains(t, logged, "a message from another shard was dead-lettered")
 
-	got, _ := west.ledger().Got.Get(string(g.addr))
+	got := west.ledger().Got[string(g.addr)]
 	require.Equal(t, uint64(1), got.Count, "valid message behind dropped dead letter must still be applied")
 }

@@ -1,98 +1,85 @@
-// Package intershard carries messages between shards: what a system posts with world.Post in one
-// shard arrives as a command in another, exactly once in effect, across crashes of either shard
-// and restarts of the broker. The receiver takes a sender's messages in the order they were
-// posted; its systems run them in that order within each command type, and across types in the
-// order of the receiver's own schedule (see Order, below). DESIGN.md, beside this file, gives the
-// argument for that claim, crash window by crash window, and the assumptions it rests on.
+// Package intershard carries messages between shards: what game code posts with
+// [world.Outbox.PostDurable] in one shard arrives as a command or input in another, exactly once
+// in effect, across crashes of either shard and restarts of the broker. What game code sends with
+// [world.Outbox.SendLive] arrives at most once, immediately on commit, completely isolated from
+// durable IDs and receiver marks. The receiver takes a sender's durable messages in the order they
+// were posted; game code runs them in that order within each message type, and across types in the
+// order of the receiver's own Update(ctx) (see Order, below). DESIGN.md, beside this file, gives
+// the argument for that claim, crash window by crash window, and the assumptions it rests on.
 //
 // # Use
 //
-// Both shards add [Module] to their manifests. The sender declares the message type as an
-// outbox and the receiver declares the same type as a command that accepts shards, in modules of
-// the same name, because the message travels under its wire name, "<module>.<TypeName>":
+// Both shards register [NewState] in their factory and call [State.Process] inside Update(ctx).
+// The sender registers the message type as an outbox and the receiver registers the same type as
+// a command or input that accepts shards, under the same explicit wire name:
 //
-//	// in the sending shard
-//	world.Module("trade", world.Outbox[Offer](), ...)
-//	// in the receiving shard
-//	world.Module("trade", world.Command[Offer](world.From(world.Shards)), ...)
+//	// in the sending shard's factory
+//	isc := intershard.NewState(reg)
+//	offers := world.NewOutbox[Offer](reg, "trade.Offer")
 //
-// One shard cannot declare one type as both, so an exchange in two directions uses a type for
-// each. The receiver's system sees the sender as world.Cmd.Sender, a shard identity, and can
-// post an answer to Sender.Address().
+//	// in the receiving shard's factory
+//	isc := intershard.NewState(reg)
+//	offers := world.NewCommand[Offer](reg, "trade.Offer", world.From(world.Shards))
+//	// or: world.NewInput[Offer](reg, "trade.Offer", world.From(world.Shards))
+//
+// One shard cannot register one Go type twice in one schema, so an exchange in two directions uses
+// a type for each. The receiver sees the sender as a shard identity and can post an answer to
+// Sender.Address().
 //
 // The host builds a [Link] for the shard and calls it from the tick loop:
 //
 //	link, err := intershard.New(intershard.Options{Address: addr, Conn: nc, Catalog: catalog})
-//	err = link.Recovered(shard, history, driver.Durable()) // after journal recovery
+//	err = link.Recovered(sim, history, snapTick, poisoned) // after snapshot restore + OnRestore
 //	for {
-//		inputs = link.Admit(inputs)
-//		res, err := driver.Tick(inputs...)
-//		link.Committed(&res, res.Replies[own:]) // the replies to the link's inputs
-//		link.Durable(driver.Durable())
+//		inputs, msgIDs = link.Admit(inputs[:0])
+//		res, err := sim.Tick(inputs...)
+//		// on panic halt: record msgIDs in halt.json and exit
+//		acked := link.Committed(&res, res.Replies[hostLen:])
+//		if len(acked) > 0 {
+//			sim.AckOutbox(acked...)
+//		}
+//		// snapshot if res.SnapshotNeeded || periodicDue; notify link.Durable(through) when fsynced
 //	}
-//	err = link.Close(ctx)
+//	// on graceful shutdown: fsync final snapshot, then:
+//	link.Durable(finalTick)
+//	err = link.Flush(flushCtx)
+//	err = link.Close(closeCtx)
 //
-// No call waits for the broker: publishing, reading and acknowledging happen on the link's own
-// goroutines. history is the number the host drew when it started the shard's journal from
-// nothing and has kept beside it since. The inputs Admit appends are for the tick that follows:
-// their bodies point at values the link uses again at the next Admit.
-//
-// To serve the game, set the outbox limits and link on the same options you pass to server.Main.
-// The meter provider lets the link and host share metrics.
-//
-//	o := server.FromEnv()
-//	o.Lock, o.Codecs = game.WireLock(), game.WireCodecs()
-//
-//	// Measure a message as the link publishes it; the largest is the broker's max_payload
-//	// unless WORLD_OUTBOX_MESSAGE_BYTES says otherwise.
-//	o.Outbox.Size = intershard.Sizer(addr, o.Lock, o.Codecs...)
-//	if o.Outbox.MessageBytes == 0 {
-//		o.Outbox.MessageBytes = intershard.DefaultMaxPayload
-//	}
-//
-//	provider := o.MeterProvider
-//	if provider == nil {
-//		provider = otel.GetMeterProvider() // the one server.Run installs
-//	}
-//
-//	link, err := intershard.New(intershard.Options{
-//		Address: addr, Conn: nc, Catalog: catalog, TickRate: o.TickRate,
-//		Meter: provider.Meter(intershard.MeterName),
-//	})
-//	if err != nil {
-//		log.Fatal(err)
-//	}
-//
-//	o.Links = append(o.Links, link)
-//	server.Main(o, game.Modules()...)
-//
-// The limits apply in every mode of server.Main, the replay's too: they are part of the journal's
-// config hash, and a replay under other limits checks nothing.
+// No tick-loop call waits for the broker: publishing, reading and acknowledging happen on the
+// link's own goroutines. history is the random non-zero number the host drew when it started the
+// shard's snapshot directory from nothing and has kept in host.json since. The inputs Admit
+// appends are for the tick that follows: their bodies point at values the link owns until the
+// next Admit.
 //
 // # What happens to a message
 //
-// A posted message is state of the sending shard until it is acknowledged. The link publishes
-// it to the receiver's inbox stream once the tick that posted it is durable, under the broker ID
-// "<address>/<history>/<tick>/<seq>", and admits a world.OutboxAck when the broker has
-// accepted it. A crash in between publishes the same ID again after recovery.
+// A durable message ([world.Outbox.PostDurable]) is state of the sending shard until the host
+// calls [world.World.AckOutbox]. The link publishes it to the receiver's inbox stream once a
+// snapshot covering the tick that posted it is fsynced on disk, under the broker ID
+// "<address>/<history>/<epoch>/<tick>/<seq>", and returns the ID from [Link.Committed] once the
+// broker has accepted it. A crash in between publishes the same ID again after recovery; ticks
+// run again after a rollback run in a higher stream epoch and mint strictly higher IDs.
 //
-// The receiving link reads its inbox stream in order and admits each message as a command sent
-// by the sender's Address.Identity(), together with the signal [Arrived]. The
-// module's system records the message in the singleton [Inbox], in the same tick, so the record
-// of what was applied commits with the application, is in every snapshot and is rebuilt by a
-// replay. A message at or below its sender's mark in Inbox is a repeat and is not admitted. The
-// link acknowledges a message to the broker only when the tick that dealt with it is durable.
+// The receiving link reads its inbox stream in order and admits each durable message as a command
+// or input sent by the sender's Address.Identity(), together with the input [Arrived], both with
+// InputItem.Durable set so the tick triggers a snapshot. [State.Process] records the message in
+// the per-world var [Inbox] in the same tick, so the mark commits and snapshots with the
+// application. A durable message at or below its sender's mark in Inbox is a repeat and is not
+// admitted. The link acknowledges a delivery to JetStream only after [Link.Durable] covers the
+// tick that settled it.
+//
+// A live message ([world.Outbox.SendLive]) is published immediately by [Link.Committed] over core
+// NATS without waiting for a snapshot. It carries no durable ID, is admitted with
+// InputItem.Durable false, is omitted from Admit's msgIDs, and never touches [Inbox].
 //
 // # What is not delivered
 //
-// A message that cannot be given to a system is published to the receiving shard's dead-letter
-// stream with the reason in its headers ([DeadReason]), the record moves past it, and it is not
-// delivered again. That covers a type the receiver does not have, a body that does not decode,
-// a command that does not accept shards, and a message taken by a tick that panicked: the
-// journal runs such a tick again without its commands, so every inbound message of that tick
-// is dead-lettered, the one that caused the panic and the others with it. That tick records the
-// dead letters it owes in [Inbox], beside the marks it moves, and a crash before the broker has
-// them publishes them in the next life.
+// A durable message that cannot be given to game code is published to the receiving shard's
+// dead-letter stream with the reason in its headers ([DeadReason]), the record moves past it, and
+// it is not delivered again. That covers a type the receiver does not have, a type that is neither
+// a command nor an input, a command or input that does not accept shards, a body that does not
+// decode, and a broker ID passed in poisoned to [Link.Recovered] after a panic halt
+// ([DeadPanicked]).
 //
 // A body that does not decode includes one from a newer build. Widening an integer field is
 // compatible for the lock, but a receiver still on a build from before the change refuses a value
@@ -104,11 +91,11 @@
 //
 // # Order
 //
-// For the messages one shard posts to another, a later message never runs before an earlier
-// one of the same command type, nor in an earlier tick. Across command types there is no order
+// For the durable messages one shard posts to another, a later message never runs before an
+// earlier one of the same type, nor in an earlier tick. Across message types there is no order
 // within a tick: several messages may be taken in one tick, each type goes to its own queue, and
-// the receiver's systems run the queues in schedule order. Messages whose effects depend on one
-// another therefore go as one command type, with a field that says which operation each is:
+// the receiver's Update(ctx) runs the queues in its own phase order. Messages whose effects depend
+// on one another therefore go as one message type, with a field that says which operation each is:
 //
 //	type BankOp struct {
 //		Kind  uint8  // credit or spend
@@ -119,24 +106,25 @@
 // The receiver's one loop over BankOp then sees a credit before the spend that needs it, however
 // the deliveries fell into ticks.
 //
-// A receiver answers by posting: an outbox type of its own, posted to cmd.Sender.Address(), which
-// the sender declares as a command from shards. The command returns nil after posting it: an
-// error, Reject included, undoes everything the command did, the post with it. The answer names
-// the operation by a reference in the body, since a system does not see a message's ID.
+// A receiver answers by posting: an outbox type of its own, posted to Sender.Address(), which
+// the sender registers as a command or input from shards. Validate before mutating or posting,
+// since Reject does not undo writes. The answer names the operation by a reference in the body,
+// since game code does not see a message's ID.
 //
 // # Back-pressure
 //
-// A destination that cannot be reached holds its messages in the sender's outbox, and holds up
-// no other destination. [Stats] and the link's metrics report how many messages the outbox holds
-// and how old the oldest is. The outbox is bounded per destination when the shard sets
-// world.Options.Outbox: with [Sizer] measuring messages as the link publishes them and
-// MessageBytes at the broker's max_payload, Post.To refuses, in the tick that posts it, a message
-// the broker would refuse, and a post to a destination that holds its budget.
+// A destination that cannot be reached holds its durable messages in the sender's outbox, holds up
+// no other destination, and never stalls [world.Outbox.SendLive]. [Stats] and the link's metrics
+// report how many durable messages the outbox holds and how old the oldest is. The outbox is
+// bounded per destination when the shard sets [world.Options.Outbox]: with
+// [MaxMessageBytes] at the broker's max_payload ([DefaultMaxPayload] by default), PostDurable
+// refuses, in the tick that posts it, a message the broker would refuse, and a post to a
+// destination that holds its budget.
 //
-// A message the broker refuses for good all the same, larger than it takes, parks its
+// A durable message the broker refuses for good all the same, larger than it takes, parks its
 // destination: nothing more goes there, the messages stay in the outbox in order, and the shard's
 // [Outbound] records why. An operator calls [Link.Retry] once the broker takes the message, or
-// [Link.Drop] to dead-letter it and go on; [Link.Parked] lists what waits. A Link is a
+// [Link.Drop] to dead-letter it and go on; [Link.Parked] lists what waits. A Link implements
 // server.OperableLink: a host serves the three, as the protocol's LinkService, on its management
 // listener.
 package intershard

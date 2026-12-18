@@ -20,18 +20,24 @@ type parcel struct {
 	Nonce uint64
 }
 
+type parcelGame struct {
+	out world.Outbox[parcel]
+}
+
+func (*parcelGame) Update(*world.Context) {}
+
 // parcelCatalog returns the catalog of a shard that posts parcels, with the schema entry of parcel.
 func parcelCatalog(t *testing.T) (*wire.Catalog, *world.SchemaEntry) {
 	t.Helper()
 
-	shard, err := world.New(world.Module("post", world.Outbox[parcel]()))
+	shard, err := world.New(func(reg *world.Registry) world.Game {
+		return &parcelGame{out: world.NewOutbox[parcel](reg, "post.parcel")}
+	})
 	require.NoError(t, err)
 
-	schema, err := wire.Reflect(shard.Schema())
+	catalog, err := wire.ReflectCatalog(shard.Schema())
 	require.NoError(t, err)
-
-	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
-	require.NoError(t, err)
+	require.NoError(t, shard.BindCodecs(catalog.Codecs()))
 
 	entries := shard.Schema()
 	for i := range entries {
@@ -55,27 +61,70 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 	hash := catalog.SchemaHash()
 
 	for _, body := range []parcel{{N: 7, Nonce: 99}, {}} {
+		payload := bound.Codec.Append(nil, unsafe.Pointer(&body))
 		msg := world.OutboxMessage{
-			ID: world.OutboxID{Tick: 12, Seq: 3}, To: "world.west", Entry: entry, Body: unsafe.Pointer(&body),
+			ID:      world.OutboxID{Epoch: 2, Tick: 12, Seq: 3},
+			To:      "world.west",
+			Entry:   entry,
+			Payload: payload,
 		}
 
-		data := appendEnvelope(nil, "world.east", 1<<63+5, &msg, bound.Codec, 4, hash[:])
+		data := appendEnvelope(nil, "world.east", 1<<63+5, &msg, 4, hash[:])
 
 		env, err := DecodeEnvelope(data)
 		require.NoError(t, err)
 
 		require.Equal(t, world.Address("world.east"), env.From)
 		require.Equal(t, world.Address("world.west"), env.To)
+		require.False(t, env.Live)
 		require.Equal(t, uint64(1<<63+5), env.History)
-		require.Equal(t, world.OutboxID{Tick: 12, Seq: 3}, env.ID)
+		require.Equal(t, world.OutboxID{Epoch: 2, Tick: 12, Seq: 3}, env.ID)
 		require.Equal(t, "post.parcel", env.Type)
 		require.Equal(t, uint32(4), env.Epoch)
 		require.Equal(t, hash[:], env.Schema)
-		require.Equal(t, "world.east/9223372036854775813/12/3", env.BrokerID())
+		require.Equal(t, "world.east/9223372036854775813/2/12/3", env.BrokerID())
 
 		var back parcel
 		require.NoError(t, bound.Codec.Decode(env.Body, unsafe.Pointer(&back)))
 		require.Equal(t, body, back, "a body of zeros travels as no bytes and comes back as zeros")
+	}
+}
+
+func TestLiveEnvelopeRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	catalog, entry := parcelCatalog(t)
+	bound, ok := catalog.ByType(entry.Type)
+	require.True(t, ok)
+
+	hash := catalog.SchemaHash()
+
+	for _, body := range []parcel{{N: 11, Nonce: 42}, {}} {
+		payload := bound.Codec.Append(nil, unsafe.Pointer(&body))
+		msg := world.LiveMessage{
+			To:      "world.west",
+			Entry:   entry,
+			Payload: payload,
+		}
+
+		data := appendLiveEnvelope(nil, "world.east", &msg, 4, hash[:])
+
+		env, err := DecodeEnvelope(data)
+		require.NoError(t, err)
+
+		require.Equal(t, world.Address("world.east"), env.From)
+		require.Equal(t, world.Address("world.west"), env.To)
+		require.True(t, env.Live)
+		require.Zero(t, env.History)
+		require.Equal(t, world.OutboxID{}, env.ID)
+		require.Equal(t, "post.parcel", env.Type)
+		require.Equal(t, uint32(4), env.Epoch)
+		require.Equal(t, hash[:], env.Schema)
+		require.Empty(t, env.BrokerID())
+
+		var back parcel
+		require.NoError(t, bound.Codec.Decode(env.Body, unsafe.Pointer(&back)))
+		require.Equal(t, body, back)
 	}
 }
 
@@ -89,7 +138,17 @@ func TestEnvelopeRefuses(t *testing.T) {
 		return wire.AppendUint(b, envTick, tick)
 	}
 
+	liveField := func(from, typ string) []byte {
+		b := wire.AppendString(nil, envFrom, from)
+		b = wire.AppendString(b, envType, typ)
+
+		return wire.AppendBool(b, envLive, true)
+	}
+
 	_, err := DecodeEnvelope(field(nil, "a.b", "m.T", 1))
+	require.NoError(t, err)
+
+	_, err = DecodeEnvelope(liveField("a.b", "m.T"))
 	require.NoError(t, err)
 
 	// A field from a later version of the envelope is passed over.
@@ -97,12 +156,16 @@ func TestEnvelopeRefuses(t *testing.T) {
 	require.NoError(t, err)
 
 	for name, data := range map[string][]byte{
-		"empty":     nil,
-		"no sender": field(nil, "", "m.T", 1),
-		"no type":   field(nil, "a.b", "", 1),
-		"no tick":   field(nil, "a.b", "m.T", 0),
-		"cut short": field(nil, "a.b", "m.T", 1)[:4],
-		"not UTF-8": field(nil, "a.b", "m.\xff", 1),
+		"empty":             nil,
+		"no sender":         field(nil, "", "m.T", 1),
+		"no type":           field(nil, "a.b", "", 1),
+		"no tick":           field(nil, "a.b", "m.T", 0),
+		"cut short":         field(nil, "a.b", "m.T", 1)[:4],
+		"not UTF-8":         field(nil, "a.b", "m.\xff", 1),
+		"live with history": wire.AppendFixed64(liveField("a.b", "m.T"), envHistory, uint64(7)),
+		"live with epoch":   wire.AppendUint(liveField("a.b", "m.T"), envStreamEpoch, uint64(1)),
+		"live with tick":    wire.AppendUint(liveField("a.b", "m.T"), envTick, uint64(1)),
+		"live with seq":     wire.AppendUint(liveField("a.b", "m.T"), envSeq, uint32(1)),
 	} {
 		_, err := DecodeEnvelope(data)
 		require.ErrorIs(t, err, ErrEnvelope, name)
@@ -110,13 +173,14 @@ func TestEnvelopeRefuses(t *testing.T) {
 }
 
 // FuzzDecodeEnvelope checks that no bytes make the decoder panic, and that what it accepts
-// names a sender, a type and a tick.
+// satisfies the durable or live invariants.
 func FuzzDecodeEnvelope(f *testing.F) {
 	whole := wire.AppendString(wire.AppendString(nil, envFrom, "a.b"), envType, "m.T")
 
 	f.Add([]byte{})
 	f.Add([]byte{0xff, 0xff, 0xff})
 	f.Add(wire.AppendUint(whole, envTick, uint64(3)))
+	f.Add(wire.AppendBool(whole, envLive, true))
 	f.Add(bytes.Repeat([]byte{0x3a, 0x02}, 600))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -129,8 +193,15 @@ func FuzzDecodeEnvelope(f *testing.F) {
 
 		require.NotEmpty(t, env.From)
 		require.NotEmpty(t, env.Type)
-		require.NotZero(t, env.ID.Tick)
-		require.NotEmpty(t, env.BrokerID())
+
+		if env.Live {
+			require.Zero(t, env.History)
+			require.Equal(t, world.OutboxID{}, env.ID)
+			require.Empty(t, env.BrokerID())
+		} else {
+			require.NotZero(t, env.ID.Tick)
+			require.NotEmpty(t, env.BrokerID())
+		}
 	})
 }
 
@@ -144,17 +215,31 @@ func TestAddresses(t *testing.T) {
 	require.Equal(t, "ISC_DEAD_example_gameplay-usw1_3", to.deadStream)
 	require.Equal(t, "example.gameplay-usw1_3.inbox.example.platform", inboxSubject(to, "example.platform"))
 	require.Equal(t, "example.gameplay-usw1_3.inbox.>", inboxSubject(to, ">"))
+	require.Equal(t, "example.gameplay-usw1_3.live.example.platform", liveSubject(to, "example.platform"))
+	require.Equal(t, "example.gameplay-usw1_3.live.>", liveSubject(to, ">"))
 	require.Equal(t, "example.gameplay-usw1_3.dead.example.platform", deadSubject(to, "example.platform"))
 
 	from, ok := senderOf(to, "example.gameplay-usw1_3.inbox.example.platform")
 	require.True(t, ok)
 	require.Equal(t, world.Address("example.platform"), from)
 
+	liveFrom, ok := liveSenderOf(to, "example.gameplay-usw1_3.live.example.platform")
+	require.True(t, ok)
+	require.Equal(t, world.Address("example.platform"), liveFrom)
+
 	for _, subject := range []string{
 		"example.gameplay-usw1_3.inbox.", "example.gameplay-usw1_3.inbox", "example.other.inbox.example.platform",
-		"example.gameplay-usw1_3.dead.example.platform",
+		"example.gameplay-usw1_3.dead.example.platform", "example.gameplay-usw1_3.live.example.platform",
 	} {
 		_, found := senderOf(to, subject)
+		require.False(t, found, subject)
+	}
+
+	for _, subject := range []string{
+		"example.gameplay-usw1_3.live.", "example.gameplay-usw1_3.live", "example.other.live.example.platform",
+		"example.gameplay-usw1_3.inbox.example.platform",
+	} {
+		_, found := liveSenderOf(to, subject)
 		require.False(t, found, subject)
 	}
 
@@ -168,7 +253,7 @@ func TestAddresses(t *testing.T) {
 	}
 }
 
-func TestMarkKeys(t *testing.T) {
+func TestMarkAndOwedKeys(t *testing.T) {
 	t.Parallel()
 
 	key := markKey{sender: "world.east", history: 18446744073709551615}
@@ -187,6 +272,22 @@ func TestMarkKeys(t *testing.T) {
 
 	for _, bad := range []string{"", "world.east", "/7", "world.east/", "world.east/x", "world.east/-1"} {
 		_, found := parseMarkKey(bad)
+		require.False(t, found, bad)
+	}
+
+	id := world.OutboxID{Epoch: 3, Tick: 42, Seq: 7}
+	text := owedKey(key, id)
+	require.Equal(t, "world.east/18446744073709551615/3/42/7", text)
+
+	gotKey, gotID, ok := parseOwedKey(text)
+	require.True(t, ok)
+	require.Equal(t, key, gotKey)
+	require.Equal(t, id, gotID)
+
+	for _, bad := range []string{
+		"", "world.east/1/2/3", "world.east/x/1/2/3", "world.east/1/x/2/3", "world.east/1/1/x/3", "world.east/1/1/2/x",
+	} {
+		_, _, found := parseOwedKey(bad)
 		require.False(t, found, bad)
 	}
 }
@@ -222,7 +323,9 @@ func TestCarryResetAndGiveBackRestoresVerdict(t *testing.T) {
 	}
 
 	d1 := &delivery{verdict: verdictTake, inputs: 2}
-	d2 := &delivery{verdict: verdictRepeat, priorVerdict: verdictTake, owed: true, dead: DeadAborted, detail: "owed"}
+	d2 := &delivery{
+		verdict: verdictRepeat, priorVerdict: verdictTake, owed: true, owedTick: 9, dead: DeadPanicked, detail: "owed",
+	}
 	d3 := &delivery{verdict: verdictMark}
 
 	l.batch.items = []*delivery{d1, d2}
@@ -235,6 +338,7 @@ func TestCarryResetAndGiveBackRestoresVerdict(t *testing.T) {
 	require.Equal(t, verdictTake, d2.verdict)
 	require.Equal(t, verdict(0), d2.priorVerdict)
 	require.False(t, d2.owed)
+	require.Zero(t, d2.owedTick)
 	require.Empty(t, d2.dead)
 	require.Empty(t, d2.detail)
 
@@ -253,25 +357,29 @@ func TestGiveBackDoesNotUnburyReturnedDelivery(t *testing.T) {
 	t.Parallel()
 
 	l := &Link{
-		pending: map[markKey]world.OutboxID{},
-		marks:   map[markKey]world.OutboxID{},
-		owed:    map[owedID]Debt{},
-		queue:   make(chan *delivery, 4),
+		pending:  map[markKey]world.OutboxID{},
+		marks:    map[markKey]world.OutboxID{},
+		markTick: map[markKey]world.TickNum{},
+		owed:     map[owedID]Debt{},
+		queue:    make(chan *delivery, 4),
 	}
 	l.opts.MaxInboundPerTick = 8
 
 	key := markKey{sender: "world.east", history: 7}
-	id := world.OutboxID{Tick: 5, Seq: 1}
+	id := world.OutboxID{Epoch: 1, Tick: 5, Seq: 1}
 
-	// An earlier aborted tick raised the mark and recorded the dead letter as owed.
+	// An earlier tick raised the mark and recorded the dead letter as owed.
 	l.marks[key] = id
-	l.owed[owedID{key: key, id: id}] = Debt{Tick: 9, Reason: string(DeadAborted)}
+	l.markTick[key] = 9
+	l.owed[owedID{key: key, id: id}] = Debt{Tick: 9, Reason: string(DeadPanicked)}
 
 	// A repeat copy arrives with verdictTake (examined before the mark committed).
 	d := &delivery{verdict: verdictTake, key: key, id: id, signal: &Arrived{}, body: &struct{}{}}
 	l.queue <- d
 
-	require.Empty(t, l.admitDeliveries(nil))
+	out, ids := l.admitDeliveries(nil)
+	require.Empty(t, out)
+	require.Empty(t, ids)
 	require.Equal(t, verdictRepeat, d.verdict)
 	require.True(t, d.owed)
 
@@ -281,7 +389,9 @@ func TestGiveBackDoesNotUnburyReturnedDelivery(t *testing.T) {
 	l.returned.push(d)
 	l.carry = l.returned.take(l.carry)
 
-	require.Len(t, l.admitDeliveries(nil), 1, "Buried signal should be admitted")
+	out, _ = l.admitDeliveries(nil)
+	require.Len(t, out, 1, "Buried signal should be admitted")
+	require.True(t, out[0].Durable)
 	require.Equal(t, verdictBuried, d.verdict)
 
 	// If the tick carrying the Buried signal halts, giveBack must keep verdictBuried rather than
@@ -289,7 +399,7 @@ func TestGiveBackDoesNotUnburyReturnedDelivery(t *testing.T) {
 	l.giveBack()
 	require.Equal(t, verdictBuried, d.verdict)
 
-	again := l.admitDeliveries(nil)
+	again, _ := l.admitDeliveries(nil)
 
 	require.Equal(t, verdictBuried, d.verdict)
 	require.Len(t, again, 1, "Buried signal must be offered again on retry")
@@ -303,8 +413,11 @@ func TestGiveBackDoesNotUnburyReturnedDelivery(t *testing.T) {
 	l.carry = l.returned.take(l.carry)
 	l.batch = admitted{}
 
-	require.Len(t, l.admitDeliveries(nil), 1)
+	out, _ = l.admitDeliveries(nil)
+	require.Len(t, out, 1)
 	l.giveBack()
 	require.Equal(t, verdictBuried, d2.verdict)
-	require.Len(t, l.admitDeliveries(nil), 1)
+
+	out, _ = l.admitDeliveries(nil)
+	require.Len(t, out, 1)
 }

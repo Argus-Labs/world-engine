@@ -11,8 +11,8 @@ import (
 	"github.com/argus-labs/world-engine/world/intershard"
 )
 
-// TestTwoShardsExchange is exit criterion 1: two shards, each with its own journal and link,
-// post to each other under a seeded schedule for 2,000 ticks each. Every message is applied
+// TestTwoShardsExchange is exit criterion 1: two shards, each with its own snapshot store and
+// link, post to each other under a seeded schedule for 2,000 ticks each. Every message is applied
 // exactly once and in the order its sender posted it, and both outboxes drain.
 func TestTwoShardsExchange(t *testing.T) {
 	t.Parallel()
@@ -28,7 +28,7 @@ func TestTwoShardsExchange(t *testing.T) {
 	r := rand.New(rand.NewPCG(10, 2026))
 	nonce := uint64(1)
 
-	post := func(from, to *node) []world.Input {
+	post := func(from, to *node) []world.InputItem {
 		// About one tick in three posts, one to three messages at a time.
 		if r.IntN(3) != 0 {
 			return nil
@@ -38,7 +38,7 @@ func TestTwoShardsExchange(t *testing.T) {
 		in := from.send(to, count, nonce)
 		nonce += uint64(count)
 
-		return []world.Input{in}
+		return []world.InputItem{in}
 	}
 
 	for range ticks {
@@ -76,11 +76,11 @@ func TestTwoShardsExchange(t *testing.T) {
 	}
 
 	// The marks are the IDs of the last messages taken.
-	inbox, ok := world.GetSingleton[intershard.Inbox](west.shard)
-	require.True(t, ok)
+	inbox := readVar[intershard.Inbox](t, west.shard, "isc.Inbox")
 
-	mark, ok := inbox.Marks.Get(markKey(east.addr, east.history))
+	mark, ok := inbox.Marks[markKey(east.addr, east.history)]
 	require.True(t, ok)
+	require.Equal(t, east.streamEpoch, mark.Epoch)
 	require.NotZero(t, mark.Tick)
 
 	east.stop()

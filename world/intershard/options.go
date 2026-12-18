@@ -16,17 +16,19 @@ import (
 var (
 	// ErrOptions reports options a link cannot be built from.
 	ErrOptions = errors.New("isc: invalid options")
-	// ErrNoModule reports a shard whose manifest lacks [Module]: without it nothing records what
-	// the shard has taken, and a message delivered twice would be applied twice.
-	ErrNoModule = errors.New("isc: the shard's manifest does not include intershard.Module()")
+	// ErrNoState reports a shard that did not register [NewState]: without it nothing records what
+	// the shard has taken, and a durable message delivered twice would be applied twice.
+	ErrNoState = errors.New("isc: the shard did not register intershard.NewState")
 	// ErrHistory reports a history number of zero. The host draws a random non-zero number when
-	// it starts a journal from nothing and keeps it with the journal; zero means it did neither.
+	// it initializes a shard's storage from nothing and keeps it in host.json; zero means it did
+	// neither.
 	ErrHistory = errors.New("isc: history must not be zero")
 	// ErrStarted reports a second call to Recovered.
 	ErrStarted = errors.New("isc: Recovered has already run")
-	// ErrNotBound reports a catalog that was not bound to the shard the link was given.
+	// ErrNotBound reports a catalog that was not bound to the shard the link was given, or an
+	// outbox on the shard that has no wire codec bound.
 	ErrNotBound = errors.New("isc: the catalog was not bound to this shard")
-	// ErrState reports an Inbox the link cannot read: it was not written by this module.
+	// ErrState reports an Inbox the link cannot read: it was not written by this package.
 	ErrState = errors.New("isc: the shard's Inbox is not valid")
 	// ErrNotParked reports a Retry or a Drop for a destination the link has not parked.
 	ErrNotParked = errors.New("isc: the destination is not parked")
@@ -54,7 +56,7 @@ type Options struct {
 	// Conn is the NATS connection, with JetStream enabled on the server. The link does not close
 	// it.
 	Conn *nats.Conn
-	// Catalog is the shard's bound wire catalog: message bodies are encoded and decoded with it.
+	// Catalog is the shard's bound wire catalog: inbound message bodies are decoded with it.
 	Catalog *wire.Catalog
 	// TickRate is the shard's tick rate, which turns the age of the oldest outbox message from
 	// ticks into time. Zero means world.DefaultTickRate.
@@ -64,15 +66,17 @@ type Options struct {
 	// Meter is where the link's metrics are registered. Nil means the global meter provider.
 	Meter metric.Meter
 
-	// MaxInboundPerTick is how many messages from other shards one tick may take, and
-	// MaxAcksPerTick how many acknowledgements. What is over waits for the next tick, in order.
+	// MaxInboundPerTick is how many durable messages (and, separately, how many live messages)
+	// from other shards one tick may take, and MaxAcksPerTick how many confirmed durable outbox
+	// IDs Committed returns per tick. What is over waits for the next tick, in order.
 	MaxInboundPerTick int
 	MaxAcksPerTick    int
-	// QueueSize is how many deliveries may wait for the tick loop. When the queue is full the
-	// reader stops pulling: the broker holds the rest.
+	// QueueSize is how many durable deliveries (and, separately, how many live deliveries) may
+	// wait for the tick loop. When the durable queue is full the reader stops pulling; when the
+	// live queue is full new live deliveries are dropped.
 	QueueSize int
-	// MaxAckPending is how many deliveries the broker lets wait for their acknowledgement, which
-	// comes only when their tick is durable.
+	// MaxAckPending is how many durable deliveries the broker lets wait for their acknowledgement,
+	// which comes only when their tick's snapshot is durable.
 	MaxAckPending int
 	// PublishTimeout bounds every call to the broker. RetryMin and RetryMax bound the pause
 	// between attempts, which doubles from one to the other.

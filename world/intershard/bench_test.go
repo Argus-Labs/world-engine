@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/intershard"
 )
 
 // BenchmarkIdleHooks is what a tick with no traffic pays for having a link: the three calls the
@@ -15,7 +16,10 @@ import (
 func BenchmarkIdleHooks(b *testing.B) {
 	n := newNode(b, startBroker(b), "world.east", mail{}).start()
 
-	var in []world.Input
+	var (
+		in     []world.InputItem
+		msgIDs []string
+	)
 
 	res := world.TickResult{Tick: n.shard.TickNum()}
 
@@ -24,25 +28,36 @@ func BenchmarkIdleHooks(b *testing.B) {
 	for b.Loop() {
 		res.Tick++
 
-		in = n.link.Admit(in[:0])
-		n.link.Committed(&res, nil)
+		in, msgIDs = n.link.Admit(in[:0])
+		_ = n.link.Committed(&res, nil)
 		n.link.Durable(res.Tick)
 	}
 
 	require.Empty(b, in)
+	require.Empty(b, msgIDs)
 }
 
-// BenchmarkIdleTick is what a tick with no traffic pays inside the shard for the module: the same
-// shard without it and with it.
+// BenchmarkIdleTick is what a tick with no traffic pays inside the shard for intershard.State:
+// the same shard without it and with it.
 func BenchmarkIdleTick(b *testing.B) {
-	with := mail{}.modules()
+	without := func(reg *world.Registry) world.Game {
+		_ = world.NewVar[Ledger](reg, "mail.Ledger", world.PerWorld)
+
+		return &bareGame{}
+	}
+
+	with := func(reg *world.Registry) world.Game {
+		_ = world.NewVar[Ledger](reg, "mail.Ledger", world.PerWorld)
+
+		return &stateOnlyGame{isc: intershard.NewState(reg)}
+	}
 
 	for _, c := range []struct {
 		name    string
-		modules []world.ModuleDef
-	}{{"without the module", with[:1]}, {"with the module", with}} {
+		factory world.Factory
+	}{{"without intershard.State", without}, {"with intershard.State", with}} {
 		b.Run(c.name, func(b *testing.B) {
-			shard, err := world.NewWithOptions(world.Options{}, c.modules...)
+			shard, err := world.New(c.factory)
 			require.NoError(b, err)
 
 			b.ReportAllocs()
@@ -57,14 +72,7 @@ func BenchmarkIdleTick(b *testing.B) {
 }
 
 // meter measures the sections between begin and end: their allocations in some rounds, their
-// time in the others. Reading the allocation counters stops the world and leaves the section's
-// memory cold, so a section is counted or timed and never both.
-//
-// Go counts allocations for the whole process, and the process of a benchmark with traffic also
-// holds the publishers, the reader, the NATS client and the broker. BenchmarkTenMessages therefore
-// runs on one processor: a section does not block and is far shorter than the scheduler's time
-// slice, so no other goroutine runs between its begin and its end, and what is counted is what
-// the goroutine that drives the shard allocated.
+// time in the others.
 type meter struct {
 	stats    runtime.MemStats
 	counting bool
@@ -112,9 +120,7 @@ func (m *meter) end() {
 // reading is what one section costs on average.
 type reading struct {
 	ns, allocs, bytes float64
-	// whole says that every counted section allocated the same number of times: the count is
-	// exact, and not an average over sections that differ.
-	whole bool
+	whole             bool
 }
 
 func (m *meter) read() reading {
@@ -140,19 +146,19 @@ func (h *hookMeters) hooks() reading {
 }
 
 // metered runs one tick of n as node.step does, with every part measured, and waits for the
-// journal between the commit and the durability report.
-func (h *hookMeters) metered(n *node, counting bool, host ...world.Input) {
+// snapshot between the commit and the durability report.
+func (h *hookMeters) metered(n *node, counting bool, host ...world.InputItem) {
 	n.inputs = append(n.inputs[:0], host...)
 
 	h.admit.begin(counting)
 
-	n.inputs = n.link.Admit(n.inputs)
+	n.inputs, _ = n.link.Admit(n.inputs)
 
 	h.admit.end()
 
 	h.tick.begin(counting)
 
-	res, err := n.driver.Tick(n.inputs...)
+	res, err := n.shard.Tick(n.inputs...)
 
 	h.tick.end()
 
@@ -162,7 +168,10 @@ func (h *hookMeters) metered(n *node, counting bool, host ...world.Input) {
 
 	h.committed.begin(counting)
 
-	n.link.Committed(&res, res.Replies[len(host):])
+	acked := n.link.Committed(&res, res.Replies[len(host):])
+	if len(acked) > 0 {
+		n.shard.AckOutbox(acked...)
+	}
 
 	h.committed.end()
 
@@ -170,25 +179,13 @@ func (h *hookMeters) metered(n *node, counting bool, host ...world.Input) {
 
 	h.durable.begin(counting)
 
-	n.link.Durable(n.driver.Durable())
+	n.link.Durable(n.writer.durableTick())
 
 	h.durable.end()
 }
 
 // BenchmarkTenMessages is what a tick pays for the link when ten messages cross it: on the shard
 // that posts them, and on the shard that takes them.
-//
-// The two shards run in step. Each round the sender admits the ten acknowledgements of the round
-// before and posts ten messages, its journal syncs, the link publishes; the receiver admits the
-// ten, applies them, its journal syncs, the link acknowledges. Only the link's calls and the
-// ticks are measured, on the goroutine that makes them (see meter). What the publishers, the
-// reader and the broker do in between costs processor time elsewhere and never holds a tick up;
-// BenchmarkThroughput says how fast that side goes.
-//
-// A third shard takes the same ten commands straight from the test, without a link: what the
-// receiver's tick costs above that is the ten Arrived signals and the system that keeps the marks.
-//
-// The time per operation is not reported: it is mostly waiting for the broker on one processor.
 func BenchmarkTenMessages(b *testing.B) {
 	const perTick = 10
 
@@ -201,8 +198,7 @@ func BenchmarkTenMessages(b *testing.B) {
 	solo := newNode(b, broker, "world.solo", mail{west: true})
 
 	for _, n := range []*node{east, west, solo} {
-		// No snapshots: they are the journal's cost, and they would land on some ticks only.
-		n.every = 1 << 40
+		n.every = 0
 		n.start()
 	}
 
@@ -210,7 +206,7 @@ func BenchmarkTenMessages(b *testing.B) {
 		sender, receiver hookMeters
 		direct           meter
 		total            uint64
-		straight         = make([]world.Input, perTick)
+		straight         = make([]world.InputItem, perTick)
 		bodies           = make([]East, perTick)
 	)
 
@@ -231,12 +227,12 @@ func BenchmarkTenMessages(b *testing.B) {
 		for i := range straight {
 			n := total - perTick + uint64(i) + 1
 			bodies[i] = East{N: n, Nonce: n}
-			straight[i] = world.Input{Sender: east.addr.Identity(), Seq: n, Body: &bodies[i]}
+			straight[i] = world.InputItem{Sender: east.addr.Identity(), Seq: n, Body: &bodies[i]}
 		}
 
 		direct.begin(counting)
 
-		_, err := solo.driver.Tick(straight...)
+		_, err := solo.shard.Tick(straight...)
 
 		direct.end()
 
@@ -245,7 +241,7 @@ func BenchmarkTenMessages(b *testing.B) {
 		}
 	}
 
-	// The first rounds have no acknowledgements to admit and grow every buffer.
+	// The first rounds have no acknowledgements to return and grow every buffer.
 	for range 4 {
 		round(false)
 	}
@@ -283,10 +279,9 @@ func BenchmarkTenMessages(b *testing.B) {
 		b.Logf("%-32s %7.0f ns %6.2f allocs %7.1f B  (%s)", what, r.ns, r.allocs, r.bytes, exact)
 	}
 
-	// A benchmark shows ten lines of its log and no more.
 	b.Logf("%d rounds of %d messages; per tick:", rounds, perTick)
-	line("sender   Admit (10 acks)", sender.admit.read())
-	line("sender   Committed (10 posts)", sender.committed.read())
+	line("sender   Admit", sender.admit.read())
+	line("sender   Committed (10 acks+10p)", sender.committed.read())
 	line("sender   Durable (10 released)", sender.durable.read())
 	line("sender   the tick itself", sender.tick.read())
 	line("receiver Admit (10 messages)", receiver.admit.read())
@@ -297,10 +292,7 @@ func BenchmarkTenMessages(b *testing.B) {
 }
 
 // BenchmarkThroughput is how fast one shard's messages reach another and are applied, end to
-// end, through an embedded broker in the same process: the sender posts ten a tick as fast as it
-// ticks, and the clock stops when the receiver has applied and acknowledged the last. One
-// destination has one publisher, which sends one message at a time, so this is a rate per
-// destination.
+// end, through an embedded broker in the same process.
 func BenchmarkThroughput(b *testing.B) {
 	const perTick = 10
 

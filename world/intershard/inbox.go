@@ -1,35 +1,26 @@
-// The link's inbox admission and settlement bridge the reader goroutine's queue to the tick
-// loop: what enters the tick is recorded by the journal as inputs.
-//
-//world:allow nondet the inbox bridges the link's reader goroutine to Admit; the tick sees only Admit
-
 package intershard
 
 import (
-	"errors"
 	"fmt"
 	"maps"
-	"slices"
+	"reflect"
 
 	"github.com/argus-labs/world-engine/world"
 )
 
 // admitted is what one Admit added to a tick's inputs.
 type admitted struct {
-	// acks are the acknowledgements, which come first among the inputs, one input each.
-	acks []world.OutboxID
-	// items are the deliveries the Admit dealt with, in order. One with inputs set has that many
-	// inputs after the acknowledgements: the command and its signal, or the signal alone.
+	// items are the durable deliveries the Admit dealt with, in order. One with inputs set has
+	// that many inputs: the command/input and its Arrived, Arrived alone, or Buried alone.
 	items []*delivery
-	// batch is set when the Admit added a Batch, after the deliveries' inputs, because it added a
-	// command.
-	batch bool
-	// parkings are the Parking signals, the last of the inputs.
+	// live are the at-most-once live deliveries admitted after items, one input each.
+	live []liveDelivery
+	// parkings are the Parking inputs, last among the admitted inputs.
 	parkings []Parking
 }
 
 func (a *admitted) empty() bool {
-	return len(a.acks) == 0 && len(a.items) == 0 && len(a.parkings) == 0
+	return len(a.items) == 0 && len(a.live) == 0 && len(a.parkings) == 0
 }
 
 // owedID names a message whose dead letter Inbox records as owed.
@@ -38,26 +29,49 @@ type owedID struct {
 	id  world.OutboxID
 }
 
-// settledAt is a delivery and the tick whose commit settled it.
+// settledAt is a durable delivery and the tick whose snapshot must be durable before the broker
+// may be told.
 type settledAt struct {
 	tick world.TickNum
 	d    *delivery
 }
 
+// inboxOf reads the shard's Inbox var from sim's StateView.
+func inboxOf(sim *world.World) Inbox {
+	v, ok := sim.View().VarByName(inboxVarName)
+	if !ok || v.Entry().Type != reflect.TypeFor[Inbox]() {
+		return Inbox{}
+	}
+
+	return *(*Inbox)(v.Ptr())
+}
+
+// outboundOf reads the shard's Outbound var from sim's StateView.
+func outboundOf(sim *world.World) Outbound {
+	v, ok := sim.View().VarByName(outboundVarName)
+	if !ok || v.Entry().Type != reflect.TypeFor[Outbound]() {
+		return Outbound{}
+	}
+
+	return *(*Outbound)(v.Ptr())
+}
+
 // loadMarks replaces the link's copies of the marks and of the dead letters owed with what the
-// shard's Inbox holds.
-func (l *Link) loadMarks(sim *world.World) error {
-	inbox, _ := world.GetSingleton[Inbox](sim)
+// shard's Inbox holds. markTick records the tick at which those loaded marks are known to exist.
+func (l *Link) loadMarks(sim *world.World, markTick world.TickNum) error {
+	inbox := inboxOf(sim)
 
-	marks := make(map[markKey]world.OutboxID)
+	marks := make(map[markKey]world.OutboxID, len(inbox.Marks))
+	markTicks := make(map[markKey]world.TickNum, len(inbox.Marks))
 
-	for text, mark := range inbox.Marks.All() {
+	for text, mark := range inbox.Marks {
 		key, ok := parseMarkKey(text)
 		if !ok {
 			return fmt.Errorf("%w: mark %q", ErrState, text)
 		}
 
 		marks[key] = mark.ID()
+		markTicks[key] = markTick
 	}
 
 	if err := l.loadOwed(inbox); err != nil {
@@ -68,6 +82,8 @@ func (l *Link) loadMarks(sim *world.World) error {
 	l.marks = marks
 	l.mu.Unlock()
 
+	l.markTick = markTicks
+
 	return nil
 }
 
@@ -75,7 +91,7 @@ func (l *Link) loadMarks(sim *world.World) error {
 func (l *Link) loadOwed(inbox Inbox) error {
 	clear(l.owed)
 
-	for text, debt := range inbox.Owed.All() {
+	for text, debt := range inbox.Owed {
 		key, id, ok := parseOwedKey(text)
 		if !ok {
 			return fmt.Errorf("%w: owed dead letter %q", ErrState, text)
@@ -89,8 +105,9 @@ func (l *Link) loadOwed(inbox Inbox) error {
 	return nil
 }
 
-// taken reports whether the message with this ID from this sender is at or below the sender's
-// mark as of the last committed tick. The reader calls it; a true answer never becomes false.
+// taken reports whether the durable message with this ID from this sender is at or below the
+// sender's mark as of the last committed tick. The reader calls it; a true answer never becomes
+// false.
 func (l *Link) taken(key markKey, id world.OutboxID) bool {
 	l.mu.Lock()
 	mark := l.marks[key]
@@ -99,59 +116,65 @@ func (l *Link) taken(key markKey, id world.OutboxID) bool {
 	return id.Compare(mark) <= 0
 }
 
-// Admit appends the inputs the link wants in the next tick to dst and returns it: an OutboxAck
-// for every message the broker has accepted, and for every message from another shard that is
-// above its sender's mark, its command and the Arrived signal that raises the mark. A message
-// at or below the mark is a repeat and adds nothing.
+// Admit appends the inputs the link wants in the next tick to dst and returns the extended slice
+// along with the broker message IDs of every durable message admitted in this tick (for halt.json
+// recording on panic).
 //
-// The bodies of those inputs are pointers to values the link owns. They are for the tick that
-// comes next and are valid until the following Admit, as world.Input allows: a tick copies
-// what a body points at and keeps no pointer.
-func (l *Link) Admit(dst []world.Input) []world.Input {
+// Durable arrivals set InputItem.Durable = true so [world.World.Tick] requests a snapshot before
+// the broker is acknowledged. Live arrivals set InputItem.Durable = false, do not appear in
+// msgIDs, and never touch Inbox.Marks or Inbox.Owed.
+//
+// The bodies of admitted inputs point at values the link owns until the following Admit.
+func (l *Link) Admit(dst []world.InputItem) ([]world.InputItem, []string) {
 	if l.shard == nil {
-		return dst
+		return dst, nil
 	}
 
-	// A tick that never committed, because the shard halted, left its batch behind. Nothing of
-	// it happened: it is offered again, in the same order.
+	// A tick that never committed left its batch behind. Nothing of it happened: durable
+	// deliveries and parkings are offered again in the same order.
 	if !l.batch.empty() {
 		l.giveBack()
 	}
 
-	if l.send.accepted.Load() > 0 {
-		dst = l.admitAcks(dst)
-	}
-
 	// Dead letters the broker now has, whose debts a tick can forget. Their order among the
-	// deliveries does not matter: a Buried signal moves no mark.
+	// deliveries does not matter: a Buried input moves no mark.
 	if l.returned.count.Load() > 0 {
 		l.carry = l.returned.take(l.carry)
 	}
 
+	var msgIDs []string
+
 	if l.carryHead < len(l.carry) || len(l.queue) > 0 {
-		dst = l.admitDeliveries(dst)
+		dst, msgIDs = l.admitDeliveries(dst)
+	}
+
+	if len(l.liveQueue) > 0 {
+		dst = l.admitLive(dst)
 	}
 
 	if l.send.noticed.Load() > 0 {
 		l.batch.parkings = l.send.takeParkings(l.batch.parkings[:0])
 
 		for i := range l.batch.parkings {
-			dst = append(dst, world.Input{Sender: world.HostIdentity, Body: &l.batch.parkings[i]})
+			dst = append(dst, world.InputItem{
+				Sender:  world.HostIdentity,
+				Body:    &l.batch.parkings[i],
+				Durable: true,
+			})
 		}
 	}
 
-	return dst
+	return dst, msgIDs
 }
 
 func (l *Link) giveBack() {
-	l.send.giveBack(l.batch.acks)
 	l.send.giveBackParkings(l.batch.parkings)
 
 	for _, d := range l.batch.items {
 		d.inputs = 0
 		if d.priorVerdict != 0 && d.verdict == verdictRepeat {
 			d.verdict, d.priorVerdict = d.priorVerdict, 0
-			d.owed, d.dead, d.detail = false, "", ""
+			d.owed, d.owedTick, d.dead, d.detail = false, 0, "", ""
 		}
 	}
 
@@ -165,22 +188,7 @@ func (l *Link) giveBack() {
 	clear(l.pending)
 }
 
-func (l *Link) admitAcks(dst []world.Input) []world.Input {
-	l.batch.acks = l.send.take(l.batch.acks[:0], l.opts.MaxAcksPerTick)
-
-	l.ackBodies = slices.Grow(l.ackBodies[:0], len(l.batch.acks))[:len(l.batch.acks)]
-
-	for i, id := range l.batch.acks {
-		l.ackBodies[i] = world.OutboxAck{ID: id}
-		dst = append(dst, world.Input{Sender: world.HostIdentity, Body: &l.ackBodies[i]})
-	}
-
-	l.count.ackIn.Add(uint64(len(l.batch.acks)))
-
-	return dst
-}
-
-// next returns the next delivery for the tick loop, or nil when none waits.
+// next returns the next durable delivery for the tick loop, or nil when none waits.
 func (l *Link) next() *delivery {
 	if l.carryHead < len(l.carry) {
 		d := l.carry[l.carryHead]
@@ -202,10 +210,12 @@ func (l *Link) next() *delivery {
 	}
 }
 
-func (l *Link) admitDeliveries(dst []world.Input) []world.Input {
-	// The budget is in messages taken. What a tick looks at is bounded too, so that a long run
-	// of repeats cannot hold the tick up.
+func (l *Link) admitDeliveries(dst []world.InputItem) ([]world.InputItem, []string) {
+	// The budget is in durable messages taken. What a tick looks at is bounded too, so that a long
+	// run of repeats cannot hold the tick up.
 	const lookFactor = 4
+
+	var msgIDs []string
 
 	budget, look := l.opts.MaxInboundPerTick, lookFactor*l.opts.MaxInboundPerTick
 	session := l.session.Load()
@@ -236,7 +246,9 @@ func (l *Link) admitDeliveries(dst []world.Input) []world.Input {
 
 			continue
 		case verdictBuried:
-			dst = append(dst, world.Input{Sender: world.HostIdentity, Seq: d.stream, Body: d.buried})
+			dst = append(dst, world.InputItem{
+				Sender: world.HostIdentity, Seq: d.stream, Body: d.buried, Durable: true,
+			})
 			d.inputs++
 			budget--
 
@@ -260,88 +272,121 @@ func (l *Link) admitDeliveries(dst []world.Input) []world.Input {
 		l.pending[d.key] = d.id
 
 		if d.verdict == verdictTake {
-			dst = append(dst, world.Input{Sender: d.sender, Seq: d.stream, Body: d.body})
+			dst = append(dst, world.InputItem{
+				Sender: d.sender, Seq: d.stream, Body: d.body, Durable: true,
+			})
 			d.inputs++
-			l.batch.batch = true
 		}
 
-		dst = append(dst, world.Input{Sender: world.HostIdentity, Seq: d.stream, Body: d.signal})
+		dst = append(dst, world.InputItem{
+			Sender: world.HostIdentity, Seq: d.stream, Body: d.signal, Durable: true,
+		})
 		d.inputs++
+		msgIDs = append(msgIDs, d.brokerID)
 		budget--
 	}
 
-	// The Batch goes last, so that the replies to the deliveries' inputs keep their places.
-	if l.batch.batch {
-		dst = append(dst, world.Input{Sender: world.HostIdentity, Body: &l.batchBody})
+	return dst, msgIDs
+}
+
+func (l *Link) admitLive(dst []world.InputItem) []world.InputItem {
+	budget := l.opts.MaxInboundPerTick
+
+	for budget > 0 {
+		select {
+		case ld := <-l.liveQueue:
+			l.batch.live = append(l.batch.live, ld)
+			dst = append(dst, world.InputItem{Sender: ld.sender, Body: ld.body, Durable: false})
+			budget--
+		default:
+			return dst
+		}
 	}
 
 	return dst
 }
 
-// owes notes, for a repeat, whether Inbox owes its dead letter: the tick that took it lost its
-// command, and the process ended before a tick forgot the debt. The dead letter then goes out
-// again, under the broker ID it had, before the message is acknowledged.
+// owes notes, for a repeat, whether Inbox owes its dead letter.
 func (l *Link) owes(d *delivery) {
 	debt, owed := l.owed[owedID{key: d.key, id: d.id}]
 	if !owed {
 		return
 	}
 
-	d.owed, d.dead = true, DeadReason(debt.Reason)
+	d.owed, d.owedTick, d.dead = true, world.TickNum(debt.Tick), DeadReason(debt.Reason)
 	d.detail = fmt.Sprintf("owed since tick %d of this shard, which took the message and lost its command", debt.Tick)
 }
 
 // settle closes the batch of the tick that just committed.
 func (l *Link) settle(tick world.TickNum, replies []world.Reply) {
-	l.checkAcks()
-
-	cur := replyCursor{replies: replies, at: len(l.batch.acks)}
+	cur := replyCursor{replies: replies}
 	intact := true
-
-	// debts is set when the tick may have changed Inbox.Owed: it took messages whose commands it
-	// lost, or forgot debts.
 	debts := false
+
+	l.settleBuf = l.settleBuf[:0]
 
 	for _, d := range l.batch.items {
 		d.priorVerdict = 0
-		ok, owes := l.settleOne(d, &cur)
+		ok, owes, need := l.settleOne(tick, d, &cur)
 		intact, debts = intact && ok, debts || owes
 
-		l.settled = append(l.settled, settledAt{tick: tick, d: d})
+		l.settleBuf = append(l.settleBuf, settledAt{tick: need, d: d})
 	}
 
-	// The Batch's reply says nothing the deliveries' replies do not: in a tick run again without
-	// its commands it is internal, like theirs.
-	if l.batch.batch {
-		cur.next()
+	for i := range l.batch.live {
+		l.judgeLive(&l.batch.live[i], cur.next())
 	}
 
 	for range l.batch.parkings {
 		if r := cur.next(); r == nil || !r.OK() {
-			l.log.Error().Uint64("tick", uint64(tick)).Msg("the shard refused a Parking signal")
+			l.log.Error().Uint64("tick", uint64(tick)).Msg("the shard refused a Parking input")
 		}
 	}
 
-	l.raiseMarks()
+	l.raiseMarks(tick)
 
-	// The shard refused an Arrived signal, or the host passed other replies than the batch's.
-	// Either way the copy of the marks may be ahead of the state: read the state.
+	// The shard refused an Arrived input, or the host passed other replies than the batch's.
+	// Either way the copy of the marks may be ahead of the state: read the state and hold acks
+	// until this tick is durable.
 	if !intact {
 		l.log.Error().Uint64("tick", uint64(tick)).Int("replies", len(replies)).
 			Msg("the replies to the link's inputs are not the ones expected; reading the marks from state")
 
-		if err := l.loadMarks(l.shard); err != nil {
+		if err := l.loadMarks(l.shard, tick); err != nil {
 			l.log.Error().Err(err).Msg("the marks cannot be read from state")
 		}
 
-		l.markDebts()
+		for i := range l.settleBuf {
+			l.settleBuf[i].tick = tick
+		}
 	} else if debts {
 		l.readDebts()
 	}
 
+	l.acksReady = l.acksReady[:0]
+
+	for _, s := range l.settleBuf {
+		if s.tick <= l.durable {
+			l.acksReady = append(l.acksReady, s)
+		} else {
+			l.settled = append(l.settled, s)
+		}
+	}
+
+	if len(l.acksReady) > 0 {
+		l.acks.push(l.acksReady)
+		clear(l.acksReady)
+		l.acksReady = l.acksReady[:0]
+	}
+
+	clear(l.settleBuf)
+	l.settleBuf = l.settleBuf[:0]
+
 	clear(l.batch.items)
+	clear(l.batch.live)
 	clear(l.batch.parkings)
-	l.batch.acks, l.batch.items, l.batch.batch = l.batch.acks[:0], l.batch.items[:0], false
+	l.batch.items = l.batch.items[:0]
+	l.batch.live = l.batch.live[:0]
 	l.batch.parkings = l.batch.parkings[:0]
 }
 
@@ -362,71 +407,57 @@ func (c *replyCursor) next() *world.Reply {
 	return &c.replies[c.at-1]
 }
 
-// settleOne reads the replies to one delivery's inputs. It reports whether its signal was
-// accepted, and whether the tick may have changed the dead letters Inbox owes because of it.
-func (l *Link) settleOne(d *delivery, cur *replyCursor) (bool, bool) {
-	debts := false
-
+// settleOne reads the replies to one durable delivery's inputs. It reports whether its bookkeeping
+// input was accepted, whether the tick changed Inbox.Owed, and the durable tick required before
+// acknowledging the delivery to JetStream.
+func (l *Link) settleOne(tick world.TickNum, d *delivery, cur *replyCursor) (bool, bool, world.TickNum) {
 	if d.inputs == 2 {
 		l.judge(d, cur.next())
-		debts = d.dead == DeadAborted
 	}
 
 	switch {
 	case d.inputs == 0:
+		if d.verdict == verdictSkip {
+			return true, false, 0
+		}
+
 		if d.verdict == verdictRepeat {
 			l.count.duplicates.Add(1)
 		}
 
-		return true, debts
+		need := l.markTick[d.key]
+		if _, raised := l.pending[d.key]; raised {
+			need = tick
+		}
+
+		if d.owed {
+			need = max(need, d.owedTick)
+		}
+
+		return true, false, need
 	case d.verdict == verdictBuried:
-		debts = true
+		r := cur.next()
+
+		return r != nil && r.OK(), true, tick
 	default:
 		l.count.admitted.Add(1)
+
+		r := cur.next()
+
+		return r != nil && r.OK(), false, tick
 	}
-
-	r := cur.next()
-
-	return r != nil && r.OK(), debts
 }
 
-// readDebts reads Inbox.Owed after a tick that changed it, and marks the batch's deliveries whose
-// dead letters it now records as owed.
+// readDebts reads Inbox.Owed after a tick that changed it.
 func (l *Link) readDebts() {
-	inbox, _ := world.GetSingleton[Inbox](l.shard)
+	inbox := inboxOf(l.shard)
 	if err := l.loadOwed(inbox); err != nil {
 		l.log.Error().Err(err).Msg("the dead letters owed cannot be read from state")
-
-		return
-	}
-
-	l.markDebts()
-}
-
-// markDebts marks the deliveries of the batch whose dead letters Inbox records as owed. One that
-// is not recorded, which a tick that lost its commands always records, is dead-lettered and
-// acknowledged as before the debts existed.
-func (l *Link) markDebts() {
-	for _, d := range l.batch.items {
-		if d.dead == DeadAborted {
-			_, d.owed = l.owed[owedID{key: d.key, id: d.id}]
-		}
-	}
-}
-
-// checkAcks looks at the acknowledgements of the batch after their tick. One that removed
-// nothing is sent again: the message is still in the outbox, and still owed.
-func (l *Link) checkAcks() {
-	for _, id := range l.batch.acks {
-		if _, held := l.unacked[id]; held {
-			l.log.Error().Stringer("id", id).Msg("an outbox acknowledgement removed nothing; sending it again")
-			l.send.giveBack([]world.OutboxID{id})
-		}
 	}
 }
 
 // raiseMarks makes the marks the batch raised the reader's too, now that their tick has committed.
-func (l *Link) raiseMarks() {
+func (l *Link) raiseMarks(tick world.TickNum) {
 	if len(l.pending) == 0 {
 		return
 	}
@@ -435,12 +466,16 @@ func (l *Link) raiseMarks() {
 	maps.Copy(l.marks, l.pending)
 	l.mu.Unlock()
 
+	for k := range l.pending {
+		l.markTick[k] = tick
+	}
+
 	clear(l.pending)
 }
 
-// judge reads the reply to an inbound command. The sender is never told: a reply goes nowhere
-// in this version. A reply that is not ok is logged and counted, and one that says no system
-// saw the command makes the message a dead letter.
+// judge reads the reply to a durable inbound command or input. The sender is never told: a reply
+// goes nowhere in this version. A reply that is not ok is logged and counted, and one that says no
+// reader visited the command makes the message a dead letter.
 func (l *Link) judge(d *delivery, reply *world.Reply) {
 	if reply == nil {
 		return
@@ -455,18 +490,11 @@ func (l *Link) judge(d *delivery, reply *world.Reply) {
 	l.count.notOK.Add(1)
 
 	switch reply.Code {
-	case world.CodeInternal:
-		// The journal ran the tick again without its commands because a system panicked. The
-		// mark moved all the same, and the module recorded the dead letter as owed in the same
-		// tick: see Batch.
-		if errors.Is(reply.Err, world.ErrTickAborted) {
-			d.dead = DeadAborted
-		}
 	case world.CodeUnhandled:
 		d.dead = DeadUnhandled
 	case world.CodeForbidden, world.CodeUnknown:
 		d.dead = DeadRefused
-	case world.CodeOK, world.CodeRejected:
+	case world.CodeOK, world.CodeRejected, world.CodeInternal:
 	}
 
 	if d.dead != "" {
@@ -476,4 +504,23 @@ func (l *Link) judge(d *delivery, reply *world.Reply) {
 	l.log.Warn().Str("from", d.key.sender).Str("type", d.typ).Stringer("id", d.id).
 		Str("code", string(reply.Code)).Str("message", reply.Message).AnErr("cause", reply.Err).
 		Str("dead", string(d.dead)).Msg("a message from another shard was not accepted")
+}
+
+// judgeLive records the outcome of an at-most-once live inbound message. Live messages are never
+// dead-lettered.
+func (l *Link) judgeLive(ld *liveDelivery, reply *world.Reply) {
+	if reply == nil {
+		return
+	}
+
+	if reply.OK() {
+		l.count.liveApplied.Add(1)
+
+		return
+	}
+
+	l.count.notOK.Add(1)
+	l.log.Warn().Str("from", ld.from).Str("type", ld.typ).
+		Str("code", string(reply.Code)).Str("message", reply.Message).AnErr("cause", reply.Err).
+		Msg("a live message from another shard was not accepted")
 }

@@ -36,88 +36,99 @@ const (
 // Stats is a link's counters. The counts start at zero in every process: they say what this
 // process did, not what the shard has done since its genesis.
 type Stats struct {
-	// OutboxDepth is how many posted messages the shard still holds: posted and not yet
-	// acknowledged by a committed OutboxAck. It is exact from Recovered on.
+	// OutboxDepth is how many durable posted messages the shard still holds: posted and not yet
+	// returned from Committed for AckOutbox. It is exact from Recovered on.
 	OutboxDepth int
 	// OutboxOldest is the tick that posted the oldest of them, or zero when there is none, and
 	// OutboxAge how long ago that was in the shard's own time: ticks since, at the tick rate.
 	OutboxOldest world.TickNum
 	OutboxAge    time.Duration
 
-	// Posted counts the messages the link learnt of, from the outboxes in Recovered and from
-	// committed ticks since. Released counts those handed to a publisher, which happens only once
-	// their tick is durable. Published counts the broker's acknowledgements, Republished those
-	// among them the broker called duplicates, and PublishErrors the attempts that failed and
-	// were made again.
+	// Posted counts the durable messages the link learnt of, from the outboxes in Recovered and
+	// from committed ticks since. Released counts those handed to a publisher, which happens only
+	// once their tick's snapshot is durable. Published counts the broker's acknowledgements,
+	// Republished those among them the broker called duplicates, and PublishErrors the attempts
+	// that failed and were made again.
 	Posted        uint64
 	Released      uint64
 	Published     uint64
 	Republished   uint64
 	PublishErrors uint64
-	// Unroutable counts posted messages whose address is not a shard address. They are
+	// Unroutable counts posted durable messages whose address is not a shard address. They are
 	// dead-lettered at the sender and are part of Published.
 	Unroutable uint64
-	// Parked is how many destinations are parked now: the broker refused the oldest message for
-	// each for good, and nothing goes to it until an operator calls Retry or Drop. Dropped counts
-	// the messages operators dropped; they are dead-lettered at the sender and are part of
-	// DeadLetters.
+	// Parked is how many destinations are parked now: the broker refused the oldest durable
+	// message for each for good, and nothing durable goes to it until an operator calls Retry or
+	// Drop. Dropped counts the messages operators dropped; they are dead-lettered at the sender
+	// and are part of DeadLetters.
 	Parked  int
 	Dropped uint64
-	// AcksAdmitted counts the OutboxAcks the link admitted and AcksCommitted the messages they
-	// removed.
-	AcksAdmitted  uint64
+	// AcksCommitted counts the broker-confirmed durable outbox IDs Committed returned for
+	// World.AckOutbox.
 	AcksCommitted uint64
 
-	// Received counts the deliveries the reader took from the broker, a redelivery included.
+	// LiveSent counts at-most-once live messages published on commit, LiveReceived those received
+	// on the live subscription, LiveApplied those whose command or input succeeded, and
+	// LiveDropped live messages dropped (unroutable, malformed, queue full, or publish error).
+	LiveSent     uint64
+	LiveReceived uint64
+	LiveApplied  uint64
+	LiveDropped  uint64
+
+	// Received counts the durable deliveries the reader took from the broker, redeliveries
+	// included.
 	Received uint64
-	// Admitted counts the messages taken: admitted with their mark. Applied counts those among
-	// them whose command a system accepted.
+	// Admitted counts the durable messages taken: admitted with their mark. Applied counts those
+	// among them whose command or input succeeded.
 	Admitted uint64
 	Applied  uint64
-	// Duplicates counts the deliveries of a message at or below its sender's mark.
+	// Duplicates counts the durable deliveries of a message at or below its sender's mark.
 	Duplicates uint64
-	// DeadLetters counts the messages dead-lettered, for any reason.
+	// DeadLetters counts the durable messages dead-lettered, for any reason.
 	DeadLetters uint64
-	// DeadLettersOwed is how many dead letters the shard's Inbox records as owed: messages a tick
-	// took and lost the commands of, whose dead letters a tick has not yet seen accepted. It is
-	// state, read at Recovered and after every tick that changes it.
+	// DeadLettersOwed is how many dead letters the shard's Inbox records as owed. It is state,
+	// read at Recovered and after every tick that changes it.
 	DeadLettersOwed int
 	// RepliesNotOK counts the inbound commands answered with anything but ok.
 	RepliesNotOK uint64
-	// Stale counts the deliveries dropped because their session had ended. They come again.
+	// Stale counts the durable deliveries dropped because their session had ended. They come
+	// again.
 	Stale uint64
-	// BrokerAcks counts the deliveries acknowledged to the broker.
+	// BrokerAcks counts the durable deliveries acknowledged to the broker.
 	BrokerAcks uint64
 	// Sessions counts the reader's sessions: one, plus one for each time it lost its place.
 	Sessions uint64
-	// Queued is how many deliveries wait for the tick loop.
+	// Queued is how many durable deliveries wait for the tick loop.
 	Queued int
 }
 
 // counters is the link's counters, written from several goroutines.
 type counters struct {
-	depth      atomic.Int64
-	oldest     atomic.Uint64
-	tick       atomic.Uint64
-	posted     atomic.Uint64
-	released   atomic.Uint64
-	published  atomic.Uint64
-	republish  atomic.Uint64
-	pubErrors  atomic.Uint64
-	unroutable atomic.Uint64
-	ackIn      atomic.Uint64
-	ackDone    atomic.Uint64
-	received   atomic.Uint64
-	admitted   atomic.Uint64
-	applied    atomic.Uint64
-	duplicates atomic.Uint64
-	dead       atomic.Uint64
-	notOK      atomic.Uint64
-	stale      atomic.Uint64
-	brokerAcks atomic.Uint64
-	sessions   atomic.Uint64
-	owed       atomic.Int64
-	dropped    atomic.Uint64
+	depth        atomic.Int64
+	oldest       atomic.Uint64
+	tick         atomic.Uint64
+	posted       atomic.Uint64
+	released     atomic.Uint64
+	published    atomic.Uint64
+	republish    atomic.Uint64
+	pubErrors    atomic.Uint64
+	unroutable   atomic.Uint64
+	ackDone      atomic.Uint64
+	liveSent     atomic.Uint64
+	liveReceived atomic.Uint64
+	liveApplied  atomic.Uint64
+	liveDropped  atomic.Uint64
+	received     atomic.Uint64
+	admitted     atomic.Uint64
+	applied      atomic.Uint64
+	duplicates   atomic.Uint64
+	dead         atomic.Uint64
+	notOK        atomic.Uint64
+	stale        atomic.Uint64
+	brokerAcks   atomic.Uint64
+	sessions     atomic.Uint64
+	owed         atomic.Int64
+	dropped      atomic.Uint64
 }
 
 // Stats returns the link's counters. It may be called from any goroutine.
@@ -136,8 +147,11 @@ func (l *Link) Stats() Stats {
 		Unroutable:      c.unroutable.Load(),
 		Parked:          int(l.send.stalled.Load()),
 		Dropped:         c.dropped.Load(),
-		AcksAdmitted:    c.ackIn.Load(),
 		AcksCommitted:   c.ackDone.Load(),
+		LiveSent:        c.liveSent.Load(),
+		LiveReceived:    c.liveReceived.Load(),
+		LiveApplied:     c.liveApplied.Load(),
+		LiveDropped:     c.liveDropped.Load(),
 		Received:        c.received.Load(),
 		Admitted:        c.admitted.Load(),
 		Applied:         c.applied.Load(),
@@ -195,7 +209,7 @@ func (l *Link) register() error {
 		"Destinations whose oldest message the broker refused for good, waiting for an operator.")
 	published := counter(metricPublished, "{message}", "Posted messages the broker accepted.")
 	retries := counter(metricPublishRetry, "{attempt}", "Publish attempts that failed and were made again.")
-	applied := counter(metricInboxApplied, "{message}", "Messages from other shards a system accepted.")
+	applied := counter(metricInboxApplied, "{message}", "Messages from other shards game code accepted.")
 	dups := counter(metricInboxDups, "{message}", "Deliveries of a message that was already taken.")
 	dead := counter(metricInboxDead, "{message}", "Messages dead-lettered instead of applied.")
 	owed := gauge(metricInboxOwed, "{message}",

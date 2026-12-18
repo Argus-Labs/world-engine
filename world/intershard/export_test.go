@@ -10,12 +10,15 @@ const ConsumerName = consumerName
 
 // The field numbers of the envelope, for tests that write envelopes no link would.
 const (
-	EnvFrom    = envFrom
-	EnvTo      = envTo
-	EnvHistory = envHistory
-	EnvTick    = envTick
-	EnvType    = envType
-	EnvBody    = envBody
+	EnvFrom        = envFrom
+	EnvTo          = envTo
+	EnvHistory     = envHistory
+	EnvStreamEpoch = envStreamEpoch
+	EnvTick        = envTick
+	EnvSeq         = envSeq
+	EnvType        = envType
+	EnvBody        = envBody
+	EnvLive        = envLive
 )
 
 // Kill stops the link where it is, as the end of its process does: its goroutines stop, and
@@ -24,6 +27,11 @@ func (l *Link) Kill(ctx context.Context) error {
 	if l.unregister != nil {
 		_ = l.unregister.Unregister()
 		l.unregister = nil
+	}
+
+	if l.liveSub != nil {
+		_ = l.liveSub.Unsubscribe()
+		l.liveSub = nil
 	}
 
 	if l.workCancel == nil {
@@ -50,8 +58,7 @@ func (l *Link) PublishAtCommit() {
 	l.releaseAtCommit = true
 }
 
-// AcksWaiting returns how many published messages wait to be acknowledged out of the outbox by a
-// tick.
+// AcksWaiting returns how many published messages wait to be returned by Committed for AckOutbox.
 func (l *Link) AcksWaiting() int {
 	return int(l.send.accepted.Load())
 }

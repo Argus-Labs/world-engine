@@ -2,6 +2,7 @@ package intershard_test
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strconv"
 	"testing"
@@ -25,22 +26,39 @@ type ghost struct {
 	to      *node
 	addr    world.Address
 	history uint64
+	epoch   uint64
 }
 
 func newGhost(t *testing.T, js jetstream.JetStream, to *node) *ghost {
 	t.Helper()
 
-	return &ghost{t: t, js: js, to: to, addr: "world.ghost", history: 77}
+	return &ghost{t: t, js: js, to: to, addr: "world.ghost", history: 77, epoch: 1}
 }
 
-// envelope returns the bytes of an envelope, written field by field.
+// envelope returns the bytes of a durable envelope, written field by field.
 func (g *ghost) envelope(from, to world.Address, tick uint64, typ string, body []byte) []byte {
 	var b []byte
 
 	b = wire.AppendString(b, intershard.EnvFrom, from)
 	b = wire.AppendString(b, intershard.EnvTo, to)
 	b = wire.AppendFixed64(b, intershard.EnvHistory, g.history)
+	b = wire.AppendUint(b, intershard.EnvStreamEpoch, g.epoch)
 	b = wire.AppendUint(b, intershard.EnvTick, tick)
+	b = wire.AppendString(b, intershard.EnvType, typ)
+
+	b, start := wire.BeginMessage(b, intershard.EnvBody)
+	b = append(b, body...)
+
+	return wire.EndField(b, intershard.EnvBody, start)
+}
+
+// liveEnvelope returns the bytes of a live envelope, which must be rejected on a durable stream.
+func (g *ghost) liveEnvelope(from, to world.Address, typ string, body []byte) []byte {
+	var b []byte
+
+	b = wire.AppendString(b, intershard.EnvFrom, from)
+	b = wire.AppendString(b, intershard.EnvTo, to)
+	b = wire.AppendBool(b, intershard.EnvLive, true)
 	b = wire.AppendString(b, intershard.EnvType, typ)
 
 	b, start := wire.BeginMessage(b, intershard.EnvBody)
@@ -106,34 +124,33 @@ func deadLetters(t *testing.T, js jetstream.JetStream, n *node) []intershard.Dea
 func marks(t *testing.T, n *node) map[string]world.OutboxID {
 	t.Helper()
 
-	inbox, ok := world.GetSingleton[intershard.Inbox](n.shard)
-	require.True(t, ok)
+	inbox := readVar[intershard.Inbox](t, n.shard, "isc.Inbox")
 
-	out := make(map[string]world.OutboxID)
-	for key, mark := range inbox.Marks.All() {
+	out := make(map[string]world.OutboxID, len(inbox.Marks))
+	for key, mark := range inbox.Marks {
 		out[key] = mark.ID()
 	}
 
 	return out
 }
 
-// owed returns the keys of the dead letters a node's Inbox records as owed.
+// owed returns the sorted keys of the dead letters a node's Inbox records as owed.
 func owed(t *testing.T, n *node) []string {
 	t.Helper()
 
-	inbox, ok := world.GetSingleton[intershard.Inbox](n.shard)
-	require.True(t, ok)
+	inbox := readVar[intershard.Inbox](t, n.shard, "isc.Inbox")
 
-	return slices.Sorted(inbox.Owed.Keys())
+	return slices.Sorted(maps.Keys(inbox.Owed))
 }
 
-// owedKeys returns the keys Inbox gives the dead letters of messages first to first+count-1 of
-// one tick of a sender.
-func owedKeys(sender *node, tick uint64, count uint32) []string {
+// owedKeys returns the broker IDs for messages 0..count-1 posted by sender in (epoch, tick).
+func owedKeys(sender *node, epoch, tick uint64, count uint32) []string {
 	keys := make([]string, 0, count)
 
 	for seq := range count {
-		keys = append(keys, markKey(sender.addr, sender.history)+"/"+strconv.FormatUint(tick, 10)+"/"+
+		keys = append(keys, markKey(sender.addr, sender.history)+"/"+
+			strconv.FormatUint(epoch, 10)+"/"+
+			strconv.FormatUint(tick, 10)+"/"+
 			strconv.FormatUint(uint64(seq), 10))
 	}
 
@@ -151,6 +168,12 @@ func drained(t *testing.T, js jetstream.JetStream, n *node) {
 	}, "the inbox stream to drain", n)
 }
 
+// Receipt is an event of the receiver, for the test of a message that names a type which is
+// neither a command nor an input.
+type Receipt struct {
+	N uint64
+}
+
 // TestDeadLetters sends a receiver everything it cannot apply, and then something it can.
 func TestDeadLetters(t *testing.T) {
 	t.Parallel()
@@ -159,7 +182,14 @@ func TestDeadLetters(t *testing.T) {
 	js := b.admin(t)
 
 	// The receiver takes East. It also declares an event, which a message may name by mistake.
-	west := newNode(t, b, "world.west", mail{west: true, extra: []world.Part{world.Event[Receipt]()}}).start()
+	west := newNode(t, b, "world.west", mail{
+		west: true,
+		setup: func(reg *world.Registry) func(*world.Context) {
+			_ = world.NewEvent[Receipt](reg, "mail.Receipt")
+
+			return nil
+		},
+	}).start()
 	await(t, func() bool { return west.link.Stats().Sessions > 0 }, "west's first session")
 	west.step()
 
@@ -172,8 +202,10 @@ func TestDeadLetters(t *testing.T) {
 	g.send(3, "mail.Send", nil)
 	g.send(4, "mail.East", []byte{0x08, 0xff})
 
-	// Three that name no sender and ID that can be trusted: no mark moves.
+	// Four that name no sender and ID that can be trusted (including a live envelope placed on
+	// the durable stream): no mark moves.
 	g.publish([]byte{0xff, 0xff, 0xff})
+	g.publish(g.liveEnvelope(g.addr, west.addr, "mail.East", g.east(1)))
 	g.publish(g.envelope("world.other", west.addr, 90, "mail.East", g.east(1)))
 	g.publish(g.envelope(g.addr, "world.elsewhere", 91, "mail.East", g.east(1)))
 
@@ -185,64 +217,63 @@ func TestDeadLetters(t *testing.T) {
 
 	require.Equal(t, []intershard.DeadReason{
 		intershard.DeadUnknownType, intershard.DeadNotCommand, intershard.DeadForbidden, intershard.DeadUndecodable,
-		intershard.DeadMalformed, intershard.DeadSender, intershard.DeadMisrouted,
+		intershard.DeadMalformed, intershard.DeadMalformed, intershard.DeadSender, intershard.DeadMisrouted,
 	}, deadLetters(t, js, west))
 
 	stats := west.link.Stats()
-	require.Equal(t, uint64(9), stats.Received)
-	require.Equal(t, uint64(7), stats.DeadLetters)
+	require.Equal(t, uint64(10), stats.Received)
+	require.Equal(t, uint64(8), stats.DeadLetters)
 	require.Equal(t, uint64(5), stats.Admitted, "four marks alone and one message")
 	require.Equal(t, uint64(1), stats.Applied)
 	require.Equal(t, uint64(1), stats.Duplicates)
 	require.Zero(t, stats.RepliesNotOK, "nothing that cannot be applied reached the shard as a command")
 
-	// Only the one good message reached a system.
-	got, _ := west.ledger().Got.Get(string(g.addr))
+	// Only the one good message reached Update.
+	got := west.ledger().Got[string(g.addr)]
 	require.Equal(t, uint64(1), got.Count)
 	require.Equal(t, uint64(1), got.Last)
 
 	// The ghost's mark is at the last ID taken. The sender another envelope claimed to be from
 	// has no mark at all: a forged envelope cannot suppress someone else's messages.
-	require.Equal(t, map[string]world.OutboxID{key: {Tick: 5}}, marks(t, west))
+	require.Equal(t, map[string]world.OutboxID{key: {Epoch: 1, Tick: 5}}, marks(t, west))
 
-	// Two more, and a crash after the tick that passed them was durable and before either was
-	// acknowledged: both are delivered again.
+	// A mark-only dead letter whose tick became durable before ack is redelivered after crash
+	// and recognized as a repeat (not dead-lettered twice). A malformed message queued before
+	// crash has no mark and is dead-lettered again after restart.
 	g.send(6, "mail.Nothing", nil)
-	g.publish([]byte{0xff})
-	await(t, func() bool { return west.link.Stats().Queued == 2 }, "the two to be queued")
+	await(t, func() bool { return west.link.Stats().Queued == 1 }, "mark-only dead letter to be queued")
 
 	west.tick()
 	west.sync()
-	west.crash(machineCrash)
+
+	// Publish a malformed message that gets examined into the queue right before crash (unacked).
+	g.publish([]byte{0xff})
+	await(t, func() bool { return west.link.Stats().Queued == 1 }, "malformed message to be queued")
+
+	west.crash()
 	west.start()
 
 	drained(t, js, west)
 
-	// The one the mark had passed is a repeat: nobody looks at it again, and it is not
-	// dead-lettered twice. The one with no ID cannot be recognised and is.
 	stats = west.link.Stats()
 	require.Equal(t, uint64(2), stats.Received)
 	require.Equal(t, uint64(1), stats.Duplicates)
 	require.Equal(t, uint64(1), stats.DeadLetters)
-	require.Equal(t, map[string]world.OutboxID{key: {Tick: 6}}, marks(t, west))
+	require.Equal(t, map[string]world.OutboxID{key: {Epoch: 1, Tick: 6}}, marks(t, west))
 
 	reasons := deadLetters(t, js, west)
-	require.Len(t, reasons, 10)
+	require.Len(t, reasons, 11)
 	require.Equal(
 		t,
 		[]intershard.DeadReason{intershard.DeadUnknownType, intershard.DeadMalformed, intershard.DeadMalformed},
-		reasons[7:],
+		reasons[8:],
 	)
 }
 
-// Receipt is an event of the receiver, for the test of a message that names a type which is
-// not a command.
-type Receipt struct {
-	N uint64
-}
-
-// TestPoisonMessage is window W6: a message that makes its tick panic is never applied and never
-// delivered again, and neither are the messages that shared its tick.
+// TestPoisonMessage is window W6 in v3: a message that makes its tick panic halts the world,
+// records its admitted durable msgIDs in halt.json, and on restart Recovered(..., poisoned)
+// dead-letters those messages with DeadPanicked and advances Inbox.Marks without running the
+// fatal command. Messages behind it flow through cleanly.
 func TestPoisonMessage(t *testing.T) {
 	t.Parallel()
 
@@ -251,45 +282,49 @@ func TestPoisonMessage(t *testing.T) {
 	p := newPair(t, func(_, west *node) { west.mail.poison = poison })
 
 	// Three messages in one tick of west: nonces 500, 501 and 502. The middle one is the poison.
-	p.arrive(t, 3, poison-1)
+	postedTick := p.arrive(t, 3, poison-1)
 
-	aborts := 0
+	beforeTick := p.west.shard.TickNum()
 
-	res := p.west.step()
-	p.west.sync()
-	p.west.durable()
+	_, err := p.west.tryTick()
+	require.ErrorIs(t, err, world.ErrTickPanicked)
+	require.Error(t, p.west.shard.Halted())
+	require.Equal(t, beforeTick, p.west.shard.TickNum(), "a panicked tick must not advance TickNum")
+	require.Zero(t, p.west.link.Stats().BrokerAcks, "a panicked tick must not ack JetStream")
+	require.Equal(t, uint64(3), p.inbox(t).Msgs)
 
-	for _, reply := range res.Replies {
-		if _, shard := reply.Sender.Address(); shard && reply.Code == world.CodeInternal {
-			aborts++
-		}
-	}
+	// halt.json recorded the three admitted durable broker IDs against the last durable snapshot.
+	snapTick := p.west.writer.durableTick()
+	rec, halted := p.west.store.checkHalt(snapTick)
+	require.True(t, halted)
+	require.Equal(t, owedKeys(p.east, p.east.streamEpoch, uint64(postedTick), 3), rec.LinkMsgIDs)
 
-	require.Equal(t, 3, aborts, "the journal ran the tick again without its three commands")
-	require.Zero(t, p.west.gotFrom(p.east).Count, "a command of the aborted tick was applied")
-
-	key := markKey(p.east.addr, p.east.history)
-	require.Contains(t, marks(t, p.west), key, "the marks did not move with the retried tick")
-
-	// The retried tick itself recorded the three dead letters as owed, beside the marks.
-	posted := uint64(p.east.shard.TickNum())
-	require.Equal(t, owedKeys(p.east, posted, 3), owed(t, p.west))
+	// Restart west: Recovered receives poisoned from halt.json, dead-letters all three with
+	// DeadPanicked, and advances Inbox.Marks without re-running the fatal command.
+	p.west.crash()
+	p.west.start()
 
 	drained(t, p.js, p.west)
 
 	require.Equal(
 		t,
-		[]intershard.DeadReason{intershard.DeadAborted, intershard.DeadAborted, intershard.DeadAborted},
+		[]intershard.DeadReason{intershard.DeadPanicked, intershard.DeadPanicked, intershard.DeadPanicked},
 		deadLetters(t, p.js, p.west),
 	)
-	pump(t, func() bool { return len(owed(t, p.west)) == 0 }, "the debts to be forgotten", p.west)
+	require.Zero(t, p.west.gotFrom(p.east).Count)
+
+	key := markKey(p.east.addr, p.east.history)
+	require.Equal(t, world.OutboxID{Epoch: p.east.streamEpoch, Tick: postedTick, Seq: 2}, marks(t, p.west)[key])
+
+	// Once a post-recovery snapshot finishes, halt.json is cleared.
+	_, stillHalted := p.west.store.checkHalt(snapTick)
+	require.False(t, stillHalted)
 
 	stats := p.west.link.Stats()
 	require.Equal(t, uint64(3), stats.DeadLetters)
-	require.Zero(t, stats.DeadLettersOwed)
-	require.Equal(t, uint64(3), stats.RepliesNotOK)
 	require.Equal(t, uint64(3), stats.Admitted)
 	require.Zero(t, stats.Applied)
+	require.Equal(t, uint64(3), stats.BrokerAcks)
 
 	// The sender's next message is applied: the poison did not block the queue behind it.
 	p.post(t, 1, 900)
@@ -300,9 +335,9 @@ func TestPoisonMessage(t *testing.T) {
 
 	drained(t, p.js, p.west)
 
-	// Nothing comes back after a restart, from the stream or from the log.
+	// Nothing comes back after another restart.
 	p.west.sync()
-	p.west.crash(machineCrash)
+	p.west.crash()
 	p.west.start()
 
 	for range 20 {
@@ -316,114 +351,131 @@ func TestPoisonMessage(t *testing.T) {
 	require.Len(t, deadLetters(t, p.js, p.west), 3)
 }
 
-// TestPoisonMessageIsNotRedeliveredForEver crashes the receiver between the poison tick becoming
-// durable and anything being told to the broker. The messages come again, are found below the
-// mark and are not offered to the shard again: the mark, which is state, is what stops the loop.
-// Their dead letters, which the poison tick recorded as owed, go out in the next life.
-func TestPoisonMessageIsNotRedeliveredForEver(t *testing.T) {
+// TestPoisonCrashBeforePostRecoverySnapshot verifies that if the receiver crashes again after
+// restarting with poisoned IDs (before its post-recovery snapshot completes), halt.json remains
+// intact so the next restart still dead-letters the poisoned messages without running the fatal
+// command and deduplicates the dead letters in JetStream.
+func TestPoisonCrashBeforePostRecoverySnapshot(t *testing.T) {
 	t.Parallel()
 
 	const poison = 501
 
-	for _, kind := range []crashKind{machineCrash, processCrash} {
-		t.Run(kind.String(), func(t *testing.T) {
-			t.Parallel()
+	p := newPair(t, func(_, west *node) { west.mail.poison = poison })
 
-			p := newPair(t, func(_, west *node) { west.mail.poison = poison })
+	p.arrive(t, 3, poison-1)
 
-			p.arrive(t, 3, poison-1)
-			p.west.tick()
-			p.west.sync()
+	_, err := p.west.tryTick()
+	require.ErrorIs(t, err, world.ErrTickPanicked)
 
-			require.Zero(t, p.west.link.Stats().BrokerAcks)
-			require.Equal(t, uint64(3), p.inbox(t).Msgs)
-			require.Len(t, owed(t, p.west), 3)
+	// First restart: hold snapshots so the mark-only tick never becomes durable before crashing.
+	p.west.crash()
+	p.west.start()
+	await(t, func() bool { return p.west.link.Stats().Queued == 3 }, "redelivered poisoned messages")
 
-			p.west.crash(kind)
-			p.west.start()
+	p.west.writer.hold()
+	res := p.west.step()
+	require.True(t, res.SnapshotNeeded, "mark-only Arrived for poisoned messages must require snapshot")
+	p.west.writer.waitBlocked()
+	require.Zero(t, p.west.link.Stats().BrokerAcks)
 
-			require.Equal(t, 3, p.west.link.Stats().DeadLettersOwed, "the debts are state")
+	// Crash before snapshot finishes: halt.json was NOT cleared, and JetStream still holds all 3.
+	p.west.crash()
+	p.west.start()
 
-			drained(t, p.js, p.west)
+	drained(t, p.js, p.west)
 
-			stats := p.west.link.Stats()
-			require.Equal(t, uint64(3), stats.Duplicates)
-			require.Zero(t, stats.Admitted, "a message of the poison tick was offered to the shard again")
-			require.Zero(t, p.west.gotFrom(p.east).Count)
-
-			require.Equal(
-				t,
-				[]intershard.DeadReason{intershard.DeadAborted, intershard.DeadAborted, intershard.DeadAborted},
-				deadLetters(t, p.js, p.west),
-			)
-			require.Empty(t, owed(t, p.west))
-			require.Zero(t, p.west.link.Stats().DeadLettersOwed)
-		})
-	}
+	require.Zero(t, p.west.gotFrom(p.east).Count)
+	require.Equal(
+		t,
+		[]intershard.DeadReason{intershard.DeadPanicked, intershard.DeadPanicked, intershard.DeadPanicked},
+		deadLetters(t, p.js, p.west),
+	)
 }
 
-// TestOwedDeadLettersAfterTheBrokerHasThem crashes the receiver after the dead letters of a poison
-// tick are in the broker and before the tick that forgets their debts is durable. A crash that
-// loses that tick finds the debts again and publishes the same dead letters under the same broker
-// IDs, which the broker drops as duplicates; one that keeps it finds no debt, and the messages are
-// plain repeats. Either way there are three dead letters, once each, and nothing owed.
-func TestOwedDeadLettersAfterTheBrokerHasThem(t *testing.T) {
+// TestOwedDeadLettersRecovery verifies that an Inbox containing owed dead letters (from a
+// restored snapshot) publishes those dead letters when repeats arrive, admits Buried inputs to
+// clear Inbox.Owed, and holds the JetStream ack until the Buried tick is durable.
+func TestOwedDeadLettersRecovery(t *testing.T) {
 	t.Parallel()
 
-	const poison = 501
+	p := newPair(t, nil)
 
-	for _, kind := range []crashKind{machineCrash, processCrash} {
-		t.Run(kind.String(), func(t *testing.T) {
-			t.Parallel()
+	postedTick := p.arrive(t, 2, 100)
+	keys := owedKeys(p.east, p.east.streamEpoch, uint64(postedTick), 2)
+	mKey := markKey(p.east.addr, p.east.history)
 
-			p := newPair(t, func(_, west *node) { west.mail.poison = poison })
+	// Simulate a snapshot where Inbox.Marks already passed the two messages and Inbox.Owed records
+	// their dead letters as owed.
+	require.NoError(t, p.west.shard.Do(func(*world.Context) {
+		g, ok := p.west.shard.Game().(*mailGame)
+		require.True(t, ok)
 
-			p.arrive(t, 3, poison-1)
-			p.west.tick()
-			p.west.sync()
-			p.west.durable()
+		inbox := g.isc.Inbox.Mut()
+		if inbox.Marks == nil {
+			inbox.Marks = make(map[string]intershard.Mark)
+		}
 
-			// The dead letters are in the broker, and the link hands their deliveries back to the
-			// tick loop: the messages stay in the stream until the debts are forgotten durably.
-			await(t, func() bool { return p.west.link.Returned() == 3 }, "the three dead letters")
-			require.Len(t, deadLetters(t, p.js, p.west), 3)
-			require.Equal(t, uint64(3), p.inbox(t).Msgs)
+		if inbox.Owed == nil {
+			inbox.Owed = make(map[string]intershard.Debt)
+		}
 
-			// The tick that forgets the debts is written and not synced.
-			p.west.storage.hold()
+		inbox.Marks[mKey] = intershard.Mark{
+			Epoch: p.east.streamEpoch, Tick: uint64(postedTick), Seq: 1,
+		}
 
-			res := p.west.tick()
-			p.west.storage.waitBlocked()
-			p.west.durable()
-
-			require.Len(t, res.Replies, 3, "a Buried signal for each")
-			require.Empty(t, owed(t, p.west))
-			require.Zero(t, p.west.link.Stats().BrokerAcks)
-
-			p.west.crash(kind)
-			p.west.start()
-
-			if kind == machineCrash {
-				require.Len(t, owed(t, p.west), 3, "the tick that forgot the debts was lost")
-			} else {
-				require.Empty(t, owed(t, p.west), "the tick that forgot the debts was kept")
+		for _, k := range keys {
+			inbox.Owed[k] = intershard.Debt{
+				Reason: string(intershard.DeadPanicked),
+				Tick:   uint64(p.west.shard.TickNum()),
 			}
+		}
+	}))
+	p.west.snapshotNow()
+	p.west.crash()
+	p.west.start()
 
-			drained(t, p.js, p.west)
+	require.Equal(t, 2, p.west.link.Stats().DeadLettersOwed)
 
-			require.Equal(
-				t,
-				[]intershard.DeadReason{intershard.DeadAborted, intershard.DeadAborted, intershard.DeadAborted},
-				deadLetters(t, p.js, p.west),
-			)
-			require.Empty(t, owed(t, p.west))
-			require.Zero(t, p.west.link.Stats().Admitted)
-			require.Zero(t, p.west.gotFrom(p.east).Count)
-		})
-	}
+	// Run one tick to recognize repeats and trigger the acknowledger to bury owed dead letters.
+	await(t, func() bool { return p.west.link.Stats().Queued == 2 }, "redeliveries queued")
+	p.west.step()
+
+	// Dead letters are published to JetStream, and the deliveries return to the tick loop as
+	// verdictBuried while still unacked in the inbox stream.
+	await(t, func() bool { return p.west.link.Returned() == 2 }, "the two owed dead letters")
+	require.Equal(
+		t,
+		[]intershard.DeadReason{intershard.DeadPanicked, intershard.DeadPanicked},
+		deadLetters(t, p.js, p.west),
+	)
+	require.Equal(t, uint64(2), p.inbox(t).Msgs, "inbox messages wait for durable Buried")
+
+	// Hold snapshot on the Buried tick and verify ack waits for durability.
+	p.west.writer.hold()
+	res := p.west.step()
+	require.True(t, res.SnapshotNeeded)
+	p.west.writer.waitBlocked()
+	require.Empty(t, owed(t, p.west))
+	require.Zero(t, p.west.link.Stats().BrokerAcks)
+
+	// Crash before the Buried tick's snapshot completes: debts survive and converge cleanly.
+	p.west.crash()
+	p.west.start()
+	require.Equal(t, keys, owed(t, p.west))
+
+	drained(t, p.js, p.west)
+
+	require.Empty(t, owed(t, p.west))
+	require.Zero(t, p.west.link.Stats().DeadLettersOwed)
+	require.Equal(
+		t,
+		[]intershard.DeadReason{intershard.DeadPanicked, intershard.DeadPanicked},
+		deadLetters(t, p.js, p.west),
+	)
+	require.Zero(t, p.west.gotFrom(p.east).Count)
 }
 
-// TestInboundRepliesThatAreNotOK covers the replies a system or the shard gives an inbound
+// TestInboundRepliesThatAreNotOK covers the replies Update or the shard gives an inbound
 // command: none goes back to the sender.
 func TestInboundRepliesThatAreNotOK(t *testing.T) {
 	t.Parallel()
@@ -457,7 +509,7 @@ func TestInboundRepliesThatAreNotOK(t *testing.T) {
 		p.post(t, 3, 100)
 		drainedPair(t, p)
 
-		// A rejection is the system's answer, not a failure to deliver: no dead letter.
+		// A rejection is the game's answer, not a failure to deliver: no dead letter.
 		require.Empty(t, deadLetters(t, p.js, p.west))
 
 		stats := p.west.link.Stats()

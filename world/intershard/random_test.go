@@ -41,18 +41,16 @@ func seedCount(t *testing.T, ordinary int) int {
 	return n
 }
 
-// runChaos drives two shards through a seeded schedule of ticks, posts, withheld syncs, pauses
-// and crashes, and then lets everything settle. The schedule is the seed's; when the link's
-// goroutines and the broker act between its steps is not, so every run of a seed is another
-// interleaving of the same schedule, and the invariant has to hold in all of them:
+// runChaos drives two shards through a seeded schedule of ticks, posts, withheld snapshots,
+// pauses and crashes, and then lets everything settle. The invariant has to hold in every
+// interleaving:
 //
-//	every message posted in the history that survived was applied exactly once, in order, and
-//	the outboxes drain.
+//	every durable message posted in the history that survived was applied exactly once, in order,
+//	and the outboxes drain.
 //
 // The kill points are the steps of the schedule. A crash can follow a tick whose durability was
 // never reported (W1, W3), a report after which the publishers and the acknowledger had time to
-// work or had none (W2, W4), and a stretch of ticks the storage had not synced, which a machine
-// crash takes back and a process crash keeps.
+// work or had none (W2, W4), and a stretch of ticks whose snapshot was held and abandoned.
 func runChaos(t *testing.T, seed uint64, east, west *node, c chaos) {
 	t.Helper()
 
@@ -69,7 +67,7 @@ func runChaos(t *testing.T, seed uint64, east, west *node, c chaos) {
 
 		switch x := r.IntN(100); {
 		case x < 55:
-			var in []world.Input
+			var in []world.InputItem
 
 			if slices.Contains(c.posts, n) && r.IntN(2) == 0 {
 				count := 1 + r.Uint32N(3)
@@ -85,11 +83,11 @@ func runChaos(t *testing.T, seed uint64, east, west *node, c chaos) {
 				n.durable()
 			}
 		case x < 63:
-			n.storage.hold()
+			n.writer.hold()
 		case x < 73:
-			n.storage.release()
+			n.writer.release()
 		case x < 80:
-			if !n.storage.isHeld() {
+			if !n.writer.isHeld() {
 				n.sync()
 				n.durable()
 			}
@@ -98,13 +96,7 @@ func runChaos(t *testing.T, seed uint64, east, west *node, c chaos) {
 			time.Sleep(time.Duration(r.IntN(2000)) * time.Microsecond)
 		case x < 99:
 			victim := c.crashes[r.IntN(len(c.crashes))]
-
-			kind := machineCrash
-			if r.IntN(2) == 0 {
-				kind = processCrash
-			}
-
-			victim.crash(kind)
+			victim.crash()
 			victim.start()
 
 			crashes++
@@ -115,8 +107,8 @@ func runChaos(t *testing.T, seed uint64, east, west *node, c chaos) {
 		}
 	}
 
-	east.storage.release()
-	west.storage.release()
+	east.writer.release()
+	west.writer.release()
 
 	pump(t, func() bool { return settled(t, js, east, west) && settled(t, js, west, east) },
 		fmt.Sprintf("seed %d to settle after %d crashes", seed, crashes), east, west)
@@ -133,11 +125,10 @@ func runChaos(t *testing.T, seed uint64, east, west *node, c chaos) {
 		seed, crashes, west.gotFrom(east).Count, east.gotFrom(west).Count)
 }
 
-// chaosPair returns two shards set up to make the windows likely: snapshots every few ticks, so
-// that recoveries start from snapshots taken after messages were applied; a duplicate window
-// that has usually passed, so that republished messages are stored again; a small budget, so
-// that a tick takes part of what waits; and a short patience at the broker, so that readers
-// lose their place.
+// chaosPair returns two shards set up to make the windows likely: periodic snapshots every few
+// ticks; a duplicate window that has usually passed, so that republished messages are stored
+// again; a small budget, so that a tick takes part of what waits; and a short patience at the
+// broker, so that readers lose their place.
 func chaosPair(t *testing.T) (*node, *node) {
 	t.Helper()
 
@@ -181,8 +172,8 @@ func TestRandomReceiverCrashes(t *testing.T) {
 	}
 }
 
-// TestRandomCrashes is exit criterion 6: both shards post, and both crash, so a recovery replays
-// acknowledgements out of the outbox as well as messages into the shard.
+// TestRandomCrashes is exit criterion 6: both shards post, and both crash across snapshot
+// restores with bumped stream epochs.
 func TestRandomCrashes(t *testing.T) {
 	t.Parallel()
 

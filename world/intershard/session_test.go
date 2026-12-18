@@ -3,7 +3,6 @@ package intershard_test
 import (
 	"context"
 	"math/rand/v2"
-	"slices"
 	"testing"
 	"time"
 
@@ -15,7 +14,7 @@ import (
 
 // traffic steps both nodes for a number of ticks, each posting to the other now and then.
 func traffic(r *rand.Rand, nonce *uint64, ticks int, a, b *node) {
-	post := func(from, to *node) []world.Input {
+	post := func(from, to *node) []world.InputItem {
 		if r.IntN(3) != 0 {
 			return nil
 		}
@@ -24,7 +23,7 @@ func traffic(r *rand.Rand, nonce *uint64, ticks int, a, b *node) {
 		in := from.send(to, count, *nonce)
 		*nonce += uint64(count)
 
-		return []world.Input{in}
+		return []world.InputItem{in}
 	}
 
 	for range ticks {
@@ -163,7 +162,7 @@ func TestRedeliveryMakesTheReaderStartOver(t *testing.T) {
 	})
 
 	// West applies and never becomes durable, so it acknowledges nothing.
-	p.west.storage.hold()
+	p.west.writer.hold()
 
 	r := rand.New(rand.NewPCG(7, 7))
 	nonce := uint64(1)
@@ -178,7 +177,7 @@ func TestRedeliveryMakesTheReaderStartOver(t *testing.T) {
 
 	require.Zero(t, p.west.link.Stats().BrokerAcks)
 
-	p.west.storage.release()
+	p.west.writer.release()
 	p.settle(t)
 
 	stats := p.west.link.Stats()
@@ -206,45 +205,30 @@ func TestStaleDeliveriesAreDropped(t *testing.T) {
 	require.Equal(t, uint64(2), p.inbox(t).Msgs, "a dropped delivery was acknowledged")
 }
 
-// TestBatchOfATickThatNeverCommittedIsOfferedAgain covers a halt: Admit, and then no Committed.
+// TestBatchOfATickThatNeverCommittedIsOfferedAgain covers a tick that did not commit: Admit,
+// and then no Committed. Durable deliveries and their broker IDs are offered again in order.
 func TestBatchOfATickThatNeverCommittedIsOfferedAgain(t *testing.T) {
 	t.Parallel()
 
 	p := newPair(t, nil)
 
-	// East has five acknowledgements to admit, and west five messages.
 	p.post(t, 5, 100)
 	p.published(t, 5)
 
-	// The link uses the bodies of its acknowledgements again, so what they name is read before
-	// the next Admit.
-	named := func(inputs []world.Input) []world.OutboxID {
-		ids := make([]world.OutboxID, len(inputs))
-
-		for i, in := range inputs {
-			ack, ok := in.Body.(*world.OutboxAck)
-			require.True(t, ok, "input %d is a %T", i, in.Body)
-			require.Equal(t, world.HostIdentity, in.Sender)
-
-			ids[i] = ack.ID
-		}
-
-		return ids
-	}
-
-	acks := named(p.east.link.Admit(nil))
-	require.Len(t, acks, 5)
-	require.True(t, slices.IsSortedFunc(acks, world.OutboxID.Compare), "not in ID order: %v", acks)
-	require.Equal(t, acks, named(p.east.link.Admit(nil)),
-		"the acknowledgements of the lost tick were not offered again")
-
 	await(t, func() bool { return p.west.link.Stats().Queued == 5 }, "west's reader to queue all five")
 
-	first := append([]world.Input(nil), p.west.link.Admit(nil)...)
-	again := p.west.link.Admit(nil)
+	firstIn, firstIDs := p.west.link.Admit(nil)
+	first := append([]world.InputItem(nil), firstIn...)
+	again, againIDs := p.west.link.Admit(nil)
 
-	require.Len(t, first, 11, "five commands, five signals and the tick's Batch")
+	require.Len(t, first, 10, "five commands and five Arrived inputs")
+	require.Len(t, firstIDs, 5, "one broker ID per durable delivery")
 	require.Equal(t, first, again, "the deliveries of the lost tick were not offered again, in order")
+	require.Equal(t, firstIDs, againIDs, "the broker IDs of the lost tick were not offered again")
+
+	for _, item := range first {
+		require.True(t, item.Durable, "every durable delivery item must set Durable")
+	}
 
 	// The tick loop goes on from there as if the lost Admit had not been.
 	p.settle(t)
@@ -263,9 +247,9 @@ func TestInboundBudget(t *testing.T) {
 
 	p.arrive(t, 5, 100)
 
-	for _, want := range []int{5, 5, 3, 0} {
+	for _, want := range []int{4, 4, 2, 0} {
 		res := p.west.step()
-		require.Len(t, res.Replies, want, "a command and a signal for each message taken, and a Batch")
+		require.Len(t, res.Replies, want, "a command and an Arrived input for each message taken")
 	}
 
 	p.settle(t)

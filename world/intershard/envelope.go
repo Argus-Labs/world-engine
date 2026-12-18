@@ -20,11 +20,12 @@ var ErrEnvelope = errors.New("isc: malformed envelope")
 // allows, and so cannot be part of a subject.
 var ErrAddress = errors.New("isc: invalid shard address")
 
-// The subject tokens that follow a shard's address. A message for a shard travels on
-// "<to>.inbox.<from>" and a dead letter is kept on "<to>.dead.<from>". The legacy inter-shard
-// commands of internal/micro use "<to>.isc.<name>.<from>", which neither overlaps.
+// The subject tokens that follow a shard's address. A durable message travels on
+// "<to>.inbox.<from>", a live message on "<to>.live.<from>", and a dead letter on
+// "<to>.dead.<from>".
 const (
 	inboxEndpoint = "inbox"
+	liveEndpoint  = "live"
 	deadEndpoint  = "dead"
 )
 
@@ -44,29 +45,36 @@ const (
 
 // The fields of an encoded envelope. Numbers are never reused.
 const (
-	envFrom    = 1
-	envTo      = 2
-	envHistory = 3
-	envTick    = 4
-	envSeq     = 5
-	envType    = 6
-	envBody    = 7
-	envEpoch   = 8
-	envSchema  = 9
+	envFrom        = 1
+	envTo          = 2
+	envHistory     = 3
+	envTick        = 4
+	envSeq         = 5
+	envType        = 6
+	envBody        = 7
+	envEpoch       = 8
+	envSchema      = 9
+	envStreamEpoch = 10
+	envLive        = 11
 )
 
-// Envelope is what one shard sends another: the message, who posted it and under which ID, and
-// the name of its type. It is a proto3 message; a field that is zero is not written.
+// Envelope is what one shard sends another: the message, who posted it, whether it is live or
+// durable (with its history and epoch-scoped outbox ID), and the wire name of its type. It is a
+// proto3 message; a field that is zero is not written.
 type Envelope struct {
 	// From and To are the addresses of the posting shard and of the shard it posted to.
 	From world.Address
 	To   world.Address
-	// History names the life of the sender's journal the ID belongs to.
+	// Live is set for an at-most-once message sent with Outbox.SendLive. A live envelope carries
+	// no History and no ID, never touches Inbox.Marks or Inbox.Owed, and never sets
+	// InputItem.Durable.
+	Live bool
+	// History names the life of the sender's storage the ID belongs to. Zero for live envelopes.
 	History uint64
-	// ID is the message's outbox ID in that history.
+	// ID is the message's epoch-scoped outbox ID in that history. Zero for live envelopes.
 	ID world.OutboxID
-	// Type is the wire name of the message's type, "<module>.<TypeName>". The receiver looks its
-	// own command of that name up: type IDs are per shard and mean nothing to another.
+	// Type is the wire name of the message's type, "<prefix>.<TypeName>". The receiver looks its
+	// own command or input of that name up: type IDs are per shard and mean nothing to another.
 	Type string
 	// Body is the message, encoded by the sender's codec. It aliases the decoded bytes.
 	Body []byte
@@ -76,9 +84,15 @@ type Envelope struct {
 	Schema []byte
 }
 
-// BrokerID returns the message's ID at the broker: "<address>/<history>/<tick>/<seq>". It is the
-// same for every publish of the same message, in any life of the sender's process.
+// BrokerID returns a durable message's ID at the broker:
+// "<address>/<history>/<epoch>/<tick>/<seq>". It is the same for every publish of the same
+// message, in any life of the sender's process. It returns "" for a live envelope, which has no
+// durable identity.
 func (e *Envelope) BrokerID() string {
+	if e.Live {
+		return ""
+	}
+
 	return brokerID(e.From, e.History, e.ID)
 }
 
@@ -86,23 +100,36 @@ func brokerID(from world.Address, history uint64, id world.OutboxID) string {
 	return string(from) + "/" + strconv.FormatUint(history, 10) + "/" + id.String()
 }
 
-// appendEnvelope appends the envelope of one posted message to b. The body is written straight
-// from the value at msg.Body: nothing is copied twice.
+// appendEnvelope appends the envelope of one durable outbox message to b. msg.Payload is already
+// encoded with the sender's wire codec.
 func appendEnvelope(
-	b []byte, from world.Address, history uint64, msg *world.OutboxMessage, codec *wire.RowCodec,
+	b []byte, from world.Address, history uint64, msg *world.OutboxMessage,
 	epoch uint32, schema []byte,
 ) []byte {
 	b = wire.AppendString(b, envFrom, from)
 	b = wire.AppendString(b, envTo, msg.To)
 	b = wire.AppendFixed64(b, envHistory, history)
+	b = wire.AppendUint(b, envStreamEpoch, msg.ID.Epoch)
 	b = wire.AppendUint(b, envTick, msg.ID.Tick)
 	b = wire.AppendUint(b, envSeq, msg.ID.Seq)
 	b = wire.AppendString(b, envType, msg.Entry.Name)
+	b = wire.AppendBytes(b, envBody, msg.Payload)
+	b = wire.AppendUint(b, envEpoch, epoch)
 
-	b, start := wire.BeginMessage(b, envBody)
-	b = codec.Append(b, msg.Body)
-	b = wire.EndField(b, envBody, start)
+	return wire.AppendByteArray(b, envSchema, schema)
+}
 
+// appendLiveEnvelope appends the envelope of one live (at-most-once) message to b. Live envelopes
+// carry no history or outbox ID.
+func appendLiveEnvelope(
+	b []byte, from world.Address, msg *world.LiveMessage,
+	epoch uint32, schema []byte,
+) []byte {
+	b = wire.AppendString(b, envFrom, from)
+	b = wire.AppendString(b, envTo, msg.To)
+	b = wire.AppendBool(b, envLive, true)
+	b = wire.AppendString(b, envType, msg.Entry.Name)
+	b = wire.AppendBytes(b, envBody, msg.Payload)
 	b = wire.AppendUint(b, envEpoch, epoch)
 
 	return wire.AppendByteArray(b, envSchema, schema)
@@ -122,6 +149,8 @@ func DecodeEnvelope(data []byte) (Envelope, error) {
 			env.To = wire.ReadString[world.Address](&r)
 		case envHistory:
 			env.History = wire.ReadFixed64[uint64](&r)
+		case envStreamEpoch:
+			env.ID.Epoch = wire.ReadUint[uint64](&r)
 		case envTick:
 			env.ID.Tick = wire.ReadUint[world.TickNum](&r)
 		case envSeq:
@@ -134,6 +163,8 @@ func DecodeEnvelope(data []byte) (Envelope, error) {
 			env.Epoch = wire.ReadUint[uint32](&r)
 		case envSchema:
 			env.Schema = r.Bytes()
+		case envLive:
+			env.Live = wire.ReadBool[bool](&r)
 		default:
 			r.Skip()
 		}
@@ -143,9 +174,21 @@ func DecodeEnvelope(data []byte) (Envelope, error) {
 		return Envelope{}, fmt.Errorf("%w: %w", ErrEnvelope, err)
 	}
 
-	// No tick posts as tick 0, so an ID without a tick was never an outbox ID.
-	if env.From == "" || env.Type == "" || env.ID.Tick == 0 {
-		return Envelope{}, fmt.Errorf("%w: it names no sender, no type or no tick", ErrEnvelope)
+	if env.From == "" || env.Type == "" {
+		return Envelope{}, fmt.Errorf("%w: it names no sender or no type", ErrEnvelope)
+	}
+
+	if env.Live {
+		if env.History != 0 || env.ID != (world.OutboxID{}) {
+			return Envelope{}, fmt.Errorf("%w: a live envelope must not carry durable identity", ErrEnvelope)
+		}
+
+		return env, nil
+	}
+
+	// No tick posts as tick 0, so a durable ID without a tick was never an outbox ID.
+	if env.ID.Tick == 0 {
+		return Envelope{}, fmt.Errorf("%w: it names no tick", ErrEnvelope)
 	}
 
 	return env, nil
@@ -176,9 +219,14 @@ func parseAddress(addr world.Address) (route, error) {
 	return route{addr: parsed, stream: "ISC_" + name, deadStream: "ISC_DEAD_" + name}, nil
 }
 
-// inboxSubject is the subject a message from one shard to another travels on.
+// inboxSubject is the subject a durable message from one shard to another travels on.
 func inboxSubject(to route, from world.Address) string {
 	return micro.Endpoint(to.addr, inboxEndpoint+"."+string(from))
+}
+
+// liveSubject is the subject a live (at-most-once) message from one shard to another travels on.
+func liveSubject(to route, from world.Address) string {
+	return micro.Endpoint(to.addr, liveEndpoint+"."+string(from))
 }
 
 // deadSubject is the subject a dead letter of the shard at to, sent by from, is kept on.
@@ -190,6 +238,17 @@ func deadSubject(to route, from string) string {
 // the subject is one.
 func senderOf(to route, subject string) (world.Address, bool) {
 	rest, ok := strings.CutPrefix(subject, micro.Endpoint(to.addr, inboxEndpoint)+".")
+	if !ok || rest == "" {
+		return "", false
+	}
+
+	return world.Address(rest), true
+}
+
+// liveSenderOf returns the sender's address from a live subject of the shard at to, and whether
+// the subject is one.
+func liveSenderOf(to route, subject string) (world.Address, bool) {
+	rest, ok := strings.CutPrefix(subject, micro.Endpoint(to.addr, liveEndpoint)+".")
 	if !ok || rest == "" {
 		return "", false
 	}
