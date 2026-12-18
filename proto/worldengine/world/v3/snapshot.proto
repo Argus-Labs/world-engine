@@ -1,0 +1,194 @@
+syntax = "proto3";
+
+// The layout of a World v3 snapshot: a shard's durable state at a tick boundary, as
+// world/snapshot writes and reads it. Row, singleton, timer and outbox values are opaque bytes in
+// the game's generated encoding, as in frame.proto.
+//
+// A snapshot holds every durable store: tables in dense row order, every entity slot with its
+// generation whether or not it is alive, each live entity's parent and spawn number, the free list
+// in order, every timer store's pending timers in fire order, every outbox's unacknowledged
+// durable messages oldest first, each with its ID and its destination, and each custom
+// snapshotter's versioned section. It holds no inputs: a snapshot is taken between ticks.
+//
+// Compatibility: this file is append-only, like frame.proto.
+package worldengine.world.v3;
+
+option csharp_namespace = "WorldEngine.Proto.World.V3";
+option go_package = "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3;worldv3";
+
+// Snapshot is one shard's durable state.
+message Snapshot {
+  SnapshotHeader header = 1;
+
+  EntityStore entities = 2;
+
+  // One entry per table that has rows, in ascending type-ID order.
+  repeated TableState tables = 3;
+
+  // One entry per singleton, in ascending type-ID order.
+  repeated SingletonState singletons = 4;
+
+  // One entry per timer store that holds pending timers, in ascending type-ID order.
+  repeated TimerState timers = 5;
+
+  // One entry per outbox that holds unacknowledged durable messages, in ascending type-ID order.
+  repeated OutboxState outboxes = 6;
+
+  // One entry per custom snapshotter, in ascending name order.
+  repeated CustomSection custom = 7;
+
+  // Set when a reset of the run committed and Init has not yet run since: the next tick runs the
+  // game's Init before its Update.
+  bool init_pending = 8;
+
+  // The session layer's memory of each sender's recent command numbers and replies, in its own
+  // encoding, so that reconnecting clients keep their sequence spaces across a restore.
+  bytes session_memory = 9;
+}
+
+// SnapshotHeader says what wrote the snapshot.
+message SnapshotHeader {
+  // The version of this layout. It is 1.
+  uint32 format = 1;
+
+  // The protocol epoch of the world.lock the snapshot was written under. A shard does not load
+  // a snapshot from a later epoch than its own.
+  uint32 protocol_epoch = 2;
+
+  // The schema hash of that world.lock.
+  bytes schema_hash = 3;
+
+  // The number of the last tick the state includes.
+  uint64 tick = 4;
+
+  // The text of that world.lock. A loading shard checks its own lock descends from it.
+  string lock_text = 5;
+
+  // The revision of that world.lock within its protocol epoch.
+  uint64 lock_revision = 6;
+
+  // The stream epoch the shard ran under when it wrote the snapshot. Durable outbox IDs carry it.
+  uint64 stream_epoch = 7;
+}
+
+// SlotState is the state of one entity slot.
+enum SlotState {
+  SLOT_STATE_UNSPECIFIED = 0;
+
+  // No entity holds the slot. It is on the free list.
+  SLOT_STATE_FREE = 1;
+
+  // A live entity holds the slot.
+  SLOT_STATE_ALIVE = 2;
+
+  // The slot's generations are used up. It is never reused and is not on the free list.
+  SLOT_STATE_RETIRED = 3;
+}
+
+// EntityStore is the entity store, column by column. generations, states and owner_refs have one
+// entry per slot, in slot-index order. So do parent_indexes, parent_generations and spawn_seqs,
+// each of which is left out when it would hold nothing but zeros.
+message EntityStore {
+  // The generation of the entity holding each slot, or of the next entity to take it.
+  repeated uint32 generations = 1;
+
+  repeated SlotState states = 2;
+
+  // The distinct owner identities, in the order slots first use them.
+  repeated string owners = 3;
+
+  // Each slot's owner: 0 for none, otherwise 1 plus an index into owners.
+  repeated uint32 owner_refs = 4;
+
+  // The free slot indexes in order. The last one is the next to be reused.
+  repeated uint32 free = 5;
+
+  // The entity each live entity was spawned as a child of: slot i's parent is the entity
+  // (parent_indexes[i], parent_generations[i]). Both are 0 for a root and for a slot that holds no
+  // live entity.
+  repeated uint32 parent_indexes = 6;
+
+  repeated uint32 parent_generations = 7;
+
+  // Each live entity's number in spawn order, from 1; 0 for a slot that holds no live entity.
+  // Iteration over an entity's children and over an owner's entities follows it.
+  repeated uint64 spawn_seqs = 8;
+
+  // How many spawn numbers the shard has issued. It is at least every entry of spawn_seqs.
+  uint64 spawn_seq = 9;
+}
+
+// TableState holds the rows of one table in dense order, which is the order the game iterates
+// in. Row i belongs to the entity (indexes[i], generations[i]); the three lists have the same
+// length.
+message TableState {
+  // The type ID of the table's row type, from world.lock.
+  uint32 type_id = 1;
+
+  repeated uint32 indexes = 2;
+
+  repeated uint32 generations = 3;
+
+  // Row values in the game's generated encoding.
+  repeated bytes rows = 4;
+}
+
+// SingletonState holds the value of one singleton.
+message SingletonState {
+  // The type ID of the singleton, from world.lock.
+  uint32 type_id = 1;
+
+  // The value in the game's generated encoding.
+  bytes value = 2;
+}
+
+// TimerState holds the pending timers of one timer store, in fire order: ascending
+// (fire_ticks[i], seqs[i]). The three lists have the same length.
+message TimerState {
+  // The type ID of the timer store's message type, from world.lock.
+  uint32 type_id = 1;
+
+  // The tick each timer fires at.
+  repeated uint64 fire_ticks = 2;
+
+  // Each timer's scheduling number, which orders timers that fire at the same tick.
+  repeated uint64 seqs = 3;
+
+  // Timer messages in the game's generated encoding.
+  repeated bytes payloads = 4;
+}
+
+// OutboxState holds the durable messages of one outbox that are posted and not yet acknowledged,
+// in ascending ID order. Message i has ID (post_epochs[i], post_ticks[i], post_seqs[i]), is for
+// addresses[i], and has body payloads[i]. The five lists have the same length.
+message OutboxState {
+  // The type ID of the outbox's message type, from world.lock.
+  uint32 type_id = 1;
+
+  // The stream epoch each message was posted under.
+  repeated uint64 post_epochs = 2;
+
+  // The tick each message was posted in.
+  repeated uint64 post_ticks = 3;
+
+  // Each message's number among the messages its tick posted, from 0.
+  repeated uint32 post_seqs = 4;
+
+  // The destination each message is for, as "<project>.<shard>".
+  repeated string addresses = 5;
+
+  // Message bodies in the game's generated encoding.
+  repeated bytes payloads = 6;
+}
+
+// CustomSection holds the state of one registered snapshotter, in its own versioned encoding.
+message CustomSection {
+  // The name the snapshotter was registered under.
+  string name = 1;
+
+  // The version the snapshotter reported for payload.
+  uint32 version = 2;
+
+  // The snapshotter's bytes.
+  bytes payload = 3;
+}

@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// The World v2 session service: the RPCs that carry the messages of frame.proto between a
+// The World v3 session service: the RPCs that carry the messages of frame.proto between a
 // client and a shard. world/wire/FRAME.md says what the messages mean; this file says
 // how they travel.
 //
@@ -15,13 +15,13 @@ syntax = "proto3";
 // also ends the session, after a Goodbye that says FLOODED.
 //
 // Compatibility: this file is append-only, like frame.proto.
-package worldengine.world.v2;
+package worldengine.world.v3;
 
 import "buf/validate/validate.proto";
-import "worldengine/world/v2/frame.proto";
+import "worldengine/world/v3/frame.proto";
 
-option csharp_namespace = "WorldEngine.Proto.World.V2";
-option go_package = "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2;worldv2";
+option csharp_namespace = "WorldEngine.Proto.World.V3";
+option go_package = "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3;worldv3";
 
 // SessionService opens sessions on a shard.
 //
@@ -32,8 +32,8 @@ service SessionService {
   // Open is a session as one bidirectional stream. The client sends a ClientHello and then its
   // commands; the server sends a ServerHello, a baseline and then one tick frame per tick.
   //
-  // The messages are the ones frame.proto froze before this service existed, so the request and
-  // response are not named after the RPC.
+  // The messages are frame.proto's ClientMessage and ServerMessage, which Subscribe shares, so
+  // the request and response are not named after the RPC.
   // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
   // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE

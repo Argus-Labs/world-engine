@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// The World v2 link service: what an operator does about what a shard's links wait on them for.
+// The World v3 link service: what an operator does about what a shard's links wait on them for.
 // Today that is the inter-shard link's parked destinations. When the broker refuses a destination's
 // oldest message for good, a message larger than it takes, the link stops sending to that
 // destination and keeps its messages in the outbox, in order: nothing behind the refused message
@@ -15,12 +15,12 @@ syntax = "proto3";
 // request to a shard that is stopping fails with "unavailable".
 //
 // Compatibility: this file is append-only.
-package worldengine.world.v2;
+package worldengine.world.v3;
 
 import "buf/validate/validate.proto";
 
-option csharp_namespace = "WorldEngine.Proto.World.V2";
-option go_package = "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2;worldv2";
+option csharp_namespace = "WorldEngine.Proto.World.V3";
+option go_package = "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3;worldv3";
 
 // LinkService lists and resolves the destinations a shard's links have parked.
 service LinkService {
@@ -58,9 +58,9 @@ message ParkedDestination {
   // What the broker said when it refused the message.
   string reason = 2;
 
-  // The outbox ID of the message the broker refused, the oldest waiting: the tick that posted it
-  // and its number in that tick. Nothing this shard posted to the destination from then on has
-  // gone to it since.
+  // The outbox ID of the message the broker refused, the oldest waiting: together with epoch
+  // below, the tick that posted it and its number in that tick. Nothing this shard posted to the
+  // destination from then on has gone to it since.
   uint64 tick = 3;
   uint32 seq = 4;
 
@@ -72,6 +72,10 @@ message ParkedDestination {
   // bytes as the link publishes them.
   uint64 messages = 6;
   uint64 bytes = 7;
+
+  // The stream epoch the refused message was posted under: the first part of its outbox ID.
+  // Outbox IDs order by (epoch, tick, seq).
+  uint64 epoch = 8;
 }
 
 // RetryRequest names the destination to retry.
