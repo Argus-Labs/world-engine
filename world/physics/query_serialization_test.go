@@ -32,7 +32,7 @@ func TestQuery_EmptyOverlapIsEmptyNonNilSlice(t *testing.T) {
 	require.Equal(t, []physics.OverlapHit{{Entity: far, Shape: 0}}, h.overlapAABB(499, 499, 501, 501, nil))
 
 	// A query that has to build the world first answers the same way.
-	h.invalidate()
+	h.restore()
 	requireMiss(h.overlapAABB(-1, -1, 1, 1, nil), "an empty region of a world the query built")
 
 	// So does a query of a world with nothing in it.

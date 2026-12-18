@@ -1,28 +1,38 @@
 package physics
 
 import (
+	"log/slog"
+	"slices"
+
 	"github.com/argus-labs/world-engine/pkg/box2d"
-	"github.com/argus-labs/world-engine/world"
 )
 
-// sync brings an existing world up to date with the tables: it gives a body to every entity that
+// sync brings the Box2D world up to date with the tables: it gives a body to every entity that
 // gained the three components, applies every component value that differs from what Box2D was
-// last given, and removes the body of every entity that lost a component or was destroyed.
+// last given, and removes the body of every entity that lost a component.
 //
-// It walks the body table in row order, which is state, and then its own records in their order,
-// so the order of what it asks of Box2D is the same in every run.
-func (e *engine) sync(t tables) {
+// It walks the body table in row order and then its own records in their order, so the order of
+// what it asks of Box2D is the same in every run that writes the same tables.
+func (s *Space) sync(log *slog.Logger) {
+	e := &s.eng
 	e.epoch++
 
-	for entity, pb := range t.bodies.All() {
-		en, ok := readEntry(t, entity, pb)
+	for entity, pb := range s.Bodies.All() {
+		tr, ok := s.Transforms.Get(entity)
 		if !ok {
 			continue
 		}
 
+		vel, ok := s.Velocities.Get(entity)
+		if !ok {
+			continue
+		}
+
+		en := entry{entity: entity, transform: tr, velocity: vel, def: pb}
+
 		b := e.bodies[entity]
 		if b == nil {
-			e.admit(e.track(entity), &en, t.log)
+			e.admit(e.track(entity), &en, log)
 			continue
 		}
 
@@ -33,7 +43,7 @@ func (e *engine) sync(t tables) {
 			continue
 		}
 
-		e.update(b, &en, t.log)
+		e.update(b, &en, log)
 	}
 
 	// A record the walk did not stamp is an entity that no longer has all three components.
@@ -65,7 +75,7 @@ func validateChanged(b *body, en *entry) error {
 		}
 	}
 
-	if !sameParams(&b.def, &en.def) || !b.def.Shapes.EqualFunc(en.def.Shapes, sameShape) {
+	if !sameParams(&b.def, &en.def) || !slices.EqualFunc(b.def.Shapes, en.def.Shapes, sameShape) {
 		return en.def.Validate()
 	}
 
@@ -73,14 +83,14 @@ func validateChanged(b *body, en *entry) error {
 }
 
 // update applies an entity's edited components to its record.
-func (e *engine) update(b *body, en *entry, log world.Log) {
+func (e *engine) update(b *body, en *entry, log *slog.Logger) {
 	if !b.live {
 		e.admit(b, en, log)
 		return
 	}
 
 	if err := validateChanged(b, en); err != nil {
-		// What cannot be simulated is taken out of the simulation, as a rebuild would leave it out.
+		// What cannot be simulated is taken out of the simulation.
 		e.destroyBody(b)
 		e.admit(b, en, log)
 
@@ -88,13 +98,9 @@ func (e *engine) update(b *body, en *entry, log world.Log) {
 	}
 
 	prev := entry{transform: b.transform, velocity: b.velocity, def: b.def}
-	b.transform, b.velocity, b.def = en.transform, en.velocity, en.def
-	e.touched = e.touched || b.carried
+	b.transform, b.velocity = en.transform, en.velocity
 
 	pb := &en.def
-	if prev.def.BodyType != pb.BodyType {
-		e.disturb(b)
-	}
 
 	// A change to the body's parameters or its mass can change the velocity Box2D holds without
 	// being asked: a body that is enabled or stops being static starts from rest, and a centre of
@@ -114,6 +120,10 @@ func (e *engine) update(b *body, en *entry, log world.Log) {
 		restate = true
 	}
 
+	// Only now is the old definition no longer needed. The new one is copied, so that a write the
+	// game makes in place to the row's slices is still seen as an edit by the next sync.
+	b.def = cloneBody(*pb)
+
 	prevLinear, prevAngular := effectiveVelocity(&prev.def, prev.velocity)
 	linear, angular := effectiveVelocity(pb, en.velocity)
 
@@ -125,32 +135,22 @@ func (e *engine) update(b *body, en *entry, log world.Log) {
 		e.world.SetBodyLinearVelocity(b.id, linear)
 	}
 
-	// An edit that sets Awake is a request to wake or to sleep, and so is a body written asleep
-	// with no stamp: a sleeping body replaced by a new one that is asleep too. Any other edit is
-	// a disturbance, and wakes the body. A rebuild reads the same from the tables: see builtAsleep.
+	// An edit that changes Awake is a request to wake or to sleep. Any other edit is a
+	// disturbance, and wakes the body, as Box2D wakes a body whose pose or shapes it is given.
 	awake := true
-
-	switch {
-	case pb.Awake != prev.def.Awake:
+	if pb.Awake != prev.def.Awake {
 		awake = pb.Awake
-	case !pb.Awake && pb.SleepStamp == 0:
-		awake = false
 	}
 
-	if pb.Active {
+	if pb.Active && pb.BodyType != BodyTypeStatic {
 		e.world.SetBodyAwake(b.id, awake)
 		// Putting one body to sleep puts its whole island to sleep, and Box2D reports none of them.
 		e.sleepRequested = e.sleepRequested || !awake
 	}
-
-	// A static body does not wake to have an old stamp cleared.
-	if pb.BodyType == BodyTypeStatic && pb.SleepStamp != 0 {
-		e.sleepRequested = true
-	}
 }
 
 // applyParams sets everything about a body that is neither its pose, its velocity nor its shapes.
-func (e *engine) applyParams(b *body, pb *PhysicsBody2D) {
+func (e *engine) applyParams(b *body, pb *Body2D) {
 	e.contactsDirty = true
 
 	w := e.world
@@ -179,23 +179,23 @@ func (e *engine) applyParams(b *body, pb *PhysicsBody2D) {
 // mass. Friction, restitution, density and the filter are set on the existing shape. Any other
 // difference, a different number of shapes, or any difference in a chain, replaces every shape of
 // the body.
-func (e *engine) applyShapes(b *body, prev, next world.List[ColliderShape]) bool {
-	if prev.EqualFunc(next, sameShape) {
+func (e *engine) applyShapes(b *body, prev, next []ColliderShape) bool {
+	if slices.EqualFunc(prev, next, sameShape) {
 		return false
 	}
 
 	e.contactsDirty = true
 
-	if prev.Len() != next.Len() || !prev.EqualFunc(next, sameStructure) {
+	if !slices.EqualFunc(prev, next, sameStructure) {
 		e.replaceShapes(b, next)
 		return true
 	}
 
 	densityChanged := false
 
-	for i, sh := range next.All() {
-		old := prev.At(i)
-		if sameMaterial(&old, &sh) {
+	for i := range next {
+		sh, old := &next[i], &prev[i]
+		if sameMaterial(old, sh) {
 			continue
 		}
 
@@ -209,8 +209,7 @@ func (e *engine) applyShapes(b *body, prev, next world.List[ColliderShape]) bool
 		e.world.SetShapeRestitution(id, sh.Restitution)
 
 		if old.Filter() != sh.Filter() {
-			e.world.SetShapeFilter(id, boxFilter(&sh))
-			e.disturb(b)
+			e.world.SetShapeFilter(id, boxFilter(sh))
 		}
 
 		if !sameFloat(old.Density, sh.Density) {
@@ -227,7 +226,7 @@ func (e *engine) applyShapes(b *body, prev, next world.List[ColliderShape]) bool
 	return densityChanged
 }
 
-func (e *engine) replaceShapes(b *body, shapes world.List[ColliderShape]) {
+func (e *engine) replaceShapes(b *body, shapes []ColliderShape) {
 	// Chains first: destroying a chain destroys its segments, which are shapes of the body too.
 	for _, chain := range b.chains {
 		e.world.DestroyChain(chain)
@@ -241,11 +240,10 @@ func (e *engine) replaceShapes(b *body, shapes world.List[ColliderShape]) {
 
 	e.attachShapes(b, shapes)
 	e.world.ApplyBodyMassFromShapes(b.id)
-	e.disturb(b)
 }
 
 // sameParams compares what applyParams sets.
-func sameParams(a, b *PhysicsBody2D) bool {
+func sameParams(a, b *Body2D) bool {
 	return a.BodyType == b.BodyType &&
 		sameFloat(a.LinearDamping, b.LinearDamping) &&
 		sameFloat(a.AngularDamping, b.AngularDamping) &&
@@ -256,9 +254,8 @@ func sameParams(a, b *PhysicsBody2D) bool {
 		a.FixedRotation == b.FixedRotation
 }
 
-func sameBody(a, b *PhysicsBody2D) bool {
-	return sameParams(a, b) && a.Awake == b.Awake && a.SleepStamp == b.SleepStamp &&
-		a.Shapes.EqualFunc(b.Shapes, sameShape)
+func sameBody(a, b *Body2D) bool {
+	return sameParams(a, b) && a.Awake == b.Awake && slices.EqualFunc(a.Shapes, b.Shapes, sameShape)
 }
 
 func sameShape(a, b ColliderShape) bool {
@@ -298,7 +295,7 @@ func sameStructure(a, b ColliderShape) bool {
 		// Every slot, used or not: Validate reads them all, so a change to any of them can change
 		// whether the body is simulated.
 		samePoints(&a.Vertices, &b.Vertices) &&
-		a.ChainPoints.EqualFunc(b.ChainPoints, sameVec)
+		slices.EqualFunc(a.ChainPoints, b.ChainPoints, sameVec)
 }
 
 func samePoints(a, b *[MaxPolygonVertices]Vec2) bool {

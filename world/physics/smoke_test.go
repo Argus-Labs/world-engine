@@ -10,8 +10,8 @@ import (
 )
 
 // TestBallFallsLandsAndSleeps is the smallest end-to-end run: gravity pulls a ball onto a floor,
-// the contact is signalled once, the ball falls asleep, a ray finds it, and a rebuild of the
-// Box2D world repeats nothing.
+// the contact is reported once, the ball falls asleep, a ray finds it, and a restore repeats no
+// contact.
 func TestBallFallsLandsAndSleeps(t *testing.T) {
 	t.Parallel()
 
@@ -34,14 +34,19 @@ func TestBallFallsLandsAndSleeps(t *testing.T) {
 	require.True(t, hit.Hit)
 	assert.Equal(t, ball, hit.Entity)
 
-	h.invalidate()
+	h.restore()
 	h.tickN(5)
-	assert.Equal(t, 1, h.countBetween(contactBegin, ball, floor), "a rebuild does not repeat the Begin")
+	assert.Equal(t, 1, h.countBetween(contactBegin, ball, floor), "a restore does not repeat the begin")
 	assert.Zero(t, h.countBetween(contactEnd, ball, floor))
-	assert.False(t, h.body(ball).Awake, "nor wake the ball")
+	assert.True(t, h.body(ball).Awake, "a restore wakes every body")
+	assert.InDelta(t, 0.5, h.pos(ball).Y, 0.02, "the woken ball stays on the floor")
+
+	h.tickN(60)
+	assert.False(t, h.body(ball).Awake, "and it falls asleep again")
+	assert.Equal(t, 1, h.countBetween(contactBegin, ball, floor))
 }
 
-// TestStepFollowsTheTickRate pins the length of a step to the shard's tick rate: a kinematic body
+// TestStepFollowsTheTickRate pins the length of a step to the world's tick rate: a kinematic body
 // moving at one metre a second has gone one metre after a second's worth of ticks, at any rate.
 // It also turns a sleeping body by hand, which wakes it and reads back as the angle written.
 func TestStepFollowsTheTickRate(t *testing.T) {

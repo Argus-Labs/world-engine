@@ -6,15 +6,15 @@ import (
 	"github.com/argus-labs/world-engine/world/physics"
 )
 
-// scenarioWorldDropped reports whether the module holds no Box2D world right now: the shard
+// scenarioWorldDropped reports whether the space holds no Box2D world right now: the shard
 // dropped it and neither a step nor a query has built a new one. Asking does not build one.
 func scenarioWorldDropped(h *worldHelper) bool {
 	h.t.Helper()
 
-	return queryBoth(h, func(q physics.Query) bool { return physics.WorldOf(q) == nil })
+	return queryBoth(h, func(q *physics.Space) bool { return physics.WorldOf(q) == nil })
 }
 
-// scenarioBodyState reports whether an entity has a body in Box2D and, if the module refused to
+// scenarioBodyState reports whether an entity has a body in Box2D and, if the space refused to
 // give it one, the validation error it was refused for. It does not build a world.
 func scenarioBodyState(h *worldHelper, id world.Entity) (bool, string) {
 	h.t.Helper()
@@ -24,7 +24,7 @@ func scenarioBodyState(h *worldHelper, id world.Entity) (bool, string) {
 		rejected string
 	}
 
-	got := queryBoth(h, func(q physics.Query) answer {
+	got := queryBoth(h, func(q *physics.Space) answer {
 		_, hasBody := physics.BodyOf(q, id)
 
 		return answer{hasBody: hasBody, rejected: physics.Rejected(q, id)}
@@ -43,7 +43,7 @@ func scenarioBox2DRot(h *worldHelper, id world.Entity) (box2d.Rot, bool) {
 		ok  bool
 	}
 
-	got := queryBoth(h, func(q physics.Query) answer {
+	got := queryBoth(h, func(q *physics.Space) answer {
 		boxWorld := physics.WorldOf(q)
 		if boxWorld == nil {
 			return answer{}

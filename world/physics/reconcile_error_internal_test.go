@@ -1,7 +1,7 @@
 package physics_test
 
 // The old runtime kept simulating a body whose components stopped passing validation and froze
-// its rows until they were repaired. The module does neither: an entity whose components fail
+// its rows until they were repaired. The space does neither: an entity whose components fail
 // Validate has no body, as if it lacked the component, until they change. These tests pin that
 // through the public surface and the test-only accessors; none of them reaches into the engine.
 
@@ -17,12 +17,11 @@ import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/physics"
-	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
 // reconcileBoxBody returns a dynamic body with the shared unit box and the usual defaults.
-func reconcileBoxBody() physics.PhysicsBody2D {
-	return physics.NewPhysicsBody2D(physics.BodyTypeDynamic, miscUnitBox())
+func reconcileBoxBody() physics.Body2D {
+	return physics.NewBody2D(physics.BodyTypeDynamic, miscUnitBox())
 }
 
 // requireXY compares a coordinate pair with the expected values, labelling the assertion with a
@@ -51,9 +50,9 @@ func TestReconcileErrorDoesNotSkipLaterEntities(t *testing.T) {
 	h.tick()
 
 	// A: an invalid collider (no shapes) plus a pending transform and velocity edit.
-	worldtest.Set(h.w, a, pendingTransformA)
-	worldtest.Set(h.w, a, pendingVelocityA)
-	worldtest.Set(h.w, a, physics.NewPhysicsBody2D(physics.BodyTypeDynamic))
+	hset(h, a, pendingTransformA)
+	hset(h, a, pendingVelocityA)
+	hset(h, a, physics.NewBody2D(physics.BodyTypeDynamic))
 	// B: a teleport.
 	h.setPos(b, 100, 100)
 
@@ -75,7 +74,7 @@ func TestReconcileErrorDoesNotSkipLaterEntities(t *testing.T) {
 	requireXY(t, "B transform after the write-back", h.pos(b), 100, 100)
 
 	// Repair A: a valid collider again, with the pending edit still in the tables.
-	worldtest.Set(h.w, a, reconcileBoxBody())
+	hset(h, a, reconcileBoxBody())
 	h.tick()
 
 	engine = miscEngineBodies(h, a, b)
@@ -103,10 +102,10 @@ func TestReconcileContinuesPastMultipleErrors(t *testing.T) {
 	h.tick()
 	require.Empty(t, sink.records, "three valid bodies log nothing")
 
-	emptyBody := physics.NewPhysicsBody2D(physics.BodyTypeDynamic)
-	worldtest.Set(h.w, first, emptyBody)
+	emptyBody := physics.NewBody2D(physics.BodyTypeDynamic)
+	hset(h, first, emptyBody)
 	h.setPos(second, 100, 0)
-	worldtest.Set(h.w, third, emptyBody)
+	hset(h, third, emptyBody)
 	h.tick()
 
 	engine := miscEngineBodies(h, first, second, third)
@@ -148,7 +147,7 @@ func TestReconcileCreatePathErrorIncludesEntityID(t *testing.T) {
 		physics.Velocity2D{Linear: vec(math.NaN(), 0)}, reconcileBoxBody())
 	miscTickNoAbort(h, "spawning an entity with a NaN velocity")
 
-	engine := miscPerShard(h, func(q physics.Query) miscEngineBody { return miscReadBody(q, invalid) })
+	engine := miscPerShard(h, func(q *physics.Space) miscEngineBody { return miscReadBody(q, invalid) })
 	for shard, got := range engine {
 		assert.False(t, got.Exists, "shard %d: the entity has no body", shard)
 		assert.Contains(t, got.Rejected, "velocity", "shard %d: the rejection names the failing field", shard)
@@ -177,7 +176,7 @@ func TestReconcileFailureFreezesComponentsWithoutABody(t *testing.T) {
 	frozen := miscMotionBits(h, a)
 	frozenY := h.pos(a).Y
 
-	h.editBody(a, func(pb *physics.PhysicsBody2D) { pb.LinearDamping = math.NaN() })
+	h.editBody(a, func(pb *physics.Body2D) { pb.LinearDamping = math.NaN() })
 
 	for range invalidTicks {
 		h.tick()
@@ -188,7 +187,7 @@ func TestReconcileFailureFreezesComponentsWithoutABody(t *testing.T) {
 	require.False(t, got.Exists, "A has no Box2D body while its damping is NaN")
 	require.Contains(t, got.Rejected, "linear_damping")
 
-	h.editBody(a, func(pb *physics.PhysicsBody2D) { pb.LinearDamping = 0 })
+	h.editBody(a, func(pb *physics.Body2D) { pb.LinearDamping = 0 })
 	h.tick()
 
 	got = miscEngineBodyOf(h, a)
@@ -211,18 +210,18 @@ func TestReconcileFailureRetainsInvalidMotion(t *testing.T) {
 	h.tick()
 	require.Less(t, h.pos(a).Y, 0.0, "A falls before the edit")
 
-	worldtest.Set(h.w, a, physics.Transform2D{Position: vec(math.NaN(), 0)})
+	hset(h, a, physics.Transform2D{Position: vec(math.NaN(), 0)})
 	miscTickNNoAbort(h, 3, "stepping with a NaN transform in the table")
 
 	require.True(t, math.IsNaN(h.pos(a).X), "A's NaN transform must stay in the table while it is invalid")
 
-	engine := miscPerShard(h, func(q physics.Query) miscEngineBody { return miscReadBody(q, a) })
+	engine := miscPerShard(h, func(q *physics.Space) miscEngineBody { return miscReadBody(q, a) })
 	for shard, got := range engine {
 		require.False(t, got.Exists, "shard %d: A has no body while its transform is NaN", shard)
 		require.Contains(t, got.Rejected, "transform.position", "shard %d", shard)
 	}
 
-	worldtest.Set(h.w, a, physics.Transform2D{})
+	hset(h, a, physics.Transform2D{})
 	h.tick()
 
 	got := miscEngineBodyOf(h, a)
@@ -234,10 +233,10 @@ func TestReconcileFailureRetainsInvalidMotion(t *testing.T) {
 	require.Less(t, tr.Position.Y, 0.0, "A falls from the repaired pose")
 }
 
-// TestReconcileFailureClearedByRepairAndRebuild covers the life of a rejection around rebuilds:
-// a repair takes effect whether or not the world is dropped in between, and a rebuild leaves out
+// TestReconcileFailureClearedByRepairAndRestore covers the life of a rejection around restores:
+// a repair takes effect whether or not the world is dropped in between, and a restore leaves out
 // an entity that is still invalid.
-func TestReconcileFailureClearedByRepairAndRebuild(t *testing.T) {
+func TestReconcileFailureClearedByRepairAndRestore(t *testing.T) {
 	t.Parallel()
 
 	h := newWorld(t)
@@ -264,34 +263,34 @@ func TestReconcileFailureClearedByRepairAndRebuild(t *testing.T) {
 		require.Less(t, h.pos(a).Y, before, "%s: the write-back should resume (A falls under gravity)", phase)
 	}
 
-	worldtest.Set(h.w, a, physics.NewPhysicsBody2D(physics.BodyTypeDynamic))
+	hset(h, a, physics.NewBody2D(physics.BodyTypeDynamic))
 	h.tick()
 	requireRejected("after the first failure")
 
-	// Repaired, and the world dropped before the next step: the rebuild builds A.
-	worldtest.Set(h.w, a, reconcileBoxBody())
-	h.invalidate()
-	requireFalling("after a repair and a rebuild")
+	// Repaired, and the world restored before the next step: the restore builds A.
+	hset(h, a, reconcileBoxBody())
+	h.restore()
+	requireFalling("after a repair and a restore")
 
-	worldtest.Set(h.w, a, physics.NewPhysicsBody2D(physics.BodyTypeDynamic))
+	hset(h, a, physics.NewBody2D(physics.BodyTypeDynamic))
 	h.tick()
 	requireRejected("after the second failure")
 
-	// Still invalid when the world is dropped: the rebuild leaves A out and writes nothing.
+	// Still invalid when the world is restored: the restore leaves A out and writes nothing.
 	frozen := miscMotionBits(h, a)
 
-	h.invalidate()
+	h.restore()
 	h.tickN(2)
-	requireRejected("after a rebuild with A still invalid")
-	require.Equal(t, frozen, miscMotionBits(h, a), "a rebuild does not write the rows of an invalid entity")
+	requireRejected("after a restore with A still invalid")
+	require.Equal(t, frozen, miscMotionBits(h, a), "a restore does not write the rows of an invalid entity")
 
-	worldtest.Set(h.w, a, reconcileBoxBody())
-	requireFalling("after a rebuild and then a repair")
+	hset(h, a, reconcileBoxBody())
+	requireFalling("after a restore and then a repair")
 }
 
 // TestManualTransitionAlwaysZeroesBox2DVelocity verifies that a moving body switched to Manual or
 // Static has no velocity in Box2D from then on, whatever its Velocity2D says, in the live world
-// and in a rebuilt one.
+// and in a restored one.
 func TestManualTransitionAlwaysZeroesBox2DVelocity(t *testing.T) {
 	t.Parallel()
 
@@ -309,7 +308,7 @@ func TestManualTransitionAlwaysZeroesBox2DVelocity(t *testing.T) {
 			require.Equal(t, moving.Linear, got.Linear, "Box2D holds the dynamic body's velocity")
 			require.InDelta(t, moving.Angular, got.Angular, 1e-12)
 
-			h.editBody(id, func(pb *physics.PhysicsBody2D) { pb.BodyType = target })
+			h.editBody(id, func(pb *physics.Body2D) { pb.BodyType = target })
 
 			poseBefore := h.transform(id)
 
@@ -332,9 +331,9 @@ func TestManualTransitionAlwaysZeroesBox2DVelocity(t *testing.T) {
 			h.tickN(10)
 			requireStill("ten ticks later")
 
-			h.invalidate()
+			h.restore()
 			h.tickN(10)
-			requireStill("after a rebuild")
+			requireStill("after a restore")
 		})
 	}
 }
@@ -372,14 +371,14 @@ func TestManualAndStaticTransitionRestoreDriftedPose(t *testing.T) {
 			require.Greater(t, h.rot(id), start.Rotation+0.1, "the body should turn away from its start pose")
 
 			if tc.invalidWindow {
-				h.editBody(id, func(pb *physics.PhysicsBody2D) { pb.LinearDamping = -1 })
+				h.editBody(id, func(pb *physics.Body2D) { pb.LinearDamping = -1 })
 				h.tickN(10)
 				require.False(t, miscEngineBodyOf(h, id).Exists, "no body while the damping is negative")
 			}
 
 			// Repair, switch the type and put the start pose back, in one edit.
-			worldtest.Set(h.w, id, start)
-			worldtest.Set(h.w, id, physics.NewPhysicsBody2D(tc.target, miscUnitBox()))
+			hset(h, id, start)
+			hset(h, id, physics.NewBody2D(tc.target, miscUnitBox()))
 			h.tick()
 
 			requirePinned := func(phase string) {
@@ -417,7 +416,7 @@ type shapeDiffProps struct {
 func shapeDiffRead(h *worldHelper, id world.Entity) []shapeDiffProps {
 	h.t.Helper()
 
-	return queryBoth(h, func(q physics.Query) []shapeDiffProps {
+	return queryBoth(h, func(q *physics.Space) []shapeDiffProps {
 		w := physics.WorldOf(q)
 
 		bodyID, ok := physics.BodyOf(q, id)
@@ -452,7 +451,7 @@ func shapeDiffStillValid(h *worldHelper, ids [][]box2d.ShapeID) [][]bool {
 
 	shard := 0
 
-	return miscPerShard(h, func(q physics.Query) []bool {
+	return miscPerShard(h, func(q *physics.Space) []bool {
 		w := physics.WorldOf(q)
 
 		out := make([]bool, len(ids[shard]))
@@ -481,7 +480,7 @@ func TestClassifyShapeDiff(t *testing.T) {
 		id := h.spawn("box", 0, 0, reconcileBoxBody())
 		h.tick()
 
-		h.editBody(id, func(pb *physics.PhysicsBody2D) { pb.Awake = false })
+		h.editBody(id, func(pb *physics.Body2D) { pb.Awake = false })
 		h.tick()
 		require.False(t, miscEngineBodyOf(h, id).Awake, "the box sleeps when asked to")
 		require.False(t, h.body(id).Awake)
@@ -506,7 +505,7 @@ func TestClassifyShapeDiff(t *testing.T) {
 
 		h, id, before := setup(t)
 
-		worldtest.Set(h.w, id, h.body(id))
+		hset(h, id, h.body(id))
 		h.tick()
 		requireUntouched(t, h, id, before)
 	})
@@ -516,7 +515,7 @@ func TestClassifyShapeDiff(t *testing.T) {
 
 		h, id, before := setup(t)
 
-		h.editBody(id, func(pb *physics.PhysicsBody2D) { pb.Shapes = world.ListOf(miscUnitBox()) })
+		h.editBody(id, func(pb *physics.Body2D) { pb.Shapes = []physics.ColliderShape{miscUnitBox()} })
 		h.tick()
 		requireUntouched(t, h, id, before)
 	})
@@ -567,7 +566,7 @@ func TestClassifyShapeDiff(t *testing.T) {
 			assert.NotEqual(t, before[shard][0], after[shard][0], "shard %d: a new geometry is a new shape", shard)
 		}
 
-		assert.Equal(t, [][]bool{{false}, {false}}, shapeDiffStillValid(h, before), "the old shape is gone")
+		assert.Equal(t, [][]bool{{false}}, shapeDiffStillValid(h, before), "the old shape is gone")
 		assert.Equal(t, []physics.OverlapHit{{Entity: id, Shape: 0}}, h.overlapAABB(1.1, -0.1, 1.3, 0.1, nil),
 			"the wider box reaches x=1.2")
 	})
@@ -580,7 +579,7 @@ func TestClassifyShapeDiff(t *testing.T) {
 		h.editShape0(id, func(sh *physics.ColliderShape) { sh.IsSensor = true })
 		h.tick()
 
-		assert.Equal(t, [][]bool{{false}, {false}}, shapeDiffStillValid(h, before), "the solid shape is gone")
+		assert.Equal(t, [][]bool{{false}}, shapeDiffStillValid(h, before), "the solid shape is gone")
 
 		props := shapeDiffRead(h, id)
 		require.Len(t, props, 1)
@@ -592,7 +591,7 @@ func TestClassifyShapeDiff(t *testing.T) {
 
 		h, id, before := setup(t)
 
-		h.editBody(id, func(pb *physics.PhysicsBody2D) { pb.Shapes = world.ListOf(miscUnitBox(), miscUnitBox()) })
+		h.editBody(id, func(pb *physics.Body2D) { pb.Shapes = []physics.ColliderShape{miscUnitBox(), miscUnitBox()} })
 		h.tick()
 
 		after := miscShapeIDs(h, id)
@@ -600,12 +599,12 @@ func TestClassifyShapeDiff(t *testing.T) {
 			require.Len(t, after[shard], 2, "shard %d: one shape id per collider slot", shard)
 		}
 
-		assert.Equal(t, [][]bool{{false}, {false}}, shapeDiffStillValid(h, before),
+		assert.Equal(t, [][]bool{{false}}, shapeDiffStillValid(h, before),
 			"a list of another length replaces every shape")
 		assert.Equal(t, 2, miscEngineBodyOf(h, id).ShapeCount)
 	})
 
-	// A chain's material is given per segment when Box2D builds it, so a change of it rebuilds
+	// A chain's material is given per segment when Box2D builds it, so a change of it restores
 	// the chain. The old runtime ignored such a change until the next rebuild.
 	t.Run("chain material change", func(t *testing.T) {
 		t.Parallel()
@@ -696,12 +695,12 @@ func TestShapeDiffSeesUnusedVertexSlots(t *testing.T) {
 }
 
 // TestEffectiveBox2DVelocity pins the velocity Box2D holds for a body of each kind, whichever way
-// the body got there: spawned into a live world, edited, or rebuilt. A static or manual body has
+// the body got there: spawned into a live world, edited, or restored. A static or manual body has
 // none, whatever its Velocity2D says, and a body with FixedRotation does not turn.
 func TestEffectiveBox2DVelocity(t *testing.T) {
 	t.Parallel()
 
-	withFixedRotation := func(pb physics.PhysicsBody2D) physics.PhysicsBody2D {
+	withFixedRotation := func(pb physics.Body2D) physics.Body2D {
 		pb.FixedRotation = true
 
 		return pb
@@ -709,33 +708,33 @@ func TestEffectiveBox2DVelocity(t *testing.T) {
 
 	tests := []struct {
 		name string
-		body physics.PhysicsBody2D
+		body physics.Body2D
 		// keepLinear and keepAngular say which parts of a Velocity2D reach Box2D.
 		keepLinear  bool
 		keepAngular bool
 	}{
 		{
 			name:       "dynamic preserves linear and angular",
-			body:       physics.NewPhysicsBody2D(physics.BodyTypeDynamic, miscUnitBox()),
+			body:       physics.NewBody2D(physics.BodyTypeDynamic, miscUnitBox()),
 			keepLinear: true, keepAngular: true,
 		},
 		{
 			name:       "kinematic preserves linear and angular",
-			body:       physics.NewPhysicsBody2D(physics.BodyTypeKinematic, miscUnitBox()),
+			body:       physics.NewBody2D(physics.BodyTypeKinematic, miscUnitBox()),
 			keepLinear: true, keepAngular: true,
 		},
 		{
 			name:       "fixed rotation zeroes angular only",
-			body:       withFixedRotation(physics.NewPhysicsBody2D(physics.BodyTypeDynamic, miscUnitBox())),
+			body:       withFixedRotation(physics.NewBody2D(physics.BodyTypeDynamic, miscUnitBox())),
 			keepLinear: true, keepAngular: false,
 		},
 		{
 			name: "static zeroes both",
-			body: physics.NewPhysicsBody2D(physics.BodyTypeStatic, miscUnitBox()),
+			body: physics.NewBody2D(physics.BodyTypeStatic, miscUnitBox()),
 		},
 		{
 			name: "manual zeroes both",
-			body: physics.NewPhysicsBody2D(physics.BodyTypeManual, miscUnitBox()),
+			body: physics.NewBody2D(physics.BodyTypeManual, miscUnitBox()),
 		},
 	}
 
@@ -772,13 +771,13 @@ func TestEffectiveBox2DVelocity(t *testing.T) {
 			requireEffective(h, id, vel, "spawned into a live world")
 
 			edited := physics.Velocity2D{Linear: vec(-2, 1), Angular: 0.5}
-			worldtest.Set(h.w, id, edited)
+			hset(h, id, edited)
 			h.tick()
 			requireEffective(h, id, edited, "after a Velocity2D edit")
 
-			h.invalidate()
+			h.restore()
 			h.tick()
-			requireEffective(h, id, edited, "after a rebuild")
+			requireEffective(h, id, edited, "after a restore")
 
 			if !tt.keepLinear {
 				assert.Equal(t, edited, h.velocity(id),

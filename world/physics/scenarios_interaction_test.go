@@ -134,7 +134,7 @@ func TestFiltering(t *testing.T) {
 			lGroup: 3, rGroup: -4, shouldHit: true},
 	}
 
-	mover := func(cat, mask uint64, group int32) physics.PhysicsBody2D {
+	mover := func(cat, mask uint64, group int32) physics.Body2D {
 		pb := zeroG(withFilter(box(0.5, 0.5), cat, mask, group))
 		pb.FixedRotation = true
 
@@ -200,7 +200,7 @@ func TestSensors(t *testing.T) {
 		sleepStart   = 90
 	)
 
-	sensorBody := func(sh physics.ColliderShape) physics.PhysicsBody2D {
+	sensorBody := func(sh physics.ColliderShape) physics.Body2D {
 		return body(physics.BodyTypeStatic, asSensor(sh))
 	}
 
@@ -295,7 +295,7 @@ func TestSensors(t *testing.T) {
 	assert.Zero(t, h.countTouching(triggerBegin, offGate))
 	assert.Zero(t, h.countBetween(contactBegin, gateA, gateB))
 
-	// The plugin put the sensor first in a trigger payload. The module orders the two shapes by
+	// The old plugin put the sensor first in a trigger payload. The space orders the two shapes by
 	// entity whatever they are, so a sensor spawned after its visitor is shape B.
 	require.Greater(t, lateGate, earlyBlock, "the gate was spawned after its visitor")
 
@@ -482,7 +482,7 @@ func TestCompound(t *testing.T) {
 
 	var shelf, tilted, dumbbell, targets, dropper, lopsided, evenTop world.Entity
 
-	spinner := func(leftDensity, rightDensity float64) physics.PhysicsBody2D {
+	spinner := func(leftDensity, rightDensity float64) physics.Body2D {
 		return zeroG(
 			atOffset(withDensity(box(0.5, 0.5), leftDensity), -1, 0),
 			atOffset(withDensity(box(0.5, 0.5), rightDensity), 1, 0),

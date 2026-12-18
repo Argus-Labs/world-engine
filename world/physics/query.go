@@ -8,30 +8,6 @@ import (
 	"github.com/argus-labs/world-engine/world"
 )
 
-// Query asks the physics world what is where. A system embeds it, or holds it as a field:
-//
-//	type Aim struct {
-//		Physics physics2d.Query
-//		...
-//	}
-//
-// A query sees the world as the last step left it. What the game has written to the tables
-// since then is not in it until the next step. The exception is the tick after the shard dropped
-// the world (see the package documentation): the first query builds a new one from the tables as
-// they are at that moment, with what the tick has written so far. A refused query (degenerate
-// geometry, non-finite inputs, or overflowing extents/displacements) returns an empty result
-// immediately without building the Box2D world. The shard also drops the world
-// in the middle of a tick, when a command is rejected after its query built it, whatever the
-// command wrote: the next query that tick builds it again (see the package documentation for the
-// cost).
-type Query struct {
-	Engine     world.Res[*engine]
-	Transforms world.Read[Transform2D]
-	Velocities world.Read[Velocity2D]
-	Bodies     world.Read[PhysicsBody2D]
-	Log        world.Log
-}
-
 // QueryFilter restricts which shapes a query considers. A shape passes when its CategoryBits meet
 // MaskBits, its MaskBits meet CategoryBits and, unless IncludeSensors is set, it is not a sensor.
 // Group indexes play no part.
@@ -98,13 +74,14 @@ type CircleSweepResult struct {
 	Fraction float64
 }
 
-// world returns the engine with a Box2D world in it, building one from the tables if the shard
-// dropped it and no step has run since.
-func (q Query) world() *engine {
-	e := q.Engine.Get()
-	e.ensure(tables{transforms: q.Transforms, velocities: q.Velocities, bodies: q.Bodies, log: q.Log})
+// queryWorld returns the engine if it holds a Box2D world. A space that has not stepped since it
+// was made or reset has none, and every query of it is empty.
+func (s *Space) queryWorld() *engine {
+	if s.eng.world == nil {
+		return nil
+	}
 
-	return e
+	return &s.eng
 }
 
 func filterOf(f *QueryFilter) (box2d.QueryFilter, bool) {
@@ -160,8 +137,12 @@ func castCallback(id box2d.ShapeID, point, normal box2d.Vec2, fraction float64, 
 
 // Raycast returns the closest shape the ray from req.Origin to req.End hits. A ray of no length,
 // with non-finite endpoints, or whose End-Origin displacement overflows float64 returns an empty
-// result immediately without triggering lazy Box2D world initialization.
-func (q Query) Raycast(req RaycastRequest) RaycastResult {
+// result.
+//
+// Every query sees the world as the last Step (or restore) left it: what the game has written to
+// the tables since is not in it until the next Step. Queries read no store, so they work at any
+// time, inside a tick or not.
+func (s *Space) Raycast(req RaycastRequest) RaycastResult {
 	if !isFiniteVec(req.Origin) || !isFiniteVec(req.End) || req.Origin == req.End {
 		return RaycastResult{}
 	}
@@ -171,7 +152,11 @@ func (q Query) Raycast(req RaycastRequest) RaycastResult {
 		return RaycastResult{}
 	}
 
-	e := q.world()
+	e := s.queryWorld()
+	if e == nil {
+		return RaycastResult{}
+	}
+
 	filter, includeSensors := filterOf(req.Filter)
 
 	e.cast = castHit{engine: e, includeSensors: includeSensors}
@@ -187,10 +172,9 @@ func (q Query) Raycast(req RaycastRequest) RaycastResult {
 
 // CircleSweep returns the first shape a circle of req.Radius touches on its way from req.Start to
 // req.End. A non-positive or non-finite radius, non-finite endpoints, a sweep of no length, or a
-// scaled displacement that overflows float64 returns an empty result immediately without
-// triggering lazy Box2D world initialization. MaxFraction values outside (0, 1], including NaN,
-// are treated as 1.
-func (q Query) CircleSweep(req CircleSweepRequest) CircleSweepResult {
+// scaled displacement that overflows float64 returns an empty result. MaxFraction values outside
+// (0, 1], including NaN, are treated as 1.
+func (s *Space) CircleSweep(req CircleSweepRequest) CircleSweepResult {
 	if !isFinite(req.Radius) || req.Radius <= 0 || !isFiniteVec(req.Start) || !isFiniteVec(req.End) ||
 		req.Start == req.End {
 		return CircleSweepResult{}
@@ -209,7 +193,11 @@ func (q Query) CircleSweep(req CircleSweepRequest) CircleSweepResult {
 		return CircleSweepResult{}
 	}
 
-	e := q.world()
+	e := s.queryWorld()
+	if e == nil {
+		return CircleSweepResult{}
+	}
+
 	filter, includeSensors := filterOf(req.Filter)
 
 	e.cast = castHit{engine: e, includeSensors: includeSensors}
@@ -250,9 +238,9 @@ func overlapCallback(id box2d.ShapeID, ctx any) bool {
 // OverlapAABB returns the shapes that overlap the box between req.Min and req.Max, each once,
 // in order of entity and then shape index. The shapes themselves are tested, not their bounding
 // boxes. A box of no area, with non-finite corners, or whose extent (max-min) overflows float64
-// (including ±math.MaxFloat64 and ±Inf) returns an empty slice immediately without triggering
-// lazy Box2D world initialization. The result is a new slice, never nil.
-func (q Query) OverlapAABB(req AABBOverlapRequest) []OverlapHit {
+// (including ±math.MaxFloat64 and ±Inf) returns an empty slice. The result is a new slice, never
+// nil.
+func (s *Space) OverlapAABB(req AABBOverlapRequest) []OverlapHit {
 	if !isFiniteVec(req.Min) || !isFiniteVec(req.Max) || req.Min.X == req.Max.X || req.Min.Y == req.Max.Y {
 		return []OverlapHit{}
 	}
@@ -264,7 +252,11 @@ func (q Query) OverlapAABB(req AABBOverlapRequest) []OverlapHit {
 		return []OverlapHit{}
 	}
 
-	e := q.world()
+	e := s.queryWorld()
+	if e == nil {
+		return []OverlapHit{}
+	}
+
 	filter, includeSensors := filterOf(req.Filter)
 
 	e.proxy.Points[0] = lower

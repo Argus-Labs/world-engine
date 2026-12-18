@@ -8,52 +8,31 @@ import (
 	"github.com/argus-labs/world-engine/world"
 )
 
-// step is the system that advances the simulation by one tick. In order: it rebuilds the Box2D
-// world if the shard dropped it, or else applies what the game wrote to the tables since the last
-// step; it steps Box2D; it sends the contact signals; and it writes the new poses, velocities and
-// sleep states back to the tables.
-type step struct {
-	Engine     world.Res[*engine]
-	Transforms world.Write[Transform2D]
-	Velocities world.Write[Velocity2D]
-	Bodies     world.Write[PhysicsBody2D]
-	Contacts   world.WriteSingleton[ActiveContacts]
+// Step advances the simulation by one tick and reports the contacts that began and ended in it.
+// In order: it applies what was written to the three tables since the last step, steps Box2D by
+// ctx.Interval(), diffs the touching pairs against ActiveContacts, and writes the new poses,
+// velocities and sleep states back to the tables.
+//
+// Call it once a tick from Update (or from a World.Do in a test). The result is valid until the
+// next Step.
+func (s *Space) Step(ctx *world.Context) Contacts {
+	s.out.clear()
+	s.ensureWorld()
 
-	ContactBegin world.Send[ContactBegin]
-	ContactEnd   world.Send[ContactEnd]
-	TriggerBegin world.Send[TriggerBegin]
-	TriggerEnd   world.Send[TriggerEnd]
+	e := &s.eng
+	s.sync(ctx.Log)
+	e.world.Step(stepLength(ctx.Interval()), e.subSteps)
 
-	Log world.Log
+	s.flushContacts()
+	s.writeBack(ctx.Log)
+
+	return s.out
 }
 
-// Run implements the system.
-func (s step) Run(tick world.Tick) {
-	e := s.Engine.Get()
-	t := tables{
-		transforms: s.Transforms.Read,
-		velocities: s.Velocities.Read,
-		bodies:     s.Bodies.Read,
-		log:        s.Log,
-	}
-
-	if !e.ensure(t) {
-		e.sync(t)
-	}
-
-	e.settle(s.Contacts.Get().Pairs)
-	e.world.Step(stepLength(tick), e.subSteps)
-
-	s.flushContacts(e)
-	s.writeBack(e)
-}
-
-// stepLength is the simulated time of one tick in seconds. A shard's tick is a whole number of
+// stepLength is the simulated time of one tick in seconds. A world's tick is a whole number of
 // nanoseconds, the second divided by its tick rate and rounded down; the step is one over that
-// rate, so a 60 Hz shard steps by exactly 1/60 s.
-func stepLength(tick world.Tick) float64 {
-	d := tick.Duration()
-
+// rate, so a 60 Hz world steps by exactly 1/60 s.
+func stepLength(d time.Duration) float64 {
 	rate := (time.Second + d/2) / d
 	if rate < 1 {
 		return float64(d) / float64(time.Second)
@@ -62,9 +41,11 @@ func stepLength(tick world.Tick) float64 {
 	return 1 / float64(rate)
 }
 
-// flushContacts sends the contact signals of the step that just ran and stores the new list of
+// flushContacts reports the contacts of the step that just ran and stores the new list of
 // touching pairs, if it changed.
-func (s step) flushContacts(e *engine) {
+func (s *Space) flushContacts() {
+	e := &s.eng
+
 	// Listing every touching pair costs a walk over every body, and most ticks of a scene at rest
 	// change none of them. The pairs can only have changed if Box2D saw a touch begin or end in
 	// this step, or the sync did something that makes and breaks contacts behind its back.
@@ -75,26 +56,20 @@ func (s step) flushContacts(e *engine) {
 	e.contactsDirty = false
 
 	live := e.gatherLive()
-	prev := s.Contacts.Get().Pairs
+	prev := s.contacts.Get().Pairs
 
-	if len(e.carried) == 0 && samePairs(prev, live) {
+	if samePairs(prev, live) {
 		return
 	}
 
-	next, changed := e.diffContacts(prev, live, contactSink{
-		contactBegin: s.ContactBegin,
-		contactEnd:   s.ContactEnd,
-		triggerBegin: s.TriggerBegin,
-		triggerEnd:   s.TriggerEnd,
-	})
-
+	next, changed := diffContacts(prev, live, &s.out)
 	if changed {
-		s.Contacts.Set(ActiveContacts{Pairs: world.ListOf(next...)})
+		s.contacts.Set(ActiveContacts{Pairs: next})
 	}
 }
 
 // quietStep reports whether Box2D saw no contact and no sensor overlap begin or end in the step
-// that just ran. Every shape the module builds has sensor events on, chains included, and every
+// that just ran. Every shape the space builds has sensor events on, chains included, and every
 // one but a chain's segments has contact events on. A contact needs them on one of its two shapes,
 // and Box2D makes no contact between two segments, chained or not: the other shape of a chain
 // segment's contact is a circle, a capsule or a polygon, which has them on, whatever body either
@@ -107,12 +82,12 @@ func (e *engine) quietStep() bool {
 		len(sensors.BeginEvents) == 0 && len(sensors.EndEvents) == 0
 }
 
-func samePairs(prev world.List[ContactPair], live []liveContact) bool {
-	if prev.Len() != len(live) {
+func samePairs(prev []ContactPair, live []liveContact) bool {
+	if len(prev) != len(live) {
 		return false
 	}
 
-	for i, p := range prev.All() {
+	for i, p := range prev {
 		if live[i].pair != p {
 			return false
 		}
@@ -125,7 +100,9 @@ func samePairs(prev world.List[ContactPair], live []liveContact) bool {
 // state of every dynamic and kinematic body that was awake during it, and the sleep state of
 // every manual body that was. Box2D lists exactly those bodies as moved. A static body does not
 // move, and a manual body is placed by the game.
-func (s step) writeBack(e *engine) {
+func (s *Space) writeBack(log *slog.Logger) {
+	e := &s.eng
+
 	moveEvents := e.world.BodyEvents().MoveEvents
 	for i := range moveEvents {
 		ev := &moveEvents[i]
@@ -135,10 +112,7 @@ func (s step) writeBack(e *engine) {
 			continue
 		}
 
-		// A body of a carried pair that the step woke: what it carries has to wake before the next.
-		e.touched = e.touched || b.carried
-
-		if b.def.BodyType != BodyTypeManual && !s.writeMotion(e, b, ev.Transform) {
+		if b.def.BodyType != BodyTypeManual && !s.writeMotion(b, ev.Transform, log) {
 			continue
 		}
 
@@ -150,18 +124,11 @@ func (s step) writeBack(e *engine) {
 	}
 
 	// The sync put a body to sleep, and its island with it. Box2D lists none of them as moved, so
-	// find them. A sleeping body has no velocity: the table says so too, or a rebuild would set
-	// the body moving again.
+	// find them. A sleeping body has no velocity: the table says so too.
 	e.sleepRequested = false
 
 	for _, b := range e.order {
-		if !b.live || !b.def.Active {
-			continue
-		}
-
-		if b.def.BodyType == BodyTypeStatic {
-			// A sleeper that was made static keeps no stamp: it is no longer asleep, it is static.
-			s.setStamp(b, b.def.Awake, 0)
+		if !b.live || !b.def.Active || b.def.BodyType == BodyTypeStatic {
 			continue
 		}
 
@@ -178,18 +145,18 @@ func (s step) writeBack(e *engine) {
 // writeMotion writes the pose and velocity Box2D holds for a body to the tables, and reports
 // whether the body is still simulated.
 //
-// What it writes is checked as a rebuild would check it. A pose or velocity outside the limits of
+// What it writes is checked as the sync would check it. A pose or velocity outside the limits of
 // Validate is written as it is, and the body is taken out of Box2D: the entity's components are
-// no longer valid, so a rebuild would leave it out too. This is what happens to a body that falls
-// out of the world. Numbers that are not finite are never written: the body is made inactive
-// where it last validly was, so a rebuild can still use its last finite pose.
-func (s step) writeMotion(e *engine, b *body, transform box2d.Transform) bool {
+// no longer valid. This is what happens to a body that falls out of the world. Numbers that are
+// not finite are never written: the body is made inactive where it last validly was.
+func (s *Space) writeMotion(b *body, transform box2d.Transform, log *slog.Logger) bool {
+	e := &s.eng
 	linear := e.world.BodyLinearVelocity(b.id)
 	tr := Transform2D{Position: Vec2{X: transform.P.X, Y: transform.P.Y}, Rotation: box2d.RotGetAngle(transform.Q)}
 	vel := Velocity2D{Linear: Vec2{X: linear.X, Y: linear.Y}, Angular: e.world.BodyAngularVelocity(b.id)}
 
 	if !finiteMotion(tr, vel) {
-		s.deactivate(e, b)
+		s.deactivate(b, log)
 		return false
 	}
 
@@ -199,7 +166,7 @@ func (s step) writeMotion(e *engine, b *body, transform box2d.Transform) bool {
 
 	if err := validateMotion(tr, vel); err != nil {
 		e.destroyBody(b)
-		e.reject(b, err, s.Log)
+		e.reject(b, err, log)
 
 		return false
 	}
@@ -214,51 +181,28 @@ func finiteMotion(tr Transform2D, vel Velocity2D) bool {
 
 // deactivate makes a body inactive, in the table and in Box2D, with the pose and velocity the
 // table still holds for it.
-func (s step) deactivate(e *engine, b *body) {
+func (s *Space) deactivate(b *body, log *slog.Logger) {
 	b.def.Active = false
 	if row := s.Bodies.Mut(b.entity); row != nil {
 		row.Active = false
 	}
 
-	// A new body, as a rebuild would make it: the old one holds the numbers that are not finite.
-	e.destroyBody(b)
-	e.createBody(b, &entry{entity: b.entity, transform: b.transform, velocity: b.velocity, def: b.def})
+	// A new body: the old one holds the numbers that are not finite.
+	s.eng.destroyBody(b)
+	s.eng.createBody(b, &b.def)
 
-	s.Log.Error("physics2d: body made inactive: the simulation gave it a pose that is not finite",
+	log.Error("physics: body made inactive: the simulation gave it a pose that is not finite",
 		slog.Uint64("entity", uint64(b.entity)))
 }
 
-// setAwake records a body's sleep state in its row: the flag, and the stamp of what fell asleep
-// if it is asleep.
-func (s step) setAwake(b *body, awake bool) {
-	if awake {
-		s.setStamp(b, true, 0)
+// setAwake records a body's sleep state in its row.
+func (s *Space) setAwake(b *body, awake bool) {
+	if b.def.Awake == awake {
 		return
 	}
 
-	s.setStamp(b, false, sleepStamp(b.transform, &b.def))
-}
-
-func (s step) setStamp(b *body, awake bool, stamp uint64) {
-	if b.def.Awake == awake && b.def.SleepStamp == stamp {
-		return
-	}
-
-	b.def.Awake, b.def.SleepStamp = awake, stamp
+	b.def.Awake = awake
 	if row := s.Bodies.Mut(b.entity); row != nil {
-		row.Awake, row.SleepStamp = awake, stamp
+		row.Awake = awake
 	}
 }
-
-// drain is the last system of the module. It receives the four contact signals and does nothing
-// with them: a shard refuses to start if a signal is sent and no later system receives it, and a
-// game that reads only some of the four would otherwise have to declare receivers for the rest.
-type drain struct {
-	ContactBegin world.Recv[ContactBegin]
-	ContactEnd   world.Recv[ContactEnd]
-	TriggerBegin world.Recv[TriggerBegin]
-	TriggerEnd   world.Recv[TriggerEnd]
-}
-
-// Run implements the system.
-func (drain) Run(world.Tick) {}

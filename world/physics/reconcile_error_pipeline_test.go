@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world/physics"
-	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
 // TestReconcileErrorDoesNotSkipLaterEntities_Pipeline drives the whole step through the harness.
@@ -30,7 +29,7 @@ func TestReconcileErrorDoesNotSkipLaterEntities_Pipeline(t *testing.T) {
 
 	// Break A (no shapes) with a pending teleport, and teleport B.
 	h.setPos(a, 50, 7)
-	worldtest.Set(h.w, a, body(physics.BodyTypeDynamic))
+	hset(h, a, body(physics.BodyTypeDynamic))
 	h.setPos(b, 200, 200)
 
 	frozen := miscMotionBits(h, a)
@@ -56,7 +55,7 @@ func TestReconcileErrorDoesNotSkipLaterEntities_Pipeline(t *testing.T) {
 	require.Equal(t, frozen, miscMotionBits(h, a), "nothing writes the components of an entity without a body")
 
 	// Repair A: a valid collider again, with the teleport still pending.
-	worldtest.Set(h.w, a, body(physics.BodyTypeDynamic, miscUnitBox()))
+	hset(h, a, body(physics.BodyTypeDynamic, miscUnitBox()))
 	h.tick()
 
 	repaired := miscEngineBodyOf(h, a)

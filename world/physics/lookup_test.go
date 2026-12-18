@@ -9,7 +9,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/physics"
-	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
 // lookupSpawnTwoShapeBody spawns one static entity with two collider slots: a box in slot 0 and
@@ -41,7 +40,7 @@ type lookupSlot struct {
 	userData uint64
 }
 
-func lookupRead(q physics.Query, id world.Entity) lookupView {
+func lookupRead(q *physics.Space, id world.Entity) lookupView {
 	var view lookupView
 
 	w := physics.WorldOf(q)
@@ -71,7 +70,7 @@ func lookupRead(q physics.Query, id world.Entity) lookupView {
 func lookupViews(h *worldHelper, id world.Entity) []lookupView {
 	h.t.Helper()
 
-	return miscPerShard(h, func(q physics.Query) lookupView { return lookupRead(q, id) })
+	return miscPerShard(h, func(q *physics.Space) lookupView { return lookupRead(q, id) })
 }
 
 // requireNoLookup requires that neither shard resolves the entity to a body or to shapes.
@@ -112,7 +111,7 @@ func TestLookup_BodyAndShapeIDsForSpawnedEntity(t *testing.T) {
 	assert.Equal(t, [2]int{1, 1}, miscTracked(h), "one record, and it has a body")
 }
 
-// TestLookup_UnknownAndDestroyedEntity checks that the module resolves nothing for an entity it
+// TestLookup_UnknownAndDestroyedEntity checks that the space resolves nothing for an entity it
 // does not simulate: one that never existed, one without the components, one that lost a
 // component, and one that was destroyed.
 func TestLookup_UnknownAndDestroyedEntity(t *testing.T) {
@@ -120,7 +119,10 @@ func TestLookup_UnknownAndDestroyedEntity(t *testing.T) {
 
 	h := newWorld(t, withZeroGravity())
 	id := lookupSpawnTwoShapeBody(h)
-	bare := h.w.Spawn(world.HostIdentity, probe{Label: "bare"})
+
+	var bare world.Entity
+
+	h.do(func(ctx *world.Context) { bare = ctx.Entities.Spawn(world.HostIdentity) })
 	h.tickN(3)
 
 	// An index no test spawns up to, with a live-looking generation.
@@ -130,12 +132,12 @@ func TestLookup_UnknownAndDestroyedEntity(t *testing.T) {
 	requireNoLookup(t, h, bare, "an entity with no physics components")
 
 	// Losing one of the three components takes the body away; getting it back returns it.
-	worldtest.Delete[physics.Velocity2D](h.w, id)
+	h.do(func(*world.Context) { h.space().Velocities.Delete(id) })
 	h.tick()
 	requireNoLookup(t, h, id, "an entity without a Velocity2D")
 	assert.Equal(t, [2]int{0, 0}, miscTracked(h), "the record of an entity that lost a component is dropped")
 
-	worldtest.Set(h.w, id, physics.Velocity2D{})
+	hset(h, id, physics.Velocity2D{})
 	h.tick()
 
 	for shard, view := range lookupViews(h, id) {
@@ -149,67 +151,48 @@ func TestLookup_UnknownAndDestroyedEntity(t *testing.T) {
 	assert.Equal(t, [2]int{0, 0}, miscTracked(h), "nothing is tracked once the only body is gone")
 }
 
-// TestLookup_EngineNilBeforeInitAndAfterReset pins the lifetime of the Box2D world: there is none
-// before the first step, and none from an invalidation until the next step or query builds one.
-func TestLookup_EngineNilBeforeInitAndAfterReset(t *testing.T) {
+// TestLookup_WorldLifecycle checks when the space holds a Box2D world: not before the first step,
+// a new one built by a restore with the entity's body in it, and none after a reset until the
+// next step.
+func TestLookup_WorldLifecycle(t *testing.T) {
 	t.Parallel()
 
-	t.Run("rebuilt_by_tick", func(t *testing.T) {
-		t.Parallel()
+	h := newWorld(t, withZeroGravity())
+	id := lookupSpawnTwoShapeBody(h)
 
-		h := newWorld(t, withZeroGravity())
-		id := lookupSpawnTwoShapeBody(h)
+	require.False(t, miscWorldBuilt(h), "no world before the first step")
+	requireNoLookup(t, h, id, "before the first step")
+	assert.False(t, h.raycast(1, 5, 1, -5, nil).Hit, "a query before the first step sees nothing")
 
-		require.False(t, miscWorldBuilt(h), "no world before the first step")
-		requireNoLookup(t, h, id, "before the first step")
+	h.tickN(3)
+	require.True(t, miscWorldBuilt(h))
 
-		h.tickN(3)
-		require.True(t, miscWorldBuilt(h))
+	h.restore()
+	require.True(t, miscWorldBuilt(h), "a restore builds a world")
 
-		h.invalidate()
-		require.False(t, miscWorldBuilt(h), "no world after an invalidation")
-		requireNoLookup(t, h, id, "after an invalidation")
-		assert.Equal(t, [2]int{0, 0}, miscTracked(h), "an invalidation forgets every record")
+	for shard, view := range lookupViews(h, id) {
+		require.True(t, view.hasBody, "shard %d: the restored world has the entity's body", shard)
+		assert.Equal(t, id, view.owner, "shard %d", shard)
+		assert.Len(t, view.shapes, 2, "shard %d", shard)
+	}
 
-		h.tick()
-		require.True(t, miscWorldBuilt(h), "the next step builds a world")
+	hit := h.raycast(1, 5, 1, -5, nil)
+	require.True(t, hit.Hit, "a query after a restore sees the tables")
+	assert.Equal(t, id, hit.Entity)
 
-		for shard, view := range lookupViews(h, id) {
-			require.True(t, view.hasBody, "shard %d: the rebuilt world has the entity's body", shard)
-			assert.Equal(t, id, view.owner, "shard %d", shard)
-			assert.Len(t, view.shapes, 2, "shard %d", shard)
-		}
-	})
+	built := physics.WorldOf(h.space())
 
-	t.Run("rebuilt_by_query", func(t *testing.T) {
-		t.Parallel()
+	h.tick()
+	assert.Same(t, built, physics.WorldOf(h.space()), "the step keeps the restored world")
 
-		h := newWorld(t, withZeroGravity())
-		id := lookupSpawnTwoShapeBody(h)
-		h.tickN(3)
+	h.g.before = func(ctx *world.Context) { ctx.Reset() }
+	h.g.noStep = true
+	h.tick()
+	require.False(t, miscWorldBuilt(h), "no world after a reset")
+	assert.Equal(t, [2]int{0, 0}, miscTracked(h), "a reset forgets every record")
 
-		h.invalidate()
-		require.False(t, miscWorldBuilt(h), "no world after an invalidation")
-
-		// A ray that crosses the box builds the world it is cast into.
-		hit := h.raycast(1, 5, 1, -5, nil)
-		require.True(t, hit.Hit, "a query after an invalidation sees the tables")
-		assert.Equal(t, id, hit.Entity)
-		require.True(t, miscWorldBuilt(h), "the query built a world")
-
-		built := miscPerShard(h, physics.WorldOf)
-
-		for shard, view := range lookupViews(h, id) {
-			require.True(t, view.hasBody, "shard %d: the query-built world has the entity's body", shard)
-			assert.Len(t, view.shapes, 2, "shard %d", shard)
-		}
-
-		// The step that follows steps that world: it does not build a second one.
-		h.tick()
-
-		stepped := miscPerShard(h, physics.WorldOf)
-		for shard := range built {
-			assert.Same(t, built[shard], stepped[shard], "shard %d: the step kept the query-built world", shard)
-		}
-	})
+	h.g.before, h.g.noStep = nil, false
+	h.tick()
+	require.True(t, miscWorldBuilt(h), "the next step builds a world")
+	assert.Equal(t, [2]int{0, 0}, miscTracked(h), "the reset emptied the tables")
 }

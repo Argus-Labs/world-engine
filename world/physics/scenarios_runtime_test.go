@@ -174,7 +174,7 @@ func TestLifecycle(t *testing.T) {
 		gripLater, gripControl                             world.Entity
 	)
 
-	zeroGLocked := func(shapes ...physics.ColliderShape) physics.PhysicsBody2D {
+	zeroGLocked := func(shapes ...physics.ColliderShape) physics.Body2D {
 		pb := zeroG(shapes...)
 		pb.FixedRotation = true
 
@@ -254,9 +254,9 @@ func TestLifecycle(t *testing.T) {
 	h.editShape0(fatCapsule, func(sh *physics.ColliderShape) { sh.Radius = 1.8 })
 	h.editShape0(filterWall, func(sh *physics.ColliderShape) { sh.CategoryBits = 0x4; sh.MaskBits = 0x4 })
 	h.editShape0(sensorWall, func(sh *physics.ColliderShape) { sh.IsSensor = true })
-	h.editBody(freezer, func(pb *physics.PhysicsBody2D) { pb.BodyType = physics.BodyTypeStatic })
-	h.editBody(thawed, func(pb *physics.PhysicsBody2D) { pb.BodyType = physics.BodyTypeDynamic })
-	h.editBody(multiShape, func(pb *physics.PhysicsBody2D) { pb.Shapes.Append(atOffset(box(0.5, 0.5), 3, 0)) })
+	h.editBody(freezer, func(pb *physics.Body2D) { pb.BodyType = physics.BodyTypeStatic })
+	h.editBody(thawed, func(pb *physics.Body2D) { pb.BodyType = physics.BodyTypeDynamic })
+	h.editBody(multiShape, func(pb *physics.Body2D) { pb.Shapes = append(pb.Shapes, atOffset(box(0.5, 0.5), 3, 0)) })
 	h.editShape0(gripLater, func(sh *physics.ColliderShape) { sh.Friction = 0.9 })
 
 	// Tick 45: verify geometry & body mutations took effect.
@@ -282,7 +282,7 @@ func TestLifecycle(t *testing.T) {
 	// Tick 90: remove appended shape and give mover velocity.
 	h.tickN(45)
 	freezerY = h.pos(freezer).Y
-	h.editBody(multiShape, func(pb *physics.PhysicsBody2D) { pb.Shapes.Delete(1, pb.Shapes.Len()) })
+	h.editBody(multiShape, func(pb *physics.Body2D) { pb.Shapes = pb.Shapes[:1] })
 	h.setVel(mover, crossSpeed, 0)
 
 	// Tick 260: verify all long-running consequences.
@@ -416,7 +416,7 @@ type resetScenario struct {
 	pad, rester, drifter, gate, visitor, wall world.Entity
 	// The visitor falls through the gate and is long gone at the cut. These two are not in the
 	// plugin's test: they float inside the gate, one asleep and one awake, so that trigger pairs
-	// are live when the world is dropped.
+	// are live when the world is restored.
 	dozer, hoverer world.Entity
 
 	restPos, driftPos, driftVel   physics.Vec2
@@ -487,9 +487,9 @@ func newResetScenario(t *testing.T) *resetScenario {
 	return s
 }
 
-// checkNothingReplayed checks that the rebuild sent no signal: a new Box2D world reports every
-// overlap as new, and the module tells the pairs that were already touching from the list it
-// keeps.
+// checkNothingReplayed checks that the restore repeated no contact: a new Box2D world reports
+// every overlap as new, and the space tells the pairs that were already touching from
+// ActiveContacts.
 func (s *resetScenario) checkNothingReplayed(t *testing.T) {
 	t.Helper()
 
@@ -508,23 +508,21 @@ func (s *resetScenario) checkNothingReplayed(t *testing.T) {
 	assert.Equal(t, s.pairs, h.activePairs(), "the pairs touching are the ones the old world left")
 }
 
-// checkRebuildTick is run after the first tick that follows an invalidation. That tick builds a
-// new Box2D world and steps it: the drifter is one step further, the box at rest stays at rest,
-// and no contact or trigger signal is repeated.
-func (s *resetScenario) checkRebuildTick(t *testing.T) {
+// checkRestoreTick is run after the first tick that follows a restore. The restore built a new
+// Box2D world with every body awake, and the tick stepped it: the drifter is one step further,
+// the box at rest is awake but stays where it was, and no contact or trigger is repeated.
+func (s *resetScenario) checkRestoreTick(t *testing.T) {
 	t.Helper()
 
 	h := s.h
 
-	// The plugin did not step on this tick and the box did not move at all. Here the tick is
-	// stepped, but the box was asleep at the cut and is built asleep: it does not move by a bit.
-	assert.Equal(t, s.restPos, h.pos(s.rester), "a body asleep at the cut is where it was")
-	assert.False(t, h.body(s.rester).Awake, "a body asleep at the cut is still asleep")
-	assert.Zero(t, h.speed(s.rester))
-	assert.False(t, h.body(s.dozer).Awake, "a body asleep in a sensor is still asleep")
+	assert.True(t, h.body(s.rester).Awake, "a restore wakes the box asleep at the cut")
+	assert.InDelta(t, s.restPos.X, h.pos(s.rester).X, 1e-3, "and it stays where it was")
+	assert.InDelta(t, s.restPos.Y, h.pos(s.rester).Y, 1e-3)
+	assert.True(t, h.body(s.dozer).Awake, "a restore wakes the body asleep in a sensor")
 	assert.Equal(t, s.driftVel, h.vel(s.drifter), "a body adrift in zero gravity keeps its velocity exactly")
 	assert.InDelta(t, s.driftPos.X+resetDriftVX/tickRate, h.pos(s.drifter).X, 1e-9,
-		"the rebuild tick advances the simulation by one step")
+		"the tick advances the simulation by one step")
 	assert.InDelta(t, s.driftPos.Y, h.pos(s.drifter).Y, 1e-9)
 
 	s.checkNothingReplayed(t)
@@ -534,75 +532,50 @@ func (s *resetScenario) checkRebuildTick(t *testing.T) {
 	assert.InDelta(t, s.wallRay.Fraction, after.Fraction, 1e-4)
 }
 
-// checkResumed is run 69 ticks after the rebuild tick: the simulation went on from where the old
-// world left it, one step a tick.
+// checkResumed is run 69 ticks after the restore tick: the simulation went on from where the old
+// world left it, one step a tick, and what was asleep at the cut has fallen asleep again.
 func (s *resetScenario) checkResumed(t *testing.T) {
 	t.Helper()
 
 	h := s.h
 
-	assert.Equal(t, s.restPos, h.pos(s.rester), "nothing woke the box at rest")
-	assert.False(t, h.body(s.rester).Awake)
+	assert.InDelta(t, s.restPos.X, h.pos(s.rester).X, 1e-3, "the box at rest stays at rest")
+	assert.InDelta(t, s.restPos.Y, h.pos(s.rester).Y, 1e-3)
+	assert.False(t, h.body(s.rester).Awake, "and falls asleep again")
 	assert.InDelta(t, s.driftPos.X+resetDriftVX*70/tickRate, h.pos(s.drifter).X, 1e-9,
-		"70 steps since the cut: the rebuild tick and 69 more")
+		"70 steps since the cut: the restore tick and 69 more")
 
 	s.checkNothingReplayed(t)
 }
 
-// TestReset covers the shard dropping the Box2D world of a live world with moving bodies, resting
-// contacts, sensor overlaps, and queries: the next tick rebuilds the world from the tables and
-// steps it, replays no events, and the simulation resumes cleanly on subsequent ticks. It was the
-// test of the plugin's Reset; the module has none, and the shard invalidates the world instead.
-func TestReset(t *testing.T) {
+// TestRestoreScenario crash-restores a live world with moving bodies, resting contacts, sensor
+// overlaps and queries: the restore builds a new Box2D world from the tables, a query answers
+// from it at once, the next tick steps it and repeats no contact, and the simulation resumes
+// cleanly on later ticks.
+func TestRestoreScenario(t *testing.T) {
 	t.Parallel()
 
-	// The step finds no world, builds one and steps it in the same tick.
-	t.Run("step rebuilds", func(t *testing.T) {
-		t.Parallel()
+	s := newResetScenario(t)
+	h := s.h
 
-		s := newResetScenario(t)
-		h := s.h
+	h.restore()
+	require.False(t, scenarioWorldDropped(h), "a restore builds the Box2D world at once")
 
-		h.invalidate()
-		require.True(t, scenarioWorldDropped(h), "an invalidation drops the Box2D world")
+	ray := h.raycast(10, 66, 10, 54, nil)
+	assert.True(t, ray.Hit && ray.Entity == s.wall)
+	assert.InDelta(t, s.wallRay.Fraction, ray.Fraction, 1e-4)
+	assert.True(t, overlapHits(h.overlapAABB(8, 56, 12, 64, nil), s.wall))
 
-		h.tick()
-		require.False(t, scenarioWorldDropped(h))
-		s.checkRebuildTick(t)
+	sweep := h.circleSweep(10, 66, 10, 54, 0.5, 0, nil)
+	assert.True(t, sweep.Hit && sweep.Entity == s.wall)
 
-		// Subsequent ticks continue simulating cleanly.
-		h.tickN(69)
-		s.checkResumed(t)
-	})
+	// A restore steps nothing.
+	assert.Equal(t, s.driftPos, h.pos(s.drifter))
+	assert.Equal(t, s.restPos, h.pos(s.rester))
 
-	// A query that runs before the next step builds the world itself and answers from the tables.
-	// The plugin's queries found nothing until the next tick had rebuilt.
-	t.Run("query rebuilds", func(t *testing.T) {
-		t.Parallel()
+	h.tick()
+	s.checkRestoreTick(t)
 
-		s := newResetScenario(t)
-		h := s.h
-
-		h.invalidate()
-		require.True(t, scenarioWorldDropped(h), "an invalidation drops the Box2D world")
-
-		ray := h.raycast(10, 66, 10, 54, nil)
-		assert.True(t, ray.Hit && ray.Entity == s.wall)
-		assert.InDelta(t, s.wallRay.Fraction, ray.Fraction, 1e-4)
-		assert.False(t, scenarioWorldDropped(h), "the query built a world")
-		assert.True(t, overlapHits(h.overlapAABB(8, 56, 12, 64, nil), s.wall))
-
-		sweep := h.circleSweep(10, 66, 10, 54, 0.5, 0, nil)
-		assert.True(t, sweep.Hit && sweep.Entity == s.wall)
-
-		// Building a world for a query steps nothing.
-		assert.Equal(t, s.driftPos, h.pos(s.drifter))
-		assert.Equal(t, s.restPos, h.pos(s.rester))
-
-		h.tick()
-		s.checkRebuildTick(t)
-
-		h.tickN(69)
-		s.checkResumed(t)
-	})
+	h.tickN(69)
+	s.checkResumed(t)
 }

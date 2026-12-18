@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
-	"github.com/argus-labs/world-engine/world"
 )
 
 // MaxPolygonVertices is the most vertices a ShapeTypeConvexPolygon collider can hold: the bound
@@ -91,7 +90,7 @@ type ColliderShape struct {
 	HalfExtents    Vec2
 	Vertices       [MaxPolygonVertices]Vec2
 	VertexCount    int
-	ChainPoints    world.List[Vec2]
+	ChainPoints    []Vec2
 	EdgeVertices   [2]Vec2
 	CapsuleCenter1 Vec2
 	CapsuleCenter2 Vec2
@@ -201,7 +200,7 @@ func (s ColliderShape) validatePoints() error {
 		}
 	}
 
-	for i, v := range s.ChainPoints.All() {
+	for i, v := range s.ChainPoints {
 		if !inRange(v, MaxExtent) {
 			return validateVec2(fmt.Sprintf("chain_points[%d]", i), v, MaxExtent)
 		}
@@ -255,9 +254,9 @@ func (s ColliderShape) validateGeometry() error {
 			return errors.New("vertices: the points do not span a convex polygon")
 		}
 	case ShapeTypeStaticChain, ShapeTypeStaticChainLoop:
-		if s.ChainPoints.Len() < minChainPoints {
+		if len(s.ChainPoints) < minChainPoints {
 			return fmt.Errorf("chain_points: a chain needs at least %d points, got %d",
-				minChainPoints, s.ChainPoints.Len())
+				minChainPoints, len(s.ChainPoints))
 		}
 	case ShapeTypeEdge:
 		if seg := segmentOf(&s); !longEnough(seg.Point1, seg.Point2) {
