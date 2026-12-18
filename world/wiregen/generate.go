@@ -1,6 +1,7 @@
-// Package wiregen is the generator behind `world gen`. From the Go packages that declare a
-// shard's modules it derives the wire schema, brings world.lock up to date with it, and writes
-// the Go codecs for the types the lock pins and a .proto file for the ones clients receive.
+// Package wiregen is the generator behind `world gen`. From the Go packages that register a
+// shard's stores and messages it derives the wire schema, brings world.lock up to date with it,
+// and writes the Go codecs for the types the lock pins and a .proto file for the ones clients
+// receive.
 package wiregen
 
 import (
@@ -33,18 +34,18 @@ const oldLockFileName = "cardinal.lock"
 type Options struct {
 	// Dir is the directory the package patterns are resolved from. Empty is the current one.
 	Dir string
-	// Patterns name the Go packages that declare the shard's modules, as `go list` takes them.
-	// None is the package in Dir. A shard built from several packages names them all: one lock
-	// pins the whole shard.
+	// Patterns name the Go packages that register the shard's state and messages, as `go list`
+	// takes them. None is the package in Dir. A shard built from several packages names them all:
+	// one lock pins the whole shard.
 	Patterns []string
-	// LockPath is the path of world.lock. A //world:game declaration places
-	// it in the game package. Otherwise the default is the first package in
-	// import-path order that registers a type. A package in the lock's directory
-	// embeds it, when the file is named world.lock. A lock under another name is the caller's
-	// own. It cannot displace a package's world.lock or cardinal.lock.
+	// LockPath is the path of world.lock. A //world:game declaration places it in the game
+	// package. Otherwise the default is the root package of the import graph (first in
+	// import-path order). A package in the lock's directory embeds it, when the file is named
+	// world.lock. A lock under another name is the caller's own. It cannot displace a package's
+	// world.lock or cardinal.lock.
 	LockPath string
-	// ProtoPackage is the protobuf package of the .proto file. Empty is the Go name of that
-	// first package.
+	// ProtoPackage is the protobuf package of the .proto file. Empty is the Go name of the home
+	// package.
 	ProtoPackage string
 	// ProtoPath is the path of the .proto file. Empty is "<ProtoPackage>.proto" next to the lock.
 	ProtoPath string
@@ -77,10 +78,9 @@ type Result struct {
 	LockPath string
 	// Findings are the differences between the Go types and the lock found on disk.
 	Findings []wire.Finding
-	// Foreign are the packages outside the named ones whose modules the shard includes, each
-	// with the types those modules register: see Source.Foreign. The lock pins those types, and
-	// no file is generated for them: a host codes them with the codec wire.Bind builds from
-	// reflection.
+	// Foreign are the packages outside the named ones whose constructors the shard calls: see
+	// Source.Foreign. The lock pins those types and their codecs are generated inline in the home
+	// package's wire.gen.go; no file is written into a foreign package.
 	Foreign []*SourcePackage
 
 	// protoPkg caches the resolved protobuf package from Generate so client binding helpers do
@@ -94,6 +94,10 @@ type Result struct {
 // When the Go types break the wire protocol and AllowBreaking is not set, it returns an error
 // wrapping ErrBreaking together with a Result that holds the findings and no files.
 func Generate(opts Options) (*Result, error) {
+	return generate(opts, true)
+}
+
+func generate(opts Options, checkCompile bool) (*Result, error) {
 	if len(opts.Patterns) == 0 {
 		opts.Patterns = []string{"."}
 	}
@@ -108,18 +112,7 @@ func Generate(opts Options) (*Result, error) {
 		return nil, err
 	}
 
-	home := source.Packages[0]
-	for _, pkg := range source.Packages {
-		if pkg.game == nil {
-			continue
-		}
-
-		if home.game != nil && home != pkg {
-			return nil, fmt.Errorf("%w: only one //world:game per schema (%s and %s)", ErrSource, home.Path, pkg.Path)
-		}
-
-		home = pkg
-	}
+	home := pickHome(source.Packages)
 
 	if opts.LockPath, err = pathOr(opts.Dir, opts.LockPath, filepath.Join(home.Dir, wire.LockFileName)); err != nil {
 		return nil, err
@@ -138,7 +131,7 @@ func Generate(opts Options) (*Result, error) {
 		return result, err
 	}
 
-	if result.Files, err = generateFiles(opts, source, result.Lock); err != nil {
+	if result.Files, err = generateFiles(opts, source, home, result.Lock, checkCompile); err != nil {
 		return nil, err
 	}
 
@@ -153,6 +146,34 @@ func Generate(opts Options) (*Result, error) {
 	}
 
 	return result, nil
+}
+
+// pickHome selects the package that owns world.lock and aggregates shard codecs: the //world:game
+// package when present, otherwise the first package in import-path order that no other named
+// package imports.
+func pickHome(pkgs []*SourcePackage) *SourcePackage {
+	for _, pkg := range pkgs {
+		if pkg.game != nil {
+			return pkg
+		}
+	}
+
+	for _, candidate := range pkgs {
+		imported := false
+
+		for _, other := range pkgs {
+			if other != candidate && importsTransitively(other.pkg, candidate.Path) {
+				imported = true
+				break
+			}
+		}
+
+		if !imported {
+			return candidate
+		}
+	}
+
+	return pkgs[0]
 }
 
 // updateLock brings the lock on disk up to date with the schema, in memory.
@@ -188,7 +209,9 @@ func updateLock(opts Options, schema wire.Schema) (*Result, error) {
 
 // generateFiles returns the lock, the .proto file for clients and the Go file of each package,
 // after checking that the packages compile with their Go files.
-func generateFiles(opts Options, source *Source, lock *wire.Lock) ([]File, error) {
+func generateFiles(
+	opts Options, source *Source, home *SourcePackage, lock *wire.Lock, checkCompile bool,
+) ([]File, error) {
 	proto, err := ClientProto(lock, opts.ProtoPackage)
 	if err != nil {
 		return nil, err
@@ -214,7 +237,7 @@ func generateFiles(opts Options, source *Source, lock *wire.Lock) ([]File, error
 			return nil, fmt.Errorf("%w: //world:game requires world.lock in %s", ErrSource, pkg.Dir)
 		}
 
-		code, err := source.goFile(pkg, lock, embeds)
+		code, err := source.goFile(pkg, lock, pkg == home, embeds)
 		if err != nil {
 			return nil, err
 		}
@@ -232,8 +255,10 @@ func generateFiles(opts Options, source *Source, lock *wire.Lock) ([]File, error
 		return nil, err
 	}
 
-	if err := compiles(opts.Dir, opts.Patterns, source.listed, plain); err != nil {
-		return nil, err
+	if checkCompile {
+		if err := compiles(opts.Dir, opts.Patterns, source.listed, plain); err != nil {
+			return nil, err
+		}
 	}
 
 	return files, nil
@@ -277,7 +302,7 @@ func absolute(dir, path string) (string, error) {
 
 // A run replaces the codecs of every participating package. Redirecting the lock must
 // not silently strip WireLock or start a new numbering beside an existing lock.
-func checkLockName(path string, packages []*SourcePackage) error {
+func checkLockName(path string, pkgs []*SourcePackage) error {
 	dir := filepath.Dir(path)
 	if filepath.Base(path) == oldLockFileName {
 		return fmt.Errorf("%w: %s; rename it first: git mv %s %s, and pass %s",
@@ -288,7 +313,7 @@ func checkLockName(path string, packages []*SourcePackage) error {
 		return err
 	}
 
-	for _, pkg := range packages {
+	for _, pkg := range pkgs {
 		if pkg.Dir != dir {
 			if err := checkLockDir(path, pkg.Dir); err != nil {
 				return err
@@ -392,7 +417,7 @@ func (r *Result) Summary() string {
 			names[i] = decl.Name
 		}
 
-		fmt.Fprintf(&b, "included from %s: %s (in the lock; coded by reflection, no file generated)\n",
+		fmt.Fprintf(&b, "included from %s: %s (in the lock; codecs generated inline)\n",
 			pkg.Path, strings.Join(names, ", "))
 	}
 

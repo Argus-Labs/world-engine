@@ -50,15 +50,16 @@ func CSharpNamespace(protoPackage string) string {
 // for each event.
 //
 // The code is derived from the lock alone, so the same lock always gives the same bytes. It needs
-// the WorldEngine.World runtime and no protobuf library. Queues and signals never reach a
-// client and are left out, with the structs only they hold. So are private components and
-// singletons and the structs only they hold, which the client .proto file leaves out too
-// (Lock.WithoutPrivate). The schema hash is still that of the whole lock. A shard serves a client
-// whose hash is that of its own lock or of a lock its lock descends from at the same protocol
-// epoch (wire.Catalog.AcceptsClient), and the client compares the hash the shard sends with the
-// one generated into it (ShardSession.SchemaMatches). So a client generated before a change to a
-// private type is still served and sees the two differ, though the epoch and its types and codecs
-// stay the same: generating it again changes only its SchemaHash and SchemaHashHex constants.
+// the WorldEngine.World runtime and no protobuf library. Timers, outboxes, inputs and
+// snapshotters never reach a client and are left out, with the structs only they hold. So are
+// private tables and vars and the structs only they hold, which the client .proto file leaves out
+// too (Lock.WithoutPrivate). The schema hash is still that of the whole lock. A shard serves a
+// client whose hash is that of its own lock or of a lock its lock descends from at the same
+// protocol epoch (wire.Catalog.AcceptsClient), and the client compares the hash the shard sends
+// with the one generated into it (ShardSession.SchemaMatches). So a client generated before a
+// change to a private type is still served and sees the two differ, though the epoch and its types
+// and codecs stay the same: generating it again changes only its SchemaHash and SchemaHashHex
+// constants.
 func CSharp(lock *wire.Lock, opts CSharpOptions) (File, error) {
 	if opts.Path == "" {
 		return File{}, fmt.Errorf("%w: no output path", ErrCSharp)
@@ -204,9 +205,9 @@ func (g *csGen) shardClass() string  { return g.prefix + "Shard" }
 // clientKind reports whether a client ever sees a type of this kind in a frame or sends one.
 func clientKind(k wire.Kind) bool {
 	switch k {
-	case wire.KindComponent, wire.KindSingleton, wire.KindEvent, wire.KindCommand:
+	case wire.KindTable, wire.KindVar, wire.KindEvent, wire.KindCommand:
 		return true
-	case wire.KindQueue, wire.KindOutbox, wire.KindSignal, wire.KindStruct:
+	case wire.KindTimers, wire.KindOutbox, wire.KindInput, wire.KindSnapshotter, wire.KindStruct:
 		return false
 	}
 
@@ -214,8 +215,8 @@ func clientKind(k wire.Kind) bool {
 }
 
 // model reads the lock into the types, fields and modules the file declares, and refuses a lock
-// whose names C# cannot hold apart. A private component or singleton is declared only when a type
-// a client sees holds it.
+// whose names C# cannot hold apart. A private table or var is declared only when a type a client
+// sees holds it.
 func (g *csGen) model() error {
 	seen := make(map[string]struct{})
 	writes := make(map[string]struct{})

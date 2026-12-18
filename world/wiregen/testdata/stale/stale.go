@@ -4,13 +4,13 @@ package stale
 
 import "github.com/argus-labs/world-engine/world"
 
-// Health is a component.
+// Health is a table row.
 type Health struct {
 	HP  int
 	Max int
 }
 
-// Module declares Health.
-func Module() world.ModuleDef {
-	return world.Module("stale", world.Component[Health]())
+// Register declares Health.
+func Register(reg *world.Registry) {
+	world.NewTable[Health](reg, "stale.Health")
 }

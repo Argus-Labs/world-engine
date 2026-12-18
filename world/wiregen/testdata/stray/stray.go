@@ -1,24 +1,16 @@
-// Package stray registers a type where the generator cannot tell which module declares it.
+// Package stray passes a world registration constructor as a function value instead of calling it
+// directly, which the generator refuses.
 package stray
 
 import "github.com/argus-labs/world-engine/world"
 
-// A is registered inside the Module call.
+// A is a table row.
 type A struct {
 	X int
 }
 
-// B is registered in a function no Module call reaches.
-type B struct {
-	Y int
-}
-
-// Module declares A.
-func Module() world.ModuleDef {
-	return world.Module("stray", world.Component[A]())
-}
-
-// Extra returns a part for a caller in another package to add.
-func Extra() world.Part {
-	return world.Component[B]()
+// Register tries to register A indirectly through a function value.
+func Register(reg *world.Registry) {
+	fn := world.NewTable[A]
+	fn(reg, "stray.A")
 }

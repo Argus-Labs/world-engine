@@ -1,5 +1,4 @@
-// Package useshared includes a module whose types the generator cannot attribute: lib.Left
-// registers through a function that lib.Right reaches too.
+// Package useshared calls two foreign constructors that both reach a shared internal helper.
 package useshared
 
 import (
@@ -7,7 +6,8 @@ import (
 	"github.com/argus-labs/world-engine/world/wiregen/testdata/foreign/lib"
 )
 
-// Modules is the shard's manifest.
-func Modules() []world.ModuleDef {
-	return []world.ModuleDef{lib.Left()}
+// NewGame calls NewLeft (and references NewRight) which both reach sharedParts once.
+func NewGame(reg *world.Registry) {
+	lib.NewLeft(reg)
+	lib.NewRight(reg)
 }

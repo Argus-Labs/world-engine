@@ -1,14 +1,14 @@
-// Package dynamic names its module at run time, which the generator cannot read.
+// Package dynamic names its table at run time, which the generator cannot read.
 package dynamic
 
 import "github.com/argus-labs/world-engine/world"
 
-// A is a component.
+// A is a table row.
 type A struct {
 	X int
 }
 
-// Module declares A under a name only the caller knows.
-func Module(name string) world.ModuleDef {
-	return world.Module(name, world.Component[A]())
+// Register declares A under a name only the caller knows.
+func Register(reg *world.Registry, name string) {
+	world.NewTable[A](reg, name)
 }

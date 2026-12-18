@@ -266,10 +266,10 @@ func (g *csGen) schemaDecl(w *csWriter) {
 	for _, ct := range g.types {
 		var kind, extra string
 
-		switch ct.t.Kind { //nolint:exhaustive // a struct is not registered, and queues and signals are left out
-		case wire.KindComponent:
+		switch ct.t.Kind { //nolint:exhaustive // structs and server-only kinds are left out
+		case wire.KindTable:
 			kind = "TableType"
-		case wire.KindSingleton:
+		case wire.KindVar:
 			kind = "SingletonType"
 		case wire.KindEvent:
 			kind = "EventType"

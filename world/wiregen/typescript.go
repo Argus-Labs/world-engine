@@ -81,8 +81,8 @@ export function connect(options: ConnectOptions) {
 		kind         wire.Kind
 		name, method string
 	}{
-		{wire.KindComponent, "tables", "table"},
-		{wire.KindSingleton, "singletons", "singleton"},
+		{wire.KindTable, "tables", "table"},
+		{wire.KindVar, "singletons", "singleton"},
 		{wire.KindCommand, "commands", "command"},
 		{wire.KindEvent, "events", "event"},
 	} {

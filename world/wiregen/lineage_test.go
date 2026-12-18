@@ -16,11 +16,6 @@ import (
 	"github.com/argus-labs/world-engine/world/wiregen"
 )
 
-// TestGeneratedSiblingsAreToldApart runs the review's sibling scenario (F3) through the
-// generator. Two projects start from one generated lock, and each adds a different empty command
-// and generates. Both runs succeed with the command at the same type ID and epoch, and nothing
-// the locks pin tells them apart. The lineage check against the released parent passes each, the
-// check of one against the other refuses it, and a lock with both histories is not read at all.
 func TestGeneratedSiblingsAreToldApart(t *testing.T) {
 	t.Parallel()
 
@@ -36,10 +31,10 @@ func TestGeneratedSiblingsAreToldApart(t *testing.T) {
 			"// "+command+" is a command one sibling adds.\ntype "+command+" struct{}\n"), 0o600))
 
 		source := e.read("evolve.go")
-		source = strings.Replace(source, "\t\tworld.Command[Bank](),\n", "", 1)
-		source = strings.Replace(source, "\t\tworld.Command[Collect](),\n", "", 1)
-		source = strings.Replace(source, "\t\tworld.Component[Legacy](world.Public),\n",
-			"\t\tworld.Component[Legacy](world.Public),\n\t\tworld.Command["+command+"](),\n", 1)
+		source = strings.Replace(source, "\tworld.NewCommand[Bank](reg, \"evolve.Bank\")\n\n", "", 1)
+		source = strings.Replace(source, "\tworld.NewCommand[Collect](reg, \"evolve.Collect\")\n\n", "", 1)
+		source = strings.Replace(source, "\treturn &Game{\n",
+			"\tworld.NewCommand["+command+"](reg, \"evolve."+command+"\")\n\n\treturn &Game{\n", 1)
 		require.NoError(t, os.WriteFile(e.path("evolve.go"), []byte(source), 0o600))
 
 		result := e.write(wiregen.Options{})
@@ -66,8 +61,7 @@ func TestGeneratedSiblingsAreToldApart(t *testing.T) {
 	require.ErrorIs(t, bank.CheckLineage(collect), wire.ErrLineage)
 	require.ErrorIs(t, collect.CheckLineage(bank), wire.ErrLineage)
 
-	// The two locks merged, histories side by side: `world gen` and `world gen --check` refuse to
-	// read the result.
+	// The two locks merged, histories side by side: world gen refuses to read the result.
 	r := bank.Revision()
 	merged := collectText +
 		"revision " + hex.EncodeToString(r.ID[:]) + " epoch 1 schema " + hex.EncodeToString(r.SchemaHash[:]) + "\n"
@@ -78,8 +72,6 @@ func TestGeneratedSiblingsAreToldApart(t *testing.T) {
 	require.ErrorContains(t, err, "world.lock")
 }
 
-// gitRepo is a repository of its own in a temporary directory, which ignores the user's git
-// configuration.
 type gitRepo struct {
 	t   *testing.T
 	dir string
@@ -104,7 +96,6 @@ func (r *gitRepo) run(args ...string) {
 	cmd := exec.CommandContext(r.t.Context(), "git", args...)
 	cmd.Dir = r.dir
 
-	// Nothing from a git that runs the tests, such as a hook's GIT_DIR, may point elsewhere.
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
 	env = append(env,
 		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
@@ -117,7 +108,6 @@ func (r *gitRepo) run(args ...string) {
 	require.NoError(r.t, err, "git %v: %s", args, out)
 }
 
-// commit writes a lock to path, relative to the repository, and commits it.
 func (r *gitRepo) commit(path string, lock *wire.Lock) {
 	r.t.Helper()
 
@@ -128,15 +118,12 @@ func (r *gitRepo) commit(path string, lock *wire.Lock) {
 	r.run("commit", "-q", "-m", "lock")
 }
 
-// TestReleasedLockReadsGit: a released lock is named by a git revision, for the lock at the same
-// path, or by REV:PATH. A revision without the lock is reported as nothing released, and one git
-// does not know is an error rather than a release with no lock.
 func TestReleasedLockReadsGit(t *testing.T) {
 	t.Parallel()
 
 	repo := newGitRepo(t)
 
-	first, err := wire.ParseLock("version 1\nepoch 1\n\npublic component shop.Price = 1 {\n  Value fixed = 1\n}\n")
+	first, err := wire.ParseLock("version 3\nepoch 1\n\npublic table shop.Price = 1 {\n  Value fixed = 1\n}\n")
 	require.NoError(t, err)
 
 	schema := first.Schema()
@@ -159,34 +146,28 @@ func TestReleasedLockReadsGit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, second.Revision(), released.Revision())
 
-	// Relative to dir.
 	shardDir := filepath.Join(repo.dir, "shard")
 	released, _, err = wiregen.ReleasedLock(t.Context(), shardDir, lockPath, "v1:./world.lock")
 	require.NoError(t, err)
 	assert.Equal(t, first.Revision(), released.Revision())
 
-	// Nothing at that path in that revision.
 	released, where, err = wiregen.ReleasedLock(t.Context(), repo.dir, lockPath, "v1:elsewhere/world.lock")
 	require.NoError(t, err)
 	assert.Nil(t, released)
 	assert.Equal(t, "v1:elsewhere/world.lock", where)
 
-	// Not a revision.
 	for _, spec := range []string{"v2", "no-such-branch:shard/world.lock", ":shard/world.lock", "--all"} {
 		_, _, err = wiregen.ReleasedLock(t.Context(), repo.dir, lockPath, spec)
 		require.ErrorIs(t, err, wiregen.ErrRevision, spec)
 	}
 }
 
-// TestReleasedLockHandlesDashPrefixedRefAndSpacedPath exercises git cat-file --end-of-options
-// with a dash-prefixed ref so it cannot be interpreted as a git option, and verifies leading
-// whitespace in a repository subdirectory path is preserved.
 func TestReleasedLockHandlesDashPrefixedRefAndSpacedPath(t *testing.T) {
 	t.Parallel()
 
 	repo := newGitRepo(t)
 
-	lock, err := wire.ParseLock("version 1\nepoch 1\n\npublic component shop.Price = 1 {\n  Value fixed = 1\n}\n")
+	lock, err := wire.ParseLock("version 3\nepoch 1\n\npublic table shop.Price = 1 {\n  Value fixed = 1\n}\n")
 	require.NoError(t, err)
 
 	repo.commit("shard/world.lock", lock)

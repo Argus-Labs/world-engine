@@ -12,7 +12,7 @@ type A struct {
 // Hidden keeps the field in use.
 func (a A) Hidden() int { return a.hidden }
 
-// Module declares A.
-func Module() world.ModuleDef {
-	return world.Module("unexported", world.Component[A]())
+// Register declares A.
+func Register(reg *world.Registry) {
+	world.NewTable[A](reg, "unexported.A")
 }

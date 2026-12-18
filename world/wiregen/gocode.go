@@ -19,12 +19,10 @@ import (
 // package wire does, one statement for each of its cases: the tests hold the two to the same
 // bytes, the same decoded values and the same equality.
 //
-// A registered type, and every struct one holds, gets three functions that work on the value as a
-// message: wireAppend<T> writes its fields, wireDecode<T> reads them, wireEqual<T> compares two
-// values. A list, array or map type gets helpers of its own, shared by every field of that type:
-// wireField<T> writes it as a field, wireRead<T> reads one occurrence of the field, and
-// wireWrap<T> and wireUnwrap<T> carry it inside another collection. wireSame<T> compares two
-// values passed by value, which is what List.EqualFunc and Map.EqualFunc call.
+// A registered type, and every struct one holds, gets functions keyed by (Go type, schema wire
+// ref) so that one Go struct held under two structural wire names (which may carry different field
+// numbers after schema evolution) gets independent append/decode codecs, while equality and map
+// allocation helpers are keyed by Go type alone.
 
 // shape is how the wire carries a described type. It mirrors the kinds of the reflection codec.
 type shape uint8
@@ -52,14 +50,6 @@ func shapeOf(d *wire.TypeDesc) shape {
 		return shapeEntity
 	case wire.SpecialFixed:
 		return shapeFixed
-	case wire.SpecialList:
-		if d.Elem.IsPlainByte() {
-			return shapeByteList
-		}
-
-		return shapeList
-	case wire.SpecialMap:
-		return shapeMap
 	case wire.NotSpecial:
 	}
 
@@ -76,12 +66,20 @@ func shapeOf(d *wire.TypeDesc) shape {
 		return shapeFloat64
 	case reflect.String:
 		return shapeString
+	case reflect.Slice:
+		if d.Elem.IsPlainByte() {
+			return shapeByteList
+		}
+
+		return shapeList
 	case reflect.Array:
 		if d.Elem.IsPlainByte() {
 			return shapeByteArray
 		}
 
 		return shapeArray
+	case reflect.Map:
+		return shapeMap
 	default:
 		return shapeStruct
 	}
@@ -126,7 +124,8 @@ func (s shape) packable() bool {
 
 // Names the generated functions use for their own variables. An import is never given one.
 var genLocals = []string{ //nolint:gochecknoglobals // a constant list
-	"a", "b", "e", "entry", "extra", "first", "i", "items", "k", "n", "num", "r", "slot", "sub", "v", "w", "x", "y",
+	"a", "b", "codecs", "e", "entry", "extra", "first", "i", "items", "k", "n", "num",
+	"ok", "other", "r", "reg", "schema", "slot", "sub", "v", "w", "x", "y",
 }
 
 const (
@@ -142,7 +141,7 @@ const (
 // a pointer to it, and what to call methods on, index or slice.
 type place struct {
 	expr, ptr, recv string
-	// loop is set for the variable of a range loop over a List or a Map.
+	// loop is set for a loop-local variable whose address would escape inside a recursive cycle.
 	loop bool
 }
 
@@ -151,7 +150,7 @@ func at(expr string) place {
 	return place{expr: expr, ptr: "&" + expr, recv: expr}
 }
 
-// each is the place of the variable of a range loop over a List or a Map.
+// each is the place of a loop-local variable.
 func each(name string) place {
 	p := at(name)
 	p.loop = true
@@ -169,6 +168,13 @@ type source struct {
 	name, ptr string
 }
 
+// codecKey identifies one generated encode/decode helper: a Go type paired with its structural
+// wire type reference (wire name for messages/structs, ref.String() for collections).
+type codecKey struct {
+	d   *wire.TypeDesc
+	ref string
+}
+
 // gen writes the generated file of one package.
 type gen struct {
 	src  *Source
@@ -178,9 +184,15 @@ type gen struct {
 	// imports maps an import path to the name the file gives it, and names holds those names.
 	imports map[string]string
 	names   map[string]struct{}
-	// mangled is the name each type has inside function names, and taken the types that own them.
-	mangled map[*wire.TypeDesc]string
-	taken   map[string]*wire.TypeDesc
+
+	// mangledCodec names encode/decode helpers by (Go type, wire ref).
+	mangledCodec map[codecKey]string
+	takenCodec   map[string]codecKey
+
+	// mangledType names Go-type-only helpers (equal, same, fillMaps) by Go type alone.
+	mangledType map[*wire.TypeDesc]string
+	takenType   map[string]*wire.TypeDesc
+
 	// funcs holds the source of every function by name. queue holds the ones still to be written.
 	funcs map[string]string
 	queue []pending
@@ -195,17 +207,21 @@ type pending struct {
 	emit func() string
 }
 
-// goFile returns the source of the generated file of one package: the codecs of the types its
-// modules register. embedLock is set for the package world.lock is written next to, which
-// then carries the lock in the binary.
-func (s *Source) goFile(pkg *SourcePackage, lock *wire.Lock, embedLock bool) ([]byte, error) {
+// goFile returns the source of the generated file of one package. isHome is set for the shard's
+// root package (which inlines foreign codecs and aggregates other named packages' WireCodecs).
+// embedLock is set when world.lock lives in this package's directory.
+func (s *Source) goFile(pkg *SourcePackage, lock *wire.Lock, isHome, embedLock bool) ([]byte, error) {
 	g := &gen{
-		src: s, pkg: pkg, lock: lock,
-		imports: make(map[string]string),
-		names:   make(map[string]struct{}),
-		mangled: make(map[*wire.TypeDesc]string),
-		taken:   make(map[string]*wire.TypeDesc),
-		funcs:   make(map[string]string),
+		src:          s,
+		pkg:          pkg,
+		lock:         lock,
+		imports:      make(map[string]string),
+		names:        make(map[string]struct{}),
+		mangledCodec: make(map[codecKey]string),
+		takenCodec:   make(map[string]codecKey),
+		mangledType:  make(map[*wire.TypeDesc]string),
+		takenType:    make(map[string]*wire.TypeDesc),
+		funcs:        make(map[string]string),
 	}
 
 	g.wire = g.importName(wire.CorePkgPath()+"/wire", "wire")
@@ -213,15 +229,28 @@ func (s *Source) goFile(pkg *SourcePackage, lock *wire.Lock, embedLock bool) ([]
 	var codecs strings.Builder
 
 	for _, decl := range pkg.Decls {
-		msg, err := g.message(decl.Type, decl.Name)
+		if err := g.emitCodecEntry(&codecs, decl, false); err != nil {
+			return nil, err
+		}
+	}
+
+	var aggregates []string
+
+	if isHome {
+		for _, foreign := range s.Foreign {
+			for _, decl := range foreign.Decls {
+				if err := g.emitCodecEntry(&codecs, decl, true); err != nil {
+					return nil, err
+				}
+			}
+		}
+
+		var err error
+
+		aggregates, err = g.aggregatePackages()
 		if err != nil {
 			return nil, err
 		}
-
-		fingerprint, _ := lock.Fingerprint(decl.Name)
-
-		fmt.Fprintf(&codecs, "%s.GeneratedCodec(0x%016x, %s, %s, %s), // %s\n",
-			g.wire, fingerprint, g.appendFn(msg), g.decodeFn(msg), g.equalFn(decl.Type), decl.Name)
 	}
 
 	for len(g.queue) > 0 {
@@ -234,19 +263,205 @@ func (s *Source) goFile(pkg *SourcePackage, lock *wire.Lock, embedLock bool) ([]
 		return nil, g.err
 	}
 
-	return g.file(codecs.String(), embedLock)
+	return g.file(codecs.String(), aggregates, embedLock)
 }
 
-// definition preserves the manifest's parameter types, including configuration
-// from another package. Parameter names are local to the generated file.
+func (g *gen) emitCodecEntry(codecs *strings.Builder, decl wire.Decl, foreign bool) error {
+	if decl.Kind == wire.KindSnapshotter {
+		return nil
+	}
+
+	if foreign {
+		if err := g.checkAccessible(decl.Type, decl.Name, make(map[*wire.TypeDesc]bool)); err != nil {
+			return err
+		}
+	}
+
+	msg, err := g.message(decl.Type, decl.Name)
+	if err != nil {
+		return err
+	}
+
+	fingerprint, _ := g.lock.Fingerprint(decl.Name)
+
+	fmt.Fprintf(codecs, "%s.GeneratedCodec(0x%016x, %s, %s, %s), // %s\n",
+		g.wire, fingerprint, g.appendFn(msg), g.decodeFn(msg), g.equalFn(decl.Type), decl.Name)
+
+	return nil
+}
+
+func (g *gen) aggregatePackages() ([]string, error) {
+	var aggregates []string
+
+	for _, other := range g.src.Packages {
+		if other == g.pkg || !hasCodecDecls(other.Decls) {
+			continue
+		}
+
+		if other.Name == "main" || importsTransitively(other.pkg, g.pkg.Path) {
+			if g.pkg.game != nil {
+				return nil, fmt.Errorf(
+					"%w: package %s cannot aggregate codecs from %s; put //world:game in the root package",
+					ErrSource, g.pkg.Path, other.Path)
+			}
+
+			continue
+		}
+
+		aggregates = append(aggregates, g.importName(other.Path, other.Name))
+	}
+
+	return aggregates, nil
+}
+
+func hasCodecDecls(decls []wire.Decl) bool {
+	for _, decl := range decls {
+		if decl.Kind != wire.KindSnapshotter {
+			return true
+		}
+	}
+
+	return false
+}
+
+func importsTransitively(from *types.Package, targetPath string) bool {
+	return findPackage(from, targetPath) != nil
+}
+
+func (g *gen) checkAccessible(d *wire.TypeDesc, wireName string, seen map[*wire.TypeDesc]bool) error {
+	if d == nil || seen[d] {
+		return nil
+	}
+
+	seen[d] = true
+
+	if t, ok := g.src.types[d]; ok {
+		if err := checkNamedAccessible(t, g.pkg.Path, wireName); err != nil {
+			return err
+		}
+	}
+
+	if err := g.checkAccessible(d.Key, wireName, seen); err != nil {
+		return err
+	}
+
+	if err := g.checkAccessible(d.Elem, wireName, seen); err != nil {
+		return err
+	}
+
+	for _, f := range wireFields(d) {
+		if err := g.checkAccessible(f.Type, wireName, seen); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func checkNamedAccessible(t types.Type, pkgPath, wireName string) error {
+	t = types.Unalias(t)
+
+	switch u := t.(type) {
+	case *types.Named:
+		obj := u.Obj()
+		if obj.Pkg() != nil && obj.Pkg().Path() != pkgPath && !obj.Exported() {
+			return fmt.Errorf(
+				"%w: %s uses unexported type %s from %s; include %s in patterns or export the type",
+				ErrSource, wireName, obj.Name(), obj.Pkg().Path(), obj.Pkg().Path())
+		}
+
+		for arg := range u.TypeArgs().Types() {
+			if err := checkNamedAccessible(arg, pkgPath, wireName); err != nil {
+				return err
+			}
+		}
+	case *types.Slice:
+		return checkNamedAccessible(u.Elem(), pkgPath, wireName)
+	case *types.Array:
+		return checkNamedAccessible(u.Elem(), pkgPath, wireName)
+	case *types.Map:
+		if err := checkNamedAccessible(u.Key(), pkgPath, wireName); err != nil {
+			return err
+		}
+
+		return checkNamedAccessible(u.Elem(), pkgPath, wireName)
+	}
+
+	return nil
+}
+
+// wireFields returns the struct fields carried on the wire (skipping blank fields and zero-length
+// arrays).
+func wireFields(d *wire.TypeDesc) []wire.FieldDesc {
+	var out []wire.FieldDesc
+
+	for i := range d.Fields {
+		f := &d.Fields[i]
+		if f.Name == "_" || (f.Type.Kind == reflect.Array && f.Type.Len == 0) {
+			continue
+		}
+
+		out = append(out, *f)
+	}
+
+	return out
+}
+
+func (g *gen) snapshotterNames() []string {
+	var names []string
+
+	for _, decl := range g.src.Decls {
+		if decl.Kind == wire.KindSnapshotter {
+			names = append(names, decl.Name)
+		}
+	}
+
+	return names
+}
+
+func (g *gen) wireCatalog() string {
+	core := g.importName(wire.CorePkgPath(), "world")
+	snaps := g.snapshotterNames()
+
+	opts := fmt.Sprintf("%s.WithCodecs(%s()...)", g.wire, genCodecsFn)
+
+	if len(snaps) > 0 {
+		quoted := make([]string, len(snaps))
+		for i, name := range snaps {
+			quoted[i] = strconv.Quote(name)
+		}
+
+		opts += fmt.Sprintf(", %s.WithSnapshotters(%s)", g.wire, strings.Join(quoted, ", "))
+	}
+
+	return fmt.Sprintf(`// %s binds a world schema to the generated lock and codecs.
+func %s(schema []%s.SchemaEntry) (*%s.Catalog, error) {
+	return %s.BindText(schema, %s(), %s)
+}
+
+`, genCatalog, genCatalog, core, g.wire, g.wire, genWireLockFn, opts)
+}
+
+// definition emits Definition(...) for a //world:game constructor, forwarding any extra
+// parameters and wrapping concrete Game return types with world.MakeFactory.
 func (g *gen) definition() string {
 	core := g.importName(wire.CorePkgPath(), "world")
 	server := g.importName(wire.CorePkgPath()+"/server", "server")
-	fn := g.pkg.game
+	spec := g.pkg.game
+	fn := spec.fn
 
 	var params, args []string
 
-	for param := range fn.Signature().Params().Variables() {
+	startIdx := 0
+	if spec.direct {
+		// Parameter 0 is *world.Registry.
+		startIdx = 1
+	}
+
+	sigParams := fn.Signature().Params()
+	for i := startIdx; i < sigParams.Len(); i++ {
+		param := sigParams.At(i)
+
 		name := fmt.Sprintf("arg%d", len(args))
 		if name == fn.Name() {
 			name += "_"
@@ -263,35 +478,52 @@ func (g *gen) definition() string {
 
 	params = append(params, config+" ...func(*"+server+".Options)")
 
-	catalog := fmt.Sprintf(`// %s binds a world schema to the generated lock and codecs.
-func %s(schema []%s.SchemaEntry) (*%s.Catalog, error) {
-	return %s.BindText(schema, %s(), %s()...)
-}
+	var factoryExpr string
 
-`, genCatalog, genCatalog, core, g.wire, g.wire, genWireLockFn, genCodecsFn)
+	switch {
+	case spec.direct && len(args) == 0 && spec.wrap:
+		factoryExpr = fmt.Sprintf("%s.MakeFactory(%s)", core, fn.Name())
+	case spec.direct && len(args) == 0:
+		factoryExpr = fn.Name()
+	case spec.direct:
+		regName := "reg"
+		if regName == fn.Name() {
+			regName += "_"
+		}
 
-	return catalog + fmt.Sprintf(`// %s binds the game manifest to its generated protocol.
+		factoryExpr = fmt.Sprintf("func(%s *%s.Registry) %s.Game {\n\treturn %s(%s, %s)\n}",
+			regName, core, core, fn.Name(), regName, strings.Join(args, ", "))
+	case spec.wrap:
+		factoryExpr = fmt.Sprintf("%s.MakeFactory(%s(%s))", core, fn.Name(), strings.Join(args, ", "))
+	default:
+		factoryExpr = fmt.Sprintf("%s(%s)", fn.Name(), strings.Join(args, ", "))
+	}
+
+	return fmt.Sprintf(`// %s binds the game constructor to its generated protocol.
 func %s(%s) %s.Definition {
-	return %s.Define(%s(%s), %s(), %s(), %s...)
+	return %s.Define(%s, %s(), %s(), %s...)
 }
 
-`, genDefinition, genDefinition, strings.Join(params, ", "), core, server, fn.Name(), strings.Join(args, ", "),
+`, genDefinition, genDefinition, strings.Join(params, ", "), core, server, factoryExpr,
 		genWireLockFn, genCodecsFn, config)
 }
 
 // file assembles the generated file from its parts.
-func (g *gen) file(codecs string, embedLock bool) ([]byte, error) {
+func (g *gen) file(codecs string, aggregates []string, embedLock bool) ([]byte, error) {
 	names := slices.Sorted(maps.Keys(g.funcs))
 
 	declared := append([]string{genCodecsFn}, names...)
+	catalog := ""
+
 	if embedLock {
-		declared = append(declared, genWireLock, genWireLockFn)
+		declared = append(declared, genWireLock, genWireLockFn, genCatalog)
+		catalog = g.wireCatalog()
 	}
 
 	definition := ""
 
 	if g.pkg.game != nil {
-		declared = append(declared, genDefinition, genCatalog)
+		declared = append(declared, genDefinition)
 		definition = g.definition()
 	}
 
@@ -330,19 +562,24 @@ func (g *gen) file(codecs string, embedLock bool) ([]byte, error) {
 		fmt.Fprintf(&b, "func %s() string {\nreturn %s\n}\n\n", genWireLockFn, genWireLock)
 	}
 
+	b.WriteString(catalog)
 	b.WriteString(definition)
 
-	fmt.Fprintf(
-		&b,
-		"// %s returns the generated codec of every type this package's modules register. A server\n",
-		genCodecsFn,
-	)
-	fmt.Fprintf(
-		&b,
-		"// passes them to %s.Bind, which uses each in place of the codec it would build from reflection.\n",
-		g.wire,
-	)
-	fmt.Fprintf(&b, "func %s() []%s.Generated {\nreturn []%s.Generated{\n%s}\n}\n", genCodecsFn, g.wire, g.wire, codecs)
+	fmt.Fprintf(&b, "// %s returns the generated wire codecs for this package.\n", genCodecsFn)
+
+	if len(aggregates) == 0 {
+		fmt.Fprintf(&b, "func %s() []%s.Generated {\nreturn []%s.Generated{\n%s}\n}\n",
+			genCodecsFn, g.wire, g.wire, codecs)
+	} else {
+		fmt.Fprintf(&b, "func %s() []%s.Generated {\ncodecs := []%s.Generated{\n%s}\n",
+			genCodecsFn, g.wire, g.wire, codecs)
+
+		for _, other := range aggregates {
+			fmt.Fprintf(&b, "codecs = append(codecs, %s.%s()...)\n", other, genCodecsFn)
+		}
+
+		b.WriteString("\nreturn codecs\n}\n")
+	}
 
 	for _, name := range names {
 		b.WriteString("\n" + g.funcs[name])
@@ -416,20 +653,39 @@ func (g *gen) fail(err error) {
 	}
 }
 
-// mangle returns the name a type has inside the names of generated functions.
-func (g *gen) mangle(d *wire.TypeDesc) string {
-	if name, ok := g.mangled[d]; ok {
+// mangleCodec returns the unique suffix for an encode/decode helper keyed by (Go type, wire ref).
+func (g *gen) mangleCodec(d *wire.TypeDesc, ref string) string {
+	key := codecKey{d: d, ref: ref}
+	if name, ok := g.mangledCodec[key]; ok {
 		return name
 	}
 
 	base := g.mangleBase(d)
 	name := base
 
-	for n := 2; g.taken[name] != nil; n++ {
+	for n := 2; g.takenCodec[name] != (codecKey{}); n++ {
 		name = base + strconv.Itoa(n)
 	}
 
-	g.mangled[d], g.taken[name] = name, d
+	g.mangledCodec[key], g.takenCodec[name] = name, key
+
+	return name
+}
+
+// mangleType returns the unique suffix for a Go-type-only helper (equal, same, fillMaps).
+func (g *gen) mangleType(d *wire.TypeDesc) string {
+	if name, ok := g.mangledType[d]; ok {
+		return name
+	}
+
+	base := g.mangleBase(d)
+	name := base
+
+	for n := 2; g.takenType[name] != nil; n++ {
+		name = base + strconv.Itoa(n)
+	}
+
+	g.mangledType[d], g.takenType[name] = name, d
 
 	return name
 }
@@ -440,10 +696,6 @@ func (g *gen) mangleBase(d *wire.TypeDesc) string {
 		return "Entity"
 	case wire.SpecialFixed:
 		return "Fixed"
-	case wire.SpecialList:
-		return "ListOf" + g.mangle(d.Elem)
-	case wire.SpecialMap:
-		return "MapOf" + g.mangle(d.Key) + "To" + g.mangle(d.Elem)
 	case wire.NotSpecial:
 	}
 
@@ -452,8 +704,12 @@ func (g *gen) mangleBase(d *wire.TypeDesc) string {
 		return identifier(d.Name)
 	case d.Name != "":
 		return identifier(d.PkgPath[strings.LastIndexByte(d.PkgPath, '/')+1:]) + identifier(d.Name)
+	case d.Kind == reflect.Slice:
+		return "ListOf" + g.mangleBase(d.Elem)
+	case d.Kind == reflect.Map:
+		return "MapOf" + g.mangleBase(d.Key) + "To" + g.mangleBase(d.Elem)
 	case d.Kind == reflect.Array:
-		return fmt.Sprintf("Array%dOf%s", d.Len, g.mangle(d.Elem))
+		return fmt.Sprintf("Array%dOf%s", d.Len, g.mangleBase(d.Elem))
 	default:
 		return identifier(d.Kind.String())
 	}
@@ -491,13 +747,15 @@ func (g *gen) need(name string, emit func() string) string {
 // message is a type seen as a protobuf message: a struct with its fields, or a registered type
 // that is not a struct, which is a message with one field holding the value.
 type message struct {
-	d      *wire.TypeDesc
-	fields []messageField
+	wireName string
+	d        *wire.TypeDesc
+	fields   []messageField
 }
 
 type messageField struct {
 	num uint32
 	d   *wire.TypeDesc
+	ref wire.TypeRef
 	// name is the struct field's name. It is empty when the field is the whole value.
 	name string
 }
@@ -511,13 +769,9 @@ func (f messageField) in(ptr string) place {
 	return at(ptr + "." + f.name)
 }
 
-// message returns the message of a struct, or of the registered type wireName when d is not one.
+// message returns the message of a struct or non-struct registered type under wireName.
 func (g *gen) message(d *wire.TypeDesc, wireName string) (message, error) {
-	msg := message{d: d}
-
-	if shapeOf(d) == shapeStruct {
-		wireName = d.WireName
-	}
+	msg := message{wireName: wireName, d: d}
 
 	locked, ok := g.lock.Type(wireName)
 	if !ok {
@@ -535,7 +789,7 @@ func (g *gen) message(d *wire.TypeDesc, wireName string) (message, error) {
 			)
 		}
 
-		msg.fields = []messageField{{num: locked.Fields[0].Number, d: d}}
+		msg.fields = []messageField{{num: locked.Fields[0].Number, d: d, ref: locked.Fields[0].Type}}
 
 		return msg, nil
 	}
@@ -552,15 +806,20 @@ func (g *gen) message(d *wire.TypeDesc, wireName string) (message, error) {
 			)
 		}
 
-		msg.fields = append(msg.fields, messageField{num: pinned.Number, d: d.Fields[i].Type, name: pinned.Name})
+		msg.fields = append(msg.fields, messageField{
+			num:  pinned.Number,
+			d:    d.Fields[i].Type,
+			ref:  pinned.Type,
+			name: pinned.Name,
+		})
 	}
 
 	return msg, nil
 }
 
-// structMessage is message for a struct that a registered type holds.
-func (g *gen) structMessage(d *wire.TypeDesc) message {
-	msg, err := g.message(d, d.WireName)
+// structMessage is message for a nested struct identified by its structural wire name ref.Name.
+func (g *gen) structMessage(d *wire.TypeDesc, wireName string) message {
+	msg, err := g.message(d, wireName)
 	if err != nil {
 		g.fail(err)
 	}

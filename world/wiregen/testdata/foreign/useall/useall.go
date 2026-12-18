@@ -1,5 +1,4 @@
-// Package useall is a game with no type of its own: every module of its manifest is another
-// package's, named in the ways a manifest can name one.
+// Package useall registers no types of its own: every registration comes from foreign helpers.
 package useall
 
 import (
@@ -7,10 +6,17 @@ import (
 	"github.com/argus-labs/world-engine/world/wiregen/testdata/foreign/lib"
 )
 
-// Modules is the shard's manifest: a module held in a variable, one a function returns, and a
-// list that holds a module of a third package.
-func Modules() []world.ModuleDef {
-	mods := []world.ModuleDef{lib.Gamma, lib.Delta()}
+// Game implements world.Game.
+type Game struct{}
 
-	return append(mods, lib.Both()...)
+// Update implements world.Game.
+func (*Game) Update(*world.Context) {}
+
+// NewGame builds the shard using a factory var, a factory function, and a helper calling a third package.
+func NewGame(reg *world.Registry) *Game {
+	_ = lib.Gamma(reg)
+	_ = lib.Delta()(reg)
+	lib.Both(reg)
+
+	return &Game{}
 }

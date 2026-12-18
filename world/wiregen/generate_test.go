@@ -1,6 +1,8 @@
 package wiregen_test
 
 import (
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,54 +11,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/tests/fixtures/combat"
-	"github.com/argus-labs/world-engine/tests/fixtures/kitchen"
-	"github.com/argus-labs/world-engine/tests/fixtures/kitchen/pantry"
 	"github.com/argus-labs/world-engine/world/wire"
 	"github.com/argus-labs/world-engine/world/wiregen"
+	"github.com/argus-labs/world-engine/world/wiregen/testdata/kitchen"
+	"github.com/argus-labs/world-engine/world/wiregen/testdata/physicsgame"
 )
-
-const (
-	kitchenPkg = "github.com/argus-labs/world-engine/tests/fixtures/kitchen"
-	pantryPkg  = kitchenPkg + "/pantry"
-)
-
-// TestStaticSchemaEqualsReflectedSchemaKitchen: the same as for combat, over a shard of two
-// packages that holds every shape the wire carries.
-func TestStaticSchemaEqualsReflectedSchemaKitchen(t *testing.T) {
-	t.Parallel()
-
-	fromSource := static(t, kitchenPkg, pantryPkg)
-	running := reflected(t, kitchen.Module(), pantry.Module())
-
-	require.Equal(t, running, fromSource)
-
-	// Bytes are bytes whichever way the type was read, and a named byte is a number.
-	shapes, ok := fromSource.Type("kitchen.Shapes")
-	require.True(t, ok)
-
-	for name, want := range map[string]string{
-		"Blob": "bytes", "Raw": "bytes<5>", "Hash": "bytes<8>", "Levels": "array<3,uint8>",
-		"Blobs": "list<bytes>", "OfHash": "map<sint8,bytes<8>>",
-	} {
-		field, found := shapes.Field(name)
-		require.True(t, found, name)
-		assert.Equal(t, want, field.Type.String(), name)
-	}
-
-	// The signal that never leaves a tick is not in the schema.
-	_, ok = fromSource.Type("kitchen.Whisper")
-	assert.False(t, ok)
-
-	// The message type of the outbox is, as an outbox.
-	parcel, ok := fromSource.Type("kitchen.Parcel")
-	require.True(t, ok)
-	assert.Equal(t, wire.KindOutbox, parcel.Kind)
-}
 
 // TestCheckedInOutputsAreCurrent runs the generator over the packages whose generated files are
-// checked in, and requires that it would write nothing: what `world gen --check` does. It fails
-// when a type changes and `world gen` is not run again.
+// checked in, and requires that it would write nothing: what `world gen --check` does.
 func TestCheckedInOutputsAreCurrent(t *testing.T) {
 	t.Parallel()
 
@@ -65,20 +27,20 @@ func TestCheckedInOutputsAreCurrent(t *testing.T) {
 		lock     string
 		files    int
 	}{
-		"kitchen": {patterns: []string{kitchenPkg, pantryPkg}, lock: kitchen.WireLock(), files: 4},
-		"combat":  {patterns: []string{combatPkg}, lock: combat.WireLock(), files: 3},
+		"kitchen":     {patterns: []string{kitchenPkg, pantryPkg}, lock: kitchen.WireLock(), files: 4},
+		"physicsgame": {patterns: []string{physicsGamePkg}, lock: physicsgame.WireLock(), files: 3},
 	}
+
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			result, err := wiregen.Generate(wiregen.Options{Patterns: tc.patterns})
 			require.NoError(t, err)
-			assert.Empty(t, result.Findings, "the Go types and world.lock differ: run `world gen`")
-			assert.Empty(t, result.Stale(), "generated files are out of date: run `world gen`")
+			assert.Empty(t, result.Findings, "the Go types and world.lock differ")
+			assert.Empty(t, result.Stale(), "generated files are out of date")
 			assert.Len(t, result.Files, tc.files)
 
-			// The lock the binary embeds is the lock on disk.
 			embedded, err := wire.ParseLock(tc.lock)
 			require.NoError(t, err)
 			assert.Equal(t, result.Lock.Hash(), embedded.Hash())
@@ -86,8 +48,8 @@ func TestCheckedInOutputsAreCurrent(t *testing.T) {
 	}
 }
 
-// TestGenerateRefusesWhatItCannotRead: a manifest the generator cannot read is an error that
-// says where, and never a schema with a type missing.
+// TestGenerateRefusesWhatItCannotRead checks that unreadable source fails with a clear error and
+// location, never silently dropping a type.
 func TestGenerateRefusesWhatItCannotRead(t *testing.T) {
 	t.Parallel()
 
@@ -95,11 +57,12 @@ func TestGenerateRefusesWhatItCannotRead(t *testing.T) {
 		is   error
 		says string
 	}{
-		"stray":      {is: wiregen.ErrSource, says: "stray.go:23"},
+		"stray":      {is: wiregen.ErrSource, says: "stray.go:14"},
 		"dynamic":    {is: wiregen.ErrSource, says: "dynamic.go:13"},
 		"unexported": {is: wire.ErrSchema, says: "unexported.A.hidden is unexported"},
-		"nothing":    {is: wiregen.ErrSource, says: ""},
+		"nothing":    {is: wiregen.ErrSource, says: "no world registrations"},
 	}
+
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -111,8 +74,8 @@ func TestGenerateRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// TestGenerateReplacesStaleCode: generated code left over from before the types changed does
-// not compile, and must not stop the generator from replacing it.
+// TestGenerateReplacesStaleCode verifies that stale, non-compiling wire.gen.go files do not block
+// regeneration.
 func TestGenerateReplacesStaleCode(t *testing.T) {
 	t.Parallel()
 
@@ -128,6 +91,198 @@ func TestGenerateReplacesStaleCode(t *testing.T) {
 	}
 }
 
+// TestGeneratePackageMain verifies that static wiregen works directly in package main, with no
+// import-by-driver restriction.
+func TestGeneratePackageMain(t *testing.T) {
+	t.Parallel()
+
+	pat := tempPackage(t, `package main
+
+import "github.com/argus-labs/world-engine/world"
+
+type pos struct {
+	X int32
+	Y int32
+}
+
+type game struct {
+	positions world.Table[pos]
+}
+
+func (*game) Update(*world.Context) {}
+
+func newGame(reg *world.Registry) *game {
+	return &game{positions: world.NewTable[pos](reg, "game.Pos", world.Public)}
+}
+
+func main() {
+	_ = WireLock()
+	_ = WireCodecs()
+}
+`)
+
+	result, err := wiregen.Generate(wiregen.Options{Patterns: []string{pat}})
+	require.NoError(t, err)
+	require.NoError(t, result.Write())
+
+	// Second run is clean (0 stale) and compiles package main with wire.gen.go on disk.
+	again, err := wiregen.Generate(wiregen.Options{Patterns: []string{pat}})
+	require.NoError(t, err)
+	assert.Empty(t, again.Stale())
+
+	var genCode string
+
+	for _, f := range result.Files {
+		if filepath.Base(f.Path) == wiregen.GenFileName {
+			genCode = string(f.Content)
+		}
+	}
+
+	assert.Contains(t, genCode, "package main\n")
+	assert.Contains(t, genCode, "//go:embed world.lock\n")
+	assert.Contains(t, genCode, "func WireCatalog(")
+	assert.Contains(t, genCode, "wireAppendPos")
+}
+
+// TestGenerateGameDefinitionAllForms checks all four accepted //world:game constructor signatures
+// and verifies the generated Definition(...) parses cleanly and emits the expected server.Define
+// call. (Uses GenerateNoCompile until world/server is ported to v3 in Wave 4.)
+func TestGenerateGameDefinitionAllForms(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		body string
+		want []string
+	}{
+		"direct concrete game": {
+			body: `//world:game
+func NewGame(reg *world.Registry) *Game {
+	world.NewTable[Pos](reg, "g.Pos", world.Public)
+	return &Game{}
+}`,
+			want: []string{
+				"func Definition(configure ...func(*server.Options)) world.Definition {",
+				"return server.Define(world.MakeFactory(NewGame), WireLock(), WireCodecs(), configure...)",
+			},
+		},
+		"direct world.Game interface": {
+			body: `//world:game
+func NewGame(reg *world.Registry) world.Game {
+	world.NewTable[Pos](reg, "g.Pos", world.Public)
+	return &Game{}
+}`,
+			want: []string{
+				"func Definition(configure ...func(*server.Options)) world.Definition {",
+				"return server.Define(NewGame, WireLock(), WireCodecs(), configure...)",
+			},
+		},
+		"direct with extra parameters": {
+			body: `//world:game
+func NewGame(reg *world.Registry, seed int64, name string) *Game {
+	world.NewTable[Pos](reg, "g.Pos", world.Public)
+	return &Game{}
+}`,
+			want: []string{
+				"func Definition(arg0 int64, arg1 string, configure ...func(*server.Options)) world.Definition {",
+				"return server.Define(func(reg *world.Registry) world.Game {",
+				"return NewGame(reg, arg0, arg1)",
+				"}, WireLock(), WireCodecs(), configure...)",
+			},
+		},
+		"factory builder returning world.Factory": {
+			body: `//world:game
+func Configure(seed int64) world.Factory {
+	return func(reg *world.Registry) world.Game {
+		world.NewTable[Pos](reg, "g.Pos", world.Public)
+		return &Game{}
+	}
+}`,
+			want: []string{
+				"func Definition(arg0 int64, configure ...func(*server.Options)) world.Definition {",
+				"return server.Define(Configure(arg0), WireLock(), WireCodecs(), configure...)",
+			},
+		},
+		"factory builder returning concrete func": {
+			body: `//world:game
+func Configure(seed int64) func(*world.Registry) *Game {
+	return func(reg *world.Registry) *Game {
+		world.NewTable[Pos](reg, "g.Pos", world.Public)
+		return &Game{}
+	}
+}`,
+			want: []string{
+				"func Definition(arg0 int64, configure ...func(*server.Options)) world.Definition {",
+				"return server.Define(world.MakeFactory(Configure(arg0)), WireLock(), WireCodecs(), configure...)",
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			pat := tempPackage(t, `package gameform
+
+import "github.com/argus-labs/world-engine/world"
+
+type Pos struct{ X int32 }
+type Game struct{}
+func (*Game) Update(*world.Context) {}
+
+`+tc.body+"\n")
+
+			res, err := wiregen.GenerateNoCompile(wiregen.Options{Patterns: []string{pat}})
+			require.NoError(t, err)
+
+			var genCode string
+
+			for _, f := range res.Files {
+				if filepath.Base(f.Path) == wiregen.GenFileName {
+					genCode = string(f.Content)
+				}
+			}
+
+			require.NotEmpty(t, genCode)
+			_, parseErr := parser.ParseFile(token.NewFileSet(), wiregen.GenFileName, genCode, parser.AllErrors)
+			require.NoError(t, parseErr)
+
+			for _, want := range tc.want {
+				assert.Contains(t, genCode, want)
+			}
+		})
+	}
+
+	t.Run("rejects invalid //world:game signatures", func(t *testing.T) {
+		t.Parallel()
+
+		for name, fnDecl := range map[string]string{
+			"wrong return": `//world:game
+func Bad(reg *world.Registry) int { world.NewTable[Pos](reg, "g.Pos"); return 0 }`,
+			"variadic": `//world:game
+func Bad(reg *world.Registry, extra ...int) *Game { world.NewTable[Pos](reg, "g.Pos"); return &Game{} }`,
+			"method": `//world:game
+func (*Game) Bad(reg *world.Registry) *Game { world.NewTable[Pos](reg, "g.Pos"); return &Game{} }`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				pat := tempPackage(t, `package badgame
+
+import "github.com/argus-labs/world-engine/world"
+
+type Pos struct{ X int32 }
+type Game struct{}
+func (*Game) Update(*world.Context) {}
+
+`+fnDecl+"\n")
+				_, err := wiregen.Load(".", pat)
+				require.ErrorIs(t, err, wiregen.ErrSource)
+				require.ErrorContains(t, err, "//world:game")
+			})
+		}
+	})
+}
+
 // evolving is a copy of the evolve fixture that a test edits and regenerates.
 type evolving struct {
 	t   *testing.T
@@ -137,7 +292,6 @@ type evolving struct {
 func newEvolving(t *testing.T) *evolving {
 	t.Helper()
 
-	// Inside the module, so that the copy can import the packages the fixture does.
 	//nolint:usetesting // t.TempDir is outside the module, where the copy could not import anything
 	dir, err := os.MkdirTemp("testdata", "run-")
 	require.NoError(t, err)
@@ -163,7 +317,6 @@ func (e *evolving) read(name string) string {
 	return string(content)
 }
 
-// edit replaces one piece of a file of the copy.
 func (e *evolving) edit(name, old, replacement string) {
 	e.t.Helper()
 
@@ -178,7 +331,6 @@ func (e *evolving) generate(opts wiregen.Options) (*wiregen.Result, error) {
 	return wiregen.Generate(opts)
 }
 
-// current requires that nothing is out of date.
 func (e *evolving) current() {
 	e.t.Helper()
 
@@ -188,7 +340,6 @@ func (e *evolving) current() {
 	require.Empty(e.t, result.Stale())
 }
 
-// stale returns the names of the files the generator would write.
 func (e *evolving) stale() []string {
 	e.t.Helper()
 
@@ -205,7 +356,6 @@ func (e *evolving) stale() []string {
 	return names
 }
 
-// write generates and writes, requiring success.
 func (e *evolving) write(opts wiregen.Options) *wiregen.Result {
 	e.t.Helper()
 
@@ -217,8 +367,6 @@ func (e *evolving) write(opts wiregen.Options) *wiregen.Result {
 	return result
 }
 
-// TestGenerateDetectsDrift: after a run nothing is out of date, and then any edit to a generated
-// file, to the lock or to the Go types is noticed. This is what `world gen --check` reports.
 func TestGenerateDetectsDrift(t *testing.T) {
 	t.Parallel()
 
@@ -237,8 +385,7 @@ func TestGenerateDetectsDrift(t *testing.T) {
 	assert.Equal(t, []string{"evolve.proto"}, e.stale())
 	e.write(wiregen.Options{})
 
-	// The lock edited by hand. What it pins no longer matches its history, which then cannot
-	// name its ancestors: the generator refuses it, and says how to get back.
+	// The lock edited by hand: history check refuses it.
 	e.edit("world.lock", "HP sint64 = 1", "HP sint64 = 7")
 
 	_, err := e.generate(wiregen.Options{})
@@ -247,9 +394,7 @@ func TestGenerateDetectsDrift(t *testing.T) {
 	e.edit("world.lock", "HP sint64 = 7", "HP sint64 = 1")
 	e.current()
 
-	// The same edit with the history deleted: a lock that starts a new history, whose numbers are
-	// the truth. Everything generated from it is now out of date; the lock itself is too, because
-	// its fields are no longer in number order and it has no revision line yet.
+	// The same edit with the history deleted starts a new history whose numbers are truth.
 	sealed := e.read("world.lock")
 	pinned, _, _ := strings.Cut(sealed, "\nrevision ")
 	require.NoError(t, os.WriteFile(e.path("world.lock"),
@@ -258,7 +403,7 @@ func TestGenerateDetectsDrift(t *testing.T) {
 	require.NoError(t, os.WriteFile(e.path("world.lock"), []byte(sealed), 0o600))
 	e.current()
 
-	// The lock edited into something that is not its canonical text.
+	// Non-canonical lock formatting.
 	e.edit("world.lock", "epoch 1\n", "epoch 1\n\n# reviewed\n")
 	assert.Equal(t, []string{"world.lock"}, e.stale())
 	e.write(wiregen.Options{})
@@ -268,9 +413,6 @@ func TestGenerateDetectsDrift(t *testing.T) {
 	assert.ElementsMatch(t, []string{"world.lock", "evolve.proto", "wire.gen.go"}, e.stale())
 }
 
-// TestGenerateRefusesTheOldLockName: a package with a cardinal.lock and no world.lock is one whose
-// lock predates the rename. Generating refuses and says how to move it, so a check fails too and a
-// run writes nothing; after the move the lock is the one read.
 func TestGenerateRefusesTheOldLockName(t *testing.T) {
 	t.Parallel()
 
@@ -290,8 +432,6 @@ func TestGenerateRefusesTheOldLockName(t *testing.T) {
 	assert.Equal(t, lock, e.read("world.lock"))
 }
 
-// TestGenerateRefusesTheOldLockNameWherePassed: a lock passed by path under its old name is refused
-// before anything is read, so no code is generated that stops embedding it.
 func TestGenerateRefusesTheOldLockNameWherePassed(t *testing.T) {
 	t.Parallel()
 
@@ -305,8 +445,6 @@ func TestGenerateRefusesTheOldLockNameWherePassed(t *testing.T) {
 	require.ErrorContains(t, err, "git mv cardinal.lock world.lock")
 }
 
-// TestGenerateChecksTheLocksActualName: the old-name check looks at the pair of files the default
-// name means, and only there.
 func TestGenerateChecksTheLocksActualName(t *testing.T) {
 	t.Parallel()
 
@@ -316,7 +454,6 @@ func TestGenerateChecksTheLocksActualName(t *testing.T) {
 		e := newEvolving(t)
 		e.write(wiregen.Options{})
 		require.NoError(t, os.WriteFile(e.path("cardinal.lock"), []byte(e.read("world.lock")), 0o600))
-
 		e.current()
 	})
 
@@ -389,8 +526,6 @@ func TestGenerateChecksTheLocksActualName(t *testing.T) {
 	})
 }
 
-// TestGenerateFollowsTheSchema walks a schema through the changes the lock classifies and checks
-// what the generator does with each.
 func TestGenerateFollowsTheSchema(t *testing.T) {
 	t.Parallel()
 
@@ -415,8 +550,7 @@ func TestGenerateFollowsTheSchema(t *testing.T) {
 		"  HP sint64 = 1\n  Max sint64 = 2\n  Armor float = 3\n  Shield sint64 = 4\n",
 	)
 
-	// A field renamed. Without a note that is a removal and an addition, which the generator
-	// refuses to write.
+	// A field renamed without a note is breaking.
 	e.edit("evolve.go", "\tHP    int\n", "\tCurrent int\n")
 
 	refused, err := e.generate(wiregen.Options{})
@@ -430,18 +564,33 @@ func TestGenerateFollowsTheSchema(t *testing.T) {
 	require.ErrorIs(t, err, wiregen.ErrSource)
 	require.ErrorContains(t, err, "evolve.Health.Hp")
 
-	// With the note the field keeps its number, and the note is needed only once.
+	// With the note the field keeps its number.
 	renamed := e.write(wiregen.Options{Renames: []wire.Rename{{From: "evolve.Health.HP", To: "Current"}}})
 	assert.False(t, wire.Breaking(renamed.Findings))
 	assert.Equal(t, uint32(1), renamed.Lock.Epoch)
 	assert.Contains(t, e.read("world.lock"), "  Current sint64 = 1\n")
 	assert.Contains(t, e.read("wire.gen.go"), "wire.AppendSint(b, 1, v.Current)")
 
-	// A type renamed, with a note: it keeps its ID.
+	// Renaming a Go struct type does not change the wire schema or lock in v3; only wire.gen.go
+	// updates to the new Go type name.
+	lockBeforeGoRename := e.read("world.lock")
 	e.edit("evolve.go", "type Position struct {", "type Place struct {")
-	e.edit("evolve.go", "world.Component[Position](", "world.Component[Place](")
+	e.edit("evolve.go", "world.Table[Position]", "world.Table[Place]")
+	e.edit("evolve.go", "world.NewTable[Position](", "world.NewTable[Place](")
 
-	moved := e.write(wiregen.Options{Renames: []wire.Rename{{From: "evolve.Position", To: "evolve.Place"}}})
+	goRenamed := e.write(wiregen.Options{})
+	assert.Empty(t, goRenamed.Findings)
+	assert.Equal(t, lockBeforeGoRename, e.read("world.lock"))
+	assert.Contains(t, e.read("wire.gen.go"), "*Place")
+	e.current()
+
+	// Renaming the explicit wire name with rename notes preserves the type ID and nested struct.
+	e.edit("evolve.go", `"evolve.Position"`, `"evolve.Place"`)
+
+	moved := e.write(wiregen.Options{Renames: []wire.Rename{
+		{From: "evolve.Position", To: "evolve.Place"},
+		{From: "evolve.Position.At", To: "evolve.Place.At"},
+	}})
 	assert.False(t, wire.Breaking(moved.Findings))
 
 	was, _ := renamed.Lock.Type("evolve.Position")
@@ -449,14 +598,13 @@ func TestGenerateFollowsTheSchema(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, was.ID, now.ID)
 
-	// A component removed and a field retyped: breaking, written only when that is asked for,
-	// and then the protocol epoch goes up and the old numbers are never used again.
-	e.edit("evolve.go", "\t\tworld.Component[Legacy](world.Public),\n", "")
+	// Removing a public table and retyping a field is breaking and bumps the epoch.
+	e.edit("evolve.go", "\tLegacy   world.Table[Legacy]\n", "")
+	e.edit("evolve.go", "\t\tLegacy:   world.NewTable[Legacy](reg, \"evolve.Legacy\", world.Public),\n", "")
 	e.edit("evolve.go", "\tArmor float32\n", "\tArmor float64\n")
 
 	_, err = e.generate(wiregen.Options{})
 	require.ErrorIs(t, err, wiregen.ErrBreaking)
-	e.t.Log(err)
 
 	broken := e.write(wiregen.Options{AllowBreaking: true})
 	assert.Equal(t, uint32(2), broken.Lock.Epoch)
@@ -468,7 +616,6 @@ func TestGenerateFollowsTheSchema(t *testing.T) {
 	assert.Regexp(t, `retired \d+ evolve\.Legacy\n`, lock)
 	assert.Contains(t, e.read("evolve.proto"), "reserved 3;")
 
-	// Every lock on the way descends from the first: a snapshot from any of them still loads.
 	for _, older := range []*wire.Lock{first.Lock, added.Lock, renamed.Lock, moved.Lock} {
 		assert.NotEqual(t, older.Hash(), broken.Lock.Hash())
 	}

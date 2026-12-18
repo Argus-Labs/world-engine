@@ -1,0 +1,164 @@
+# world.lock pins this shard's wire schema: the type ID of every registered type and the
+# number of every field. Neither is ever reused. `world gen` writes this file: commit it and
+# review its diffs, but do not edit it by hand.
+#
+# The revision lines at the end are its history, one for each run of `world gen` that changed it:
+# an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
+# locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
+version 3
+epoch 1
+
+timers kitchen.Alarm = 1 {
+  Dish string = 1
+}
+
+var kitchen.Bag = 2 {
+  Value map<string,sint32> = 1
+}
+
+snapshotter kitchen.Notes = 3 {
+}
+
+command kitchen.Order = 4 {
+  Dish string = 1
+  Pos kitchen.Order.Pos = 2
+  Extra map<string,sint32> = 3
+}
+
+struct kitchen.Order.Pos {
+  X double = 1
+  Y double = 2
+}
+
+outbox kitchen.Parcel = 5 {
+  OrderID uint64 = 1
+  Items list<string> = 2
+}
+
+input kitchen.Ping = 6 {
+  At uint64 = 1
+  Detail kitchen.Ping.Detail = 2
+}
+
+struct kitchen.Ping.Detail {
+  Origin string = 1
+}
+
+public table kitchen.Scalars = 7 {
+  Flag bool = 1
+  I8 sint8 = 2
+  I16 sint16 = 3
+  I32 sint32 = 4
+  I64 sint64 = 5
+  Int sint64 = 6
+  U8 uint8 = 7
+  U16 uint16 = 8
+  U32 uint32 = 9
+  U64 uint64 = 10
+  Uint uint64 = 11
+  F32 float = 12
+  F64 double = 13
+  Text string = 14
+  Who entity = 15
+  Amount fixed = 16
+  Lvl uint8 = 17
+}
+
+public var kitchen.Score = 8 {
+  Value sint64 = 1
+}
+
+event kitchen.Served = 9 {
+  Dish string = 1
+  Cost fixed = 2
+}
+
+public table kitchen.Shapes = 10 {
+  Blob bytes = 1
+  Raw bytes<5> = 2
+  Hash bytes<8> = 3
+  Levels array<3,uint8> = 4
+  Blobs list<bytes> = 5
+  OfHash map<sint8,bytes<8>> = 6
+  Nums list<sint32> = 7
+  Words list<string> = 8
+  Pos kitchen.Shapes.Pos = 9
+  Aim kitchen.Shapes.Aim = 10
+  Corners array<2,kitchen.Shapes.Corners> = 11
+  Matrix list<list<sint32>> = 12
+  MapOfMap map<string,map<sint32,kitchen.Shapes.MapOfMap>> = 13
+  ByEntity map<entity,fixed> = 14
+  Bags list<map<string,sint32>> = 15
+  TwoBags array<2,map<string,sint32>> = 16
+  Cell kitchen.Shapes.Cell = 17
+  Cells array<2,kitchen.Shapes.Cells> = 18
+  CellMap map<string,kitchen.Shapes.CellMap> = 19
+}
+
+struct kitchen.Shapes.Aim {
+  X double = 1
+  Y double = 2
+}
+
+struct kitchen.Shapes.Cell {
+  Name string = 1
+  Props map<string,sint32> = 2
+}
+
+struct kitchen.Shapes.CellMap {
+  Name string = 1
+  Props map<string,sint32> = 2
+}
+
+struct kitchen.Shapes.Cells {
+  Name string = 1
+  Props map<string,sint32> = 2
+}
+
+struct kitchen.Shapes.Corners {
+  X double = 1
+  Y double = 2
+}
+
+struct kitchen.Shapes.MapOfMap {
+  X double = 1
+  Y double = 2
+}
+
+struct kitchen.Shapes.Pos {
+  X double = 1
+  Y double = 2
+}
+
+owner table kitchen.Ticket = 11 {
+  Jar pantry.Jar = 1
+  Note string = 2
+}
+
+public table kitchen.Tree = 12 {
+  Label string = 1
+  Children list<kitchen.Tree> = 2
+  Named map<string,kitchen.Tree> = 3
+}
+
+table pantry.Jar = 13 {
+  Name string = 1
+  Label pantry.Jar.Label = 2
+  Counts map<string,sint32> = 3
+}
+
+struct pantry.Jar.Label {
+  Text string = 1
+  Code uint16 = 2
+}
+
+table pantry.Secret = 14 {
+  Memo string = 1
+  Tags map<sint32,string> = 2
+}
+
+var pantry.Stock = 15 {
+  Total sint64 = 1
+}
+
+revision 4247ae97f5019e8ab7dee0fbb54a2f2ac7c6bff0d59d1d1fc6fa3372e04f877d epoch 1 schema 7d5a74297460d23b6dd2496887fa2fb6d89b3aa967f2cd13a4b11e967f988834

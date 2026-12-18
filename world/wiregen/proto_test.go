@@ -13,14 +13,12 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 
-	"github.com/argus-labs/world-engine/tests/fixtures/combat"
-	"github.com/argus-labs/world-engine/tests/fixtures/kitchen"
 	"github.com/argus-labs/world-engine/world/wire"
 	"github.com/argus-labs/world-engine/world/wiregen"
+	"github.com/argus-labs/world-engine/world/wiregen/testdata/kitchen"
+	"github.com/argus-labs/world-engine/world/wiregen/testdata/physicsgame"
 )
 
-// normalize puts a message description in an order that does not depend on who wrote it, and
-// drops what a compiler adds that the generator's own description leaves to defaults.
 func normalize(msg *descriptorpb.DescriptorProto) {
 	for _, f := range msg.GetField() {
 		f.JsonName = nil
@@ -35,10 +33,6 @@ func normalize(msg *descriptorpb.DescriptorProto) {
 	}
 }
 
-// TestProtoSourceIsItsDescription: the .proto text `world gen` writes, compiled by a stock
-// protobuf compiler, is exactly the description the codec tests check the wire bytes against. The
-// SDKs are generated from the text, so this is what ties them to those tests. It needs buf on the
-// PATH and is skipped without it.
 func TestProtoSourceIsItsDescription(t *testing.T) {
 	t.Parallel()
 
@@ -47,10 +41,10 @@ func TestProtoSourceIsItsDescription(t *testing.T) {
 		t.Skip("buf is not installed")
 	}
 
-	const priced = `version 1
+	const priced = `version 3
 epoch 1
 
-component shop.Priced = 1 {
+table shop.Priced = 1 {
   Price fixed = 1
   reserved 2 Old
   Owner entity = 3
@@ -59,10 +53,13 @@ component shop.Priced = 1 {
   Grid array<2,array<3,fixed>> = 6
 }
 
+snapshotter shop.Custom = 3 {
+}
+
 retired 2 shop.Gone
 `
 
-	const shadowedMaps = `version 1
+	const shadowedMaps = `version 3
 epoch 1
 
 struct shop.ItemsEntry {
@@ -78,11 +75,12 @@ event shop.Bag = 1 {
 `
 
 	locks := map[string]string{
-		"kitchen":  kitchen.WireLock(),
-		"combat":   combat.WireLock(),
-		"shop":     priced,
-		"shadowed": shadowedMaps,
+		"kitchen":     kitchen.WireLock(),
+		"physicsgame": physicsgame.WireLock(),
+		"shop":        priced,
+		"shadowed":    shadowedMaps,
 	}
+
 	for name, lockText := range locks {
 		pkg := name
 		if name == "shadowed" {
@@ -133,12 +131,11 @@ event shop.Bag = 1 {
 	}
 }
 
-// TestProtoScalars: the wire types the SDKs see for the two that keep their own name in a lock.
 func TestProtoScalars(t *testing.T) {
 	t.Parallel()
 
 	lock, err := wire.ParseLock(
-		"version 1\nepoch 1\n\nevent shop.Sale = 1 {\n  Price fixed = 1\n  Buyer entity = 2\n}\n",
+		"version 3\nepoch 1\n\nevent shop.Sale = 1 {\n  Price fixed = 1\n  Buyer entity = 2\n}\n",
 	)
 	require.NoError(t, err)
 
@@ -153,9 +150,8 @@ func TestProtoScalars(t *testing.T) {
 	_, err = wiregen.Proto(lock, "not a package")
 	require.ErrorIs(t, err, wiregen.ErrProto)
 
-	// Names a protobuf compiler would refuse are refused here, with the reason.
 	clash, err := wire.ParseLock(
-		"version 1\nepoch 1\n\nevent shop.Sale = 1 {\n  Unit_Price fixed = 1\n  UnitPrice fixed = 2\n}\n",
+		"version 3\nepoch 1\n\nevent shop.Sale = 1 {\n  Unit_Price fixed = 1\n  UnitPrice fixed = 2\n}\n",
 	)
 	require.NoError(t, err)
 
@@ -163,7 +159,7 @@ func TestProtoScalars(t *testing.T) {
 	require.ErrorIs(t, err, wiregen.ErrProto)
 	require.ErrorContains(t, err, "JSON name")
 
-	mapClash, err := wire.ParseLock(`version 1
+	mapClash, err := wire.ParseLock(`version 3
 epoch 1
 
 event shop.Bag = 1 {
@@ -177,7 +173,7 @@ event shop.Bag = 1 {
 	require.ErrorIs(t, err, wiregen.ErrProto)
 	require.ErrorContains(t, err, "map entry")
 
-	shadowed, err := wire.ParseLock(`version 1
+	shadowed, err := wire.ParseLock(`version 3
 epoch 1
 
 struct shop.ItemsEntry {

@@ -4,76 +4,89 @@ import (
 	"fmt"
 	"go/types"
 	"reflect"
+	"strings"
 
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
 // describe returns the description of a Go type. where says where the type is registered.
 func (l *loader) describe(t types.Type, where string) (*wire.TypeDesc, error) {
+	t = types.Unalias(t)
+
+	if tp, ok := t.(*types.TypeParam); ok {
+		return nil, fmt.Errorf("%w: %s: %s is a generic type parameter; register concrete types",
+			ErrSource, where, tp.Obj().Name())
+	}
+
 	if found, ok := l.descs.At(t).(*wire.TypeDesc); ok {
 		return found, nil
 	}
 
 	desc := &wire.TypeDesc{}
-	// Entered before its parts are described: a struct may hold itself through a List or a Map.
+	// Entered before its parts are described: a struct may hold itself through a slice or a map.
 	l.descs.Set(t, desc)
 	l.source.types[desc] = t
 
-	named, isNamed := types.Unalias(t).(*types.Named)
-	if isNamed {
-		if special, err := l.special(desc, named, where); special || err != nil {
+	if named, isNamed := t.(*types.Named); isNamed {
+		done, err := l.describeNamed(desc, named, where)
+		if err != nil || done {
 			return desc, err
-		}
-
-		desc.Name = named.Obj().Name()
-		if named.Obj().Pkg() != nil {
-			desc.PkgPath, desc.PkgName = named.Obj().Pkg().Path(), named.Obj().Pkg().Name()
-		}
-
-		if named.TypeArgs().Len() > 0 {
-			// As reflect names an instantiated type; Build refuses it.
-			desc.Name += "[...]"
-		}
-
-		if pkg := named.Obj().Pkg(); pkg != nil && named.Obj().Parent() != pkg.Scope() {
-			return nil, fmt.Errorf("%w: %s: %s is declared inside a function; declare it at package level",
-				ErrSource, where, named.Obj().Name())
 		}
 	}
 
 	return desc, l.describeUnderlying(desc, t.Underlying(), where)
 }
 
-// special recognises the types the wire treats by name: Entity, Fixed, List and Map.
-func (l *loader) special(desc *wire.TypeDesc, named *types.Named, where string) (bool, error) {
-	obj := named.Origin().Obj()
-	if obj.Pkg() == nil {
+func (l *loader) describeNamed(desc *wire.TypeDesc, named *types.Named, where string) (bool, error) {
+	if l.special(desc, named) {
+		return true, nil
+	}
+
+	pkg := named.Obj().Pkg()
+	if pkg == nil {
 		return false, nil
 	}
 
-	var err error
+	if named.Obj().Parent() != pkg.Scope() {
+		return false, fmt.Errorf("%w: %s: %s is declared inside a function; declare it at package level",
+			ErrSource, where, named.Obj().Name())
+	}
+
+	desc.PkgPath, desc.PkgName, desc.Name = pkg.Path(), pkg.Name(), named.Obj().Name()
+
+	if args := named.TypeArgs(); args.Len() > 0 {
+		parts := make([]string, args.Len())
+		for i := range args.Len() {
+			parts[i] = types.TypeString(args.At(i), nil)
+		}
+
+		desc.Name += "[" + strings.Join(parts, ",") + "]"
+	}
+
+	return false, nil
+}
+
+// special recognises the types the wire treats by name: world.Entity and fixed.Fixed.
+func (l *loader) special(desc *wire.TypeDesc, named *types.Named) bool {
+	obj := named.Origin().Obj()
+	if obj.Pkg() == nil {
+		return false
+	}
 
 	switch path, name := obj.Pkg().Path(), obj.Name(); {
 	case path == wire.CorePkgPath() && name == nameEntity:
 		desc.Kind, desc.Special = reflect.Uint64, wire.SpecialEntity
 		desc.PkgPath, desc.Name, desc.PkgName = path, name, obj.Pkg().Name()
+
+		return true
 	case path == wire.FixedPkgPath() && name == nameFixed && isBasic(named.Underlying(), types.Int64):
 		desc.Kind, desc.Special = reflect.Int64, wire.SpecialFixed
 		desc.PkgPath, desc.Name, desc.PkgName = path, name, obj.Pkg().Name()
-	case path == wire.ImmutablePkgPath() && name == nameList && named.TypeArgs().Len() == 1:
-		desc.Kind, desc.Special = reflect.Struct, wire.SpecialList
-		desc.Elem, err = l.describe(named.TypeArgs().At(0), where)
-	case path == wire.ImmutablePkgPath() && name == nameMap && named.TypeArgs().Len() == 2:
-		desc.Kind, desc.Special = reflect.Struct, wire.SpecialMap
 
-		if desc.Key, err = l.describe(named.TypeArgs().At(0), where); err == nil {
-			desc.Elem, err = l.describe(named.TypeArgs().At(1), where)
-		}
+		return true
 	default:
-		return false, nil
+		return false
 	}
-
-	return true, err
 }
 
 func isBasic(t types.Type, kind types.BasicKind) bool {
@@ -93,6 +106,14 @@ func (l *loader) describeUnderlying(desc *wire.TypeDesc, under types.Type, where
 	case *types.Array:
 		desc.Kind, desc.Len = reflect.Array, int(u.Len())
 		desc.Elem, err = l.describe(u.Elem(), where)
+	case *types.Slice:
+		desc.Kind = reflect.Slice
+		desc.Elem, err = l.describe(u.Elem(), where)
+	case *types.Map:
+		desc.Kind = reflect.Map
+		if desc.Key, err = l.describe(u.Key(), where); err == nil {
+			desc.Elem, err = l.describe(u.Elem(), where)
+		}
 	case *types.Struct:
 		desc.Kind = reflect.Struct
 		desc.Fields = make([]wire.FieldDesc, 0, u.NumFields())
@@ -105,10 +126,6 @@ func (l *loader) describeUnderlying(desc *wire.TypeDesc, under types.Type, where
 
 			desc.Fields = append(desc.Fields, wire.FieldDesc{Name: f.Name(), Exported: f.Exported(), Type: fieldDesc})
 		}
-	case *types.Slice:
-		desc.Kind = reflect.Slice
-	case *types.Map:
-		desc.Kind = reflect.Map
 	case *types.Pointer:
 		desc.Kind = reflect.Pointer
 	case *types.Interface:

@@ -27,8 +27,8 @@ const (
 	protoSuffix   = ".proto"
 
 	// leftOutNote says, in a file written for clients, that private types are not in it.
-	leftOutNote = "// Private components and singletons, and the structs only they hold, are left out: no client\n" +
-		"// receives them."
+	leftOutNote = "// Private tables and vars, timers, outboxes, inputs, snapshotters, and the structs only they\n" +
+		"// hold, are left out: no client receives them."
 )
 
 // ProtoFile is the .proto file describing a game's schema: one message per type the lock pins.
@@ -111,6 +111,10 @@ func Proto(lock *wire.Lock, pkg string) (*ProtoFile, error) {
 
 	for i := range lock.Types {
 		t := &lock.Types[i]
+		if t.Kind == wire.KindSnapshotter {
+			continue
+		}
+
 		name := MessageName(t.Name, pkg)
 
 		if other, taken := names[name]; taken {
@@ -130,9 +134,9 @@ func Proto(lock *wire.Lock, pkg string) (*ProtoFile, error) {
 	return file, nil
 }
 
-// ClientProto is Proto for the part of the lock that clients receive: it leaves out the private
-// components and singletons, and the structs only they hold. It is the .proto file `world gen`
-// writes.
+// ClientProto is Proto for the part of the lock that clients receive: it leaves out private
+// tables and vars, timers, outboxes, inputs, snapshotters, and the structs only they hold. It is
+// the .proto file `world gen` writes.
 func ClientProto(lock *wire.Lock, pkg string) (*ProtoFile, error) {
 	client := lock.WithoutPrivate()
 

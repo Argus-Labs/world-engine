@@ -12,13 +12,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/tests/fixtures/combat"
-	"github.com/argus-labs/world-engine/tests/fixtures/kitchen"
 	"github.com/argus-labs/world-engine/world/wire"
 	"github.com/argus-labs/world-engine/world/wiregen"
+	"github.com/argus-labs/world-engine/world/wiregen/testdata/kitchen"
+	"github.com/argus-labs/world-engine/world/wiregen/testdata/physicsgame"
 )
 
-const lockHead = "version 1\nepoch 1\n\n"
+const lockHead = "version 3\nepoch 1\n\n"
 
 func parseLock(t *testing.T, text string) *wire.Lock {
 	t.Helper()
@@ -38,13 +38,13 @@ func csharp(t *testing.T, lockText, pkg string) string {
 	return string(source)
 }
 
-// TestCSharpIsDerivedFromTheLockAlone: the same lock gives the same bytes every time, and the
-// file carries the lock's epoch and hash, so a client built from it says the right thing in its
-// hello.
 func TestCSharpIsDerivedFromTheLockAlone(t *testing.T) {
 	t.Parallel()
 
-	for name, lockText := range map[string]string{"combat": combat.WireLock(), "kitchen": kitchen.WireLock()} {
+	for name, lockText := range map[string]string{
+		"kitchen":     kitchen.WireLock(),
+		"physicsgame": physicsgame.WireLock(),
+	} {
 		lock := parseLock(t, lockText)
 		first := csharp(t, lockText, name)
 
@@ -64,10 +64,6 @@ func TestCSharpIsDerivedFromTheLockAlone(t *testing.T) {
 	}
 }
 
-// TestCSharpDeclaresWhatAClientSees: a struct for every type a client can receive or send, a
-// registration by type ID for every component, singleton, event and command a client sees, and
-// nothing for a queue, an outbox or a signal, which never reach a client, or for a private
-// component or singleton that no client type holds.
 func TestCSharpDeclaresWhatAClientSees(t *testing.T) {
 	t.Parallel()
 
@@ -81,7 +77,7 @@ func TestCSharpDeclaresWhatAClientSees(t *testing.T) {
 		_, sent := client.Type(typ.Name)
 
 		switch typ.Kind {
-		case wire.KindComponent, wire.KindSingleton, wire.KindEvent, wire.KindCommand:
+		case wire.KindTable, wire.KindVar, wire.KindEvent, wire.KindCommand:
 			if !sent {
 				assert.False(t, declared, typ.Name)
 				assert.NotContains(t, source, `"`+typ.Name+`"`, typ.Name)
@@ -90,38 +86,42 @@ func TestCSharpDeclaresWhatAClientSees(t *testing.T) {
 			}
 
 			assert.True(t, declared, typ.Name)
+
+			if typ.Kind.HasVisibility() && typ.Visibility == wire.VisibilityPrivate {
+				// Private table held by a public type: struct declared, not registered in Schema.
+				continue
+			}
+
 			id := strconv.FormatUint(uint64(typ.ID), 10)
 			assert.Contains(t, source, "<"+name+">("+id+", \""+typ.Name+"\",", typ.Name)
-		case wire.KindQueue, wire.KindOutbox, wire.KindSignal:
+		case wire.KindTimers, wire.KindOutbox, wire.KindInput, wire.KindSnapshotter:
 			assert.False(t, declared, typ.Name)
 			assert.NotContains(t, source, `"`+typ.Name+`"`, typ.Name)
 		case wire.KindStruct:
-			// A struct is declared when something a client sees holds it.
+			// A struct is declared iff something a client sees holds it.
+			assert.Equal(t, sent, declared, typ.Name)
 		}
 	}
 
-	// One API class per module that has a command or an event, with the shape of the API sketch.
 	assert.Contains(t, source, "public sealed class KitchenApi\n")
 	assert.Contains(t, source, "public event global::System.Action<Served> Served\n")
 	assert.Contains(t, source, "public global::System.Threading.Tasks.Task<global::WorldEngine.World.Result> Order(")
-	assert.NotContains(t, source, "class PantryApi", "a module with no command and no event has no API")
+	assert.NotContains(t, source, "class PantryApi", "a prefix with no command and no event has no API")
 
-	// A type of another package has the name of its message in the .proto file. pantry.Jar is a
-	// private component, but kitchen types that clients receive hold it.
+	// pantry.Jar is a private table held by owner-visible kitchen.Ticket.
 	assert.Contains(t, source, "public readonly struct pantry_Jar\n")
-	assert.NotContains(t, source, "pantry_Stock", "a private singleton no client type holds")
+	assert.NotContains(t, source, "pantry_Stock", "a private var no client type holds")
+	assert.NotContains(t, source, "pantry_Secret", "a private table no client type holds")
 
 	// Only what a command holds is ever written by a client.
 	assert.Contains(t, source, "internal static void WriteOrder(")
 	assert.NotContains(t, source, "internal static void WriteScalars(")
 }
 
-// TestCSharpKeepsNamesLegal: a field named like a C# keyword, like a member every C# type
-// inherits, or like its own type still compiles, because the generator renames what C# refuses.
 func TestCSharpKeepsNamesLegal(t *testing.T) {
 	t.Parallel()
 
-	source := csharp(t, lockHead+`public component demo.Words = 1 {
+	source := csharp(t, lockHead+`public table demo.Words = 1 {
   Class sint32 = 1
   Event bool = 2
   Words bool = 3
@@ -145,28 +145,25 @@ func TestCSharpKeepsNamesLegal(t *testing.T) {
 		assert.Contains(t, source, want)
 	}
 
-	// The names of the wire stay what they are: canonical JSON and the schema use them.
 	assert.Contains(t, source, `w.Name("Words");`)
 	assert.Contains(t, source, `w.Name("ToString");`)
 }
 
-// TestCSharpRefusesNamesItCannotHoldApart: where renaming would be a guess, the generator says
-// what clashes and stops.
 func TestCSharpRefusesNamesItCannotHoldApart(t *testing.T) {
 	t.Parallel()
 
 	for name, body := range map[string]string{
-		"two fields, one parameter": `public component demo.Thing = 1 {
+		"two fields, one parameter": `public table demo.Thing = 1 {
   ID uint32 = 1
   Id uint32 = 2
 }
 `,
-		"two fields, one property": `public component demo.Thing = 1 {
+		"two fields, one property": `public table demo.Thing = 1 {
   Equals bool = 1
   Equals_ bool = 2
 }
 `,
-		"a type named like the schema class": `public component demo.DemoSchema = 1 {
+		"a type named like the schema class": `public table demo.DemoSchema = 1 {
   X bool = 1
 }
 `,
@@ -178,11 +175,11 @@ struct demo.DemoApi {
   X bool = 1
 }
 
-public component demo.Holder = 2 {
+public table demo.Holder = 2 {
   Api demo.DemoApi = 1
 }
 `,
-		"a registered type named like a member of the schema class": `public component demo.Schema = 1 {
+		"a registered type named like a member of the schema class": `public table demo.Schema = 1 {
   X bool = 1
 }
 `,
@@ -207,39 +204,37 @@ public component demo.Holder = 2 {
 		require.ErrorIs(t, err, wiregen.ErrCSharp, name)
 	}
 
-	lock := parseLock(t, combat.WireLock())
+	lock := parseLock(t, kitchen.WireLock())
 
-	for _, bad := range [][2]string{{"", "Shard.Combat"}, {"combat", ""}, {"combat", "Shard Combat"}, {"1x", "X"}} {
+	for _, bad := range [][2]string{{"", "Shard.Kitchen"}, {"kitchen", ""}, {"kitchen", "Shard Kitchen"}, {"1x", "X"}} {
 		_, err := wiregen.CSharpSource(lock, bad[0], bad[1])
 		require.ErrorIs(t, err, wiregen.ErrCSharp, bad)
 	}
 }
 
-// TestCSharpFileIsNamedByItsPath: a path that ends in .cs is the file, any other path is the
-// directory of <ProtoPackage>.g.cs, and the file knows whether what is on disk is current.
 func TestCSharpFileIsNamedByItsPath(t *testing.T) {
 	t.Parallel()
 
-	lock := parseLock(t, combat.WireLock())
+	lock := parseLock(t, kitchen.WireLock())
 	dir := t.TempDir()
 
-	file, err := wiregen.CSharp(lock, wiregen.CSharpOptions{Dir: dir, Path: "out", ProtoPackage: "combat"})
+	file, err := wiregen.CSharp(lock, wiregen.CSharpOptions{Dir: dir, Path: "out", ProtoPackage: "kitchen"})
 	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(dir, "out", "Combat.g.cs"), file.Path)
+	assert.Equal(t, filepath.Join(dir, "out", "Kitchen.g.cs"), file.Path)
 	assert.True(t, file.Stale, "a missing file is stale")
-	assert.Contains(t, string(file.Content), "namespace Shard.Combat\n")
+	assert.Contains(t, string(file.Content), "namespace Shard.Kitchen\n")
 
 	named, err := wiregen.CSharp(lock, wiregen.CSharpOptions{
-		Dir: dir, Path: "Client.cs", ProtoPackage: "combat", Namespace: "Synthetic.Combat",
+		Dir: dir, Path: "Client.cs", ProtoPackage: "kitchen", Namespace: "Synthetic.Kitchen",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(dir, "Client.cs"), named.Path)
-	assert.Contains(t, string(named.Content), "namespace Synthetic.Combat\n")
+	assert.Contains(t, string(named.Content), "namespace Synthetic.Kitchen\n")
 
 	require.NoError(t, os.WriteFile(named.Path, named.Content, 0o600))
 
 	again, err := wiregen.CSharp(lock, wiregen.CSharpOptions{
-		Dir: dir, Path: "Client.cs", ProtoPackage: "combat", Namespace: "Synthetic.Combat",
+		Dir: dir, Path: "Client.cs", ProtoPackage: "kitchen", Namespace: "Synthetic.Kitchen",
 	})
 	require.NoError(t, err)
 	assert.False(t, again.Stale)
@@ -247,28 +242,23 @@ func TestCSharpFileIsNamedByItsPath(t *testing.T) {
 	require.NoError(t, os.WriteFile(named.Path, append(named.Content, '\n'), 0o600))
 
 	edited, err := wiregen.CSharp(lock, wiregen.CSharpOptions{
-		Dir: dir, Path: "Client.cs", ProtoPackage: "combat", Namespace: "Synthetic.Combat",
+		Dir: dir, Path: "Client.cs", ProtoPackage: "kitchen", Namespace: "Synthetic.Kitchen",
 	})
 	require.NoError(t, err)
 	assert.True(t, edited.Stale, "an edited file is stale")
 
-	_, err = wiregen.CSharp(lock, wiregen.CSharpOptions{Dir: dir, ProtoPackage: "combat"})
+	_, err = wiregen.CSharp(lock, wiregen.CSharpOptions{Dir: dir, ProtoPackage: "kitchen"})
 	require.ErrorIs(t, err, wiregen.ErrCSharp)
 }
 
-// TestCSharpLeavesOutPrivateTypes: a client never receives a private component or singleton, so
-// the C# file leaves it out, with the structs only private types hold, as the client .proto file
-// does. A private component or struct that a type a client sees holds stays, since a client
-// decodes it as a field. The .proto file also keeps what only a signal holds, and C# does not:
-// no client sees a signal. The schema hash is the whole lock's, which the shard compares.
 func TestCSharpLeavesOutPrivateTypes(t *testing.T) {
 	t.Parallel()
 
-	const text = lockHead + `singleton demo.Config = 1 {
+	const text = lockHead + `var demo.Config = 1 {
   Only demo.OnlySecret = 1
 }
 
-component demo.Hidden = 2 {
+table demo.Hidden = 2 {
   X sint32 = 1
 }
 
@@ -280,23 +270,26 @@ struct demo.OnlySecret {
   Y bool = 1
 }
 
-signal demo.Ping = 5 {
+input demo.Ping = 5 {
   Kit demo.Kit = 1
 }
 
-component demo.Secret = 3 {
+table demo.Secret = 3 {
   Inner demo.Shared = 1
   Only demo.OnlySecret = 2
   Kit demo.Kit = 3
 }
 
-public component demo.Seen = 4 {
+public table demo.Seen = 4 {
   Inner demo.Shared = 1
   Held demo.Hidden = 2
 }
 
 struct demo.Shared {
   X bool = 1
+}
+
+snapshotter demo.Snap = 6 {
 }
 `
 
@@ -305,13 +298,14 @@ struct demo.Shared {
 
 	for name, want := range map[string]bool{
 		"Seen":       true,
-		"Shared":     true, // held by Seen as well as by the private Secret
-		"Hidden":     true, // a private component, held by Seen
+		"Shared":     true,
+		"Hidden":     true,
 		"Secret":     false,
 		"Config":     false,
-		"OnlySecret": false, // held by private types only
-		"Kit":        false, // held by a private type and a signal
+		"OnlySecret": false,
+		"Kit":        false,
 		"Ping":       false,
+		"Snap":       false,
 	} {
 		assert.Equal(t, want, strings.Contains(source, "public readonly struct "+name+"\n"), name)
 	}
@@ -327,8 +321,8 @@ struct demo.Shared {
 		messages = append(messages, m.Name)
 	}
 
-	assert.ElementsMatch(t, []string{"Seen", "Shared", "Hidden", "Kit", "Ping"}, messages,
-		"the client .proto leaves out the same private types, and keeps the signal")
+	// In v3 Lock.WithoutPrivate also leaves out inputs and snapshotters.
+	assert.ElementsMatch(t, []string{"Seen", "Shared", "Hidden"}, messages)
 
 	hash := lock.Hash()
 	assert.Contains(t, source, `public const string SchemaHashHex = "`+hex.EncodeToString(hash[:])+`";`)
@@ -337,11 +331,11 @@ struct demo.Shared {
 func TestCSharpEscapesNonBMPRunes(t *testing.T) {
 	t.Parallel()
 
-	lock := parseLock(t, combat.WireLock())
+	lock := parseLock(t, kitchen.WireLock())
 	file, err := wiregen.CSharp(lock, wiregen.CSharpOptions{
 		Dir:          t.TempDir(),
 		Path:         "Client.cs",
-		ProtoPackage: "combat",
+		ProtoPackage: "kitchen",
 		GameID:       "studio/😀",
 		ShardID:      "shard-\a-é",
 	})

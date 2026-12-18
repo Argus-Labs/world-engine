@@ -10,22 +10,27 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 	"github.com/argus-labs/world-engine/world/wiregen"
+	"github.com/argus-labs/world-engine/world/wiregen/testdata/kitchen"
+	"github.com/argus-labs/world-engine/world/wiregen/testdata/physicsgame"
 )
 
-const combatPkg = "github.com/argus-labs/world-engine/tests/fixtures/combat"
+const (
+	kitchenPkg     = "github.com/argus-labs/world-engine/world/wiregen/testdata/kitchen"
+	pantryPkg      = kitchenPkg + "/pantry"
+	physicsGamePkg = "github.com/argus-labs/world-engine/world/wiregen/testdata/physicsgame"
+)
 
-// reflected returns the schema of a running shard built from the given modules.
-func reflected(t *testing.T, mods ...world.ModuleDef) wire.Schema {
+// reflected returns the schema of a running shard built from factory.
+func reflected(t *testing.T, factory world.Factory, snapshotters ...string) wire.Schema {
 	t.Helper()
 
-	shard, err := world.NewWithOptions(world.Options{}, mods...)
+	shard, err := world.New(factory)
 	require.NoError(t, err)
 
-	schema, err := wire.Reflect(shard.Schema())
+	schema, err := wire.Reflect(shard.Schema(), snapshotters...)
 	require.NoError(t, err)
 
 	return schema
@@ -44,31 +49,58 @@ func static(t *testing.T, patterns ...string) wire.Schema {
 	return schema
 }
 
-// TestStaticSchemaEqualsReflectedSchemaCombat: the generator reads the combat example's manifest
-// from source and the host reads it from the running shard. The two must describe the same
-// schema, or generated code and the boot check would disagree.
-func TestStaticSchemaEqualsReflectedSchemaCombat(t *testing.T) {
+// TestStaticSchemaEqualsReflectedSchemaKitchen verifies that static wiregen agrees 100% with
+// wire.Reflect over a multi-package shard exercising every v3 kind, visibility, collection shape,
+// structural nested struct name, unexported sub-package type, and snapshotter.
+func TestStaticSchemaEqualsReflectedSchemaKitchen(t *testing.T) {
 	t.Parallel()
 
-	fromSource := static(t, combatPkg)
-	running := reflected(t, combat.Module())
+	fromSource := static(t, kitchenPkg, pantryPkg)
+	running := reflected(t, world.MakeFactory(kitchen.NewGame), "kitchen.Notes")
 
 	require.Equal(t, running, fromSource)
 	assert.Empty(t, wire.Check(fromSource, wire.NewLock(running)))
 
-	// The schema is not trivially empty: it has the tables, the messages and the structs they hold.
 	kinds := make(map[wire.Kind]int)
 	for _, typ := range fromSource.Types {
 		kinds[typ.Kind]++
 	}
 
-	assert.Equal(t, 6, kinds[wire.KindComponent])
-	assert.Equal(t, 2, kinds[wire.KindSingleton])
-	assert.Equal(t, 1, kinds[wire.KindQueue])
+	assert.Equal(t, 6, kinds[wire.KindTable])
+	assert.Equal(t, 3, kinds[wire.KindVar])
+	assert.Equal(t, 1, kinds[wire.KindTimers])
+	assert.Equal(t, 1, kinds[wire.KindOutbox])
 	assert.Equal(t, 1, kinds[wire.KindCommand])
-	assert.Equal(t, 2, kinds[wire.KindEvent])
-	assert.Equal(t, 1, kinds[wire.KindSignal], "only External signals are in the schema")
+	assert.Equal(t, 1, kinds[wire.KindInput])
+	assert.Equal(t, 1, kinds[wire.KindEvent])
+	assert.Equal(t, 1, kinds[wire.KindSnapshotter])
 	assert.Positive(t, kinds[wire.KindStruct])
+
+	// Bytes are bytes whichever way the type was read, and a named uint8 is a number.
+	shapes, ok := fromSource.Type("kitchen.Shapes")
+	require.True(t, ok)
+
+	for name, want := range map[string]string{
+		"Blob": "bytes", "Raw": "bytes<5>", "Hash": "bytes<8>", "Levels": "array<3,uint8>",
+		"Blobs": "list<bytes>", "OfHash": "map<sint8,bytes<8>>",
+		"Pos": "kitchen.Shapes.Pos", "Aim": "kitchen.Shapes.Aim", "Corners": "array<2,kitchen.Shapes.Corners>",
+	} {
+		field, found := shapes.Field(name)
+		require.True(t, found, name)
+		assert.Equal(t, want, field.Type.String(), name)
+	}
+}
+
+// TestStaticSchemaEqualsReflectedSchemaPhysics verifies that physics.NewSpace matches
+// wire.Reflect byte-for-byte.
+func TestStaticSchemaEqualsReflectedSchemaPhysics(t *testing.T) {
+	t.Parallel()
+
+	fromSource := static(t, physicsGamePkg)
+	running := reflected(t, world.MakeFactory(physicsgame.NewGame))
+
+	require.Equal(t, running, fromSource)
+	assert.Empty(t, wire.Check(fromSource, wire.NewLock(running)))
 }
 
 func tempPackage(t *testing.T, source string) string {
@@ -84,97 +116,117 @@ func tempPackage(t *testing.T, source string) string {
 	return "./" + filepath.ToSlash(dir)
 }
 
-func TestLoadExternalSignalOptions(t *testing.T) {
+func TestLoadRegistrationOptions(t *testing.T) {
 	t.Parallel()
 
-	t.Run("accepts constant alias of world.External and world.From", func(t *testing.T) {
+	t.Run("accepts constant wire name expressions and constant visibility options", func(t *testing.T) {
 		t.Parallel()
 
-		pat := tempPackage(t, `package sigok
+		pat := tempPackage(t, `package optok
 
 import "github.com/argus-labs/world-engine/world"
 
+type Pos struct{ X int32 }
+type Score struct{ N int64 }
 type Ping struct{ N int32 }
 
-const ext = world.External
+const (
+	prefix = "optok."
+	pub    = world.Public
+	keep   = world.PerWorld
+)
 
-func Module() world.ModuleDef {
-	return world.Module("sigok",
-		world.Signal[Ping](ext, world.From(world.Shards)),
-	)
+func Register(reg *world.Registry) {
+	world.NewTable[Pos](reg, prefix+"Pos", pub)
+	world.NewVar[Score](reg, prefix+"Score", pub, keep)
+	world.NewInput[Ping](reg, prefix+"Ping", world.From(world.Shards|world.Host))
 }
 `)
 		schema := static(t, pat)
-		require.Len(t, schema.Types, 1)
-		assert.Equal(t, wire.KindSignal, schema.Types[0].Kind)
-		assert.Equal(t, "sigok.Ping", schema.Types[0].Name)
+		require.Len(t, schema.Types, 3)
+
+		pos, ok := schema.Type("optok.Pos")
+		require.True(t, ok)
+		assert.Equal(t, wire.VisibilityPublic, pos.Visibility)
+
+		score, ok := schema.Type("optok.Score")
+		require.True(t, ok)
+		assert.Equal(t, wire.KindVar, score.Kind)
+		assert.Equal(t, wire.VisibilityPublic, score.Visibility)
+
+		ping, ok := schema.Type("optok.Ping")
+		require.True(t, ok)
+		assert.Equal(t, wire.KindInput, ping.Kind)
 	})
 
-	t.Run("rejects dynamic option after world.External", func(t *testing.T) {
+	t.Run("rejects non-constant wire name with exact file and line", func(t *testing.T) {
 		t.Parallel()
 
-		pat := tempPackage(t, `package sigvar
+		pat := tempPackage(t, `package badname
 
 import "github.com/argus-labs/world-engine/world"
 
-type Ping struct{ N int32 }
+type Pos struct{ X int32 }
 
-var extra world.Option
-
-func Module() world.ModuleDef {
-	return world.Module("sigvar",
-		world.Signal[Ping](world.External, extra),
-	)
+func Register(reg *world.Registry, suffix string) {
+	world.NewTable[Pos](reg, "bad."+suffix)
 }
 `)
 		_, err := wiregen.Load(".", pat)
 		require.ErrorIs(t, err, wiregen.ErrSource)
-		require.ErrorContains(t, err, "signal's options")
+		require.ErrorContains(t, err, "pkg.go:8:")
+		require.ErrorContains(t, err, "constant string")
 	})
 
-	t.Run("rejects variable holding world.From option", func(t *testing.T) {
+	t.Run("rejects dynamic visibility variable and helper call", func(t *testing.T) {
 		t.Parallel()
 
-		pat := tempPackage(t, `package sigfromvar
+		for name, optExpr := range map[string]string{
+			"visibility var":  "visVar",
+			"option var":      "optVar",
+			"helper call":     "getOpt()",
+			"ellipsis spread": "opts...",
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				pat := tempPackage(t, fmt.Sprintf(`package badvis
 
 import "github.com/argus-labs/world-engine/world"
 
-type Ping struct{ N int32 }
+type Pos struct{ X int32 }
 
-var from = world.From(world.Host)
+var visVar = world.Public
+var optVar world.Option = world.Public
+var opts = []world.Option{world.Public}
+func getOpt() world.Option { return world.Public }
 
-func Module() world.ModuleDef {
-	return world.Module("sigfromvar",
-		world.Signal[Ping](from),
-	)
+func Register(reg *world.Registry) {
+	world.NewTable[Pos](reg, "badvis.Pos", %s)
+}
+`, optExpr))
+				_, err := wiregen.Load(".", pat)
+				require.ErrorIs(t, err, wiregen.ErrSource)
+				require.ErrorContains(t, err, "pkg.go:13:")
+				require.ErrorContains(t, err, "visibility")
+			})
+		}
+	})
+
+	t.Run("rejects generic type parameter in registration", func(t *testing.T) {
+		t.Parallel()
+
+		pat := tempPackage(t, `package genericreg
+
+import "github.com/argus-labs/world-engine/world"
+
+func Register[T any](reg *world.Registry) {
+	world.NewTable[T](reg, "genericreg.Row")
 }
 `)
 		_, err := wiregen.Load(".", pat)
 		require.ErrorIs(t, err, wiregen.ErrSource)
-		require.ErrorContains(t, err, "signal's options")
-		require.ErrorContains(t, err, "world.From(...)")
-	})
-
-	t.Run("rejects helper function call returning signal option", func(t *testing.T) {
-		t.Parallel()
-
-		pat := tempPackage(t, `package sigcall
-
-import "github.com/argus-labs/world-engine/world"
-
-type Ping struct{ N int32 }
-
-func opt() world.Option { return world.External }
-
-func Module() world.ModuleDef {
-	return world.Module("sigcall",
-		world.Signal[Ping](opt()),
-	)
-}
-`)
-		_, err := wiregen.Load(".", pat)
-		require.ErrorIs(t, err, wiregen.ErrSource)
-		require.ErrorContains(t, err, "signal's options")
+		require.ErrorContains(t, err, "generic type parameter")
 	})
 }
 
@@ -190,15 +242,16 @@ func TestLoadDeterministicErrorOrder(t *testing.T) {
 import "github.com/argus-labs/world-engine/world"
 
 type Pos struct{ X int32 }
+type Game struct{}
+func (*Game) Update(*world.Context) {}
 
 //world:game
-func First() []world.ModuleDef {
-	return []world.ModuleDef{world.Module("g", world.Component[Pos]())}
+func First(reg *world.Registry) *Game {
+	world.NewTable[Pos](reg, "g.Pos")
+	return &Game{}
 }
 `)
 
-		// Declare enough duplicate directives to span multiple map buckets so any unordered
-		// map traversal fails reliably rather than passing by chance.
 		for i := 1; i <= 20; i++ {
 			fmt.Fprintf(&b, "\n//world:game\nfunc Invalid%02d() int { return %d }\n", i, i)
 		}
@@ -208,36 +261,7 @@ func First() []world.ModuleDef {
 		first, err := wiregen.Load(".", pat)
 		require.Nil(t, first)
 		require.ErrorIs(t, err, wiregen.ErrSource)
-		require.ErrorContains(t, err, "pkg.go:13: only one //world:game")
-
-		for range 5 {
-			_, again := wiregen.Load(".", pat)
-			require.EqualError(t, again, err.Error())
-		}
-	})
-
-	t.Run("multiple unowned registrations report in declaration order", func(t *testing.T) {
-		t.Parallel()
-
-		var b strings.Builder
-		b.WriteString(`package multiloose
-
-import "github.com/argus-labs/world-engine/world"
-`)
-
-		for i := range 20 {
-			fmt.Fprintf(
-				&b,
-				"\ntype T%02d struct{ X int32 }\nfunc fn%02d() world.Part { return world.Component[T%02d]() }\n",
-				i, i, i,
-			)
-		}
-
-		pat := tempPackage(t, b.String())
-
-		_, err := wiregen.Load(".", pat)
-		require.ErrorIs(t, err, wiregen.ErrSource)
-		require.ErrorContains(t, err, "fn00 registers")
+		require.ErrorContains(t, err, "pkg.go:16: only one //world:game")
 
 		for range 5 {
 			_, again := wiregen.Load(".", pat)

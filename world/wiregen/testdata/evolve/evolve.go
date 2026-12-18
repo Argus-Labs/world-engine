@@ -4,35 +4,45 @@ package evolve
 
 import "github.com/argus-labs/world-engine/world"
 
-// Vec is a struct the components hold.
+// Vec is a struct the tables hold.
 type Vec struct {
 	X float64
 	Y float64
 }
 
-// Health is a component.
+// Health is a table row.
 type Health struct {
 	HP    int
 	Max   int
 	Armor float32
 }
 
-// Position is a component.
+// Position is a table row.
 type Position struct {
 	At   Vec
-	Tags world.List[string]
+	Tags []string
 }
 
-// Legacy is a component a later version removes.
+// Legacy is a table row a later version removes.
 type Legacy struct {
 	Note string
 }
 
-// Module declares the types.
-func Module() world.ModuleDef {
-	return world.Module("evolve",
-		world.Component[Health](world.Public),
-		world.Component[Position](world.Public),
-		world.Component[Legacy](world.Public),
-	)
+// Game holds the evolving schema.
+type Game struct {
+	Health   world.Table[Health]
+	Position world.Table[Position]
+	Legacy   world.Table[Legacy]
+}
+
+// Update implements world.Game.
+func (*Game) Update(*world.Context) {}
+
+// NewGame registers the types.
+func NewGame(reg *world.Registry) *Game {
+	return &Game{
+		Health:   world.NewTable[Health](reg, "evolve.Health", world.Public),
+		Position: world.NewTable[Position](reg, "evolve.Position", world.Public),
+		Legacy:   world.NewTable[Legacy](reg, "evolve.Legacy", world.Public),
+	}
 }

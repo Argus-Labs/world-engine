@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,96 +20,110 @@ import (
 )
 
 // ErrSource reports Go source the generator cannot derive a schema from.
-var ErrSource = errors.New("wiregen: cannot read the manifest from source")
+var ErrSource = errors.New("wiregen: cannot read the schema from source")
 
 // GenFileName is the name of the Go file the generator writes into each package.
 const GenFileName = "wire.gen.go"
 
-// The names in the world package the generator looks for.
+// The names in the world and fixed packages the generator looks for.
 const (
-	fnModule      = "Module"
-	fnComponent   = "Component"
-	fnSingleton   = "Singleton"
-	fnQueue       = "Queue"
-	fnOutbox      = "Outbox"
-	fnSignal      = "Signal"
-	fnCommand     = "Command"
-	fnEvent       = "Event"
-	fnFrom        = "From"
-	nameExt       = "External"
-	nameModuleDef = "ModuleDef"
-	nameEntity    = "Entity"
-	nameFixed     = "Fixed"
-	nameList      = "Slice"
-	nameMap       = "Map"
-	methodEqual   = "Equal"
+	fnNewTable            = "NewTable"
+	fnNewVar              = "NewVar"
+	fnNewTimers           = "NewTimers"
+	fnNewOutbox           = "NewOutbox"
+	fnNewCommand          = "NewCommand"
+	fnNewInput            = "NewInput"
+	fnNewEvent            = "NewEvent"
+	fnRegisterSnapshotter = "RegisterSnapshotter"
+	nameEntity            = "Entity"
+	nameFixed             = "Fixed"
+	nameRegistry          = "Registry"
+	nameGame              = "Game"
+	nameFactory           = "Factory"
+	nameVisibility        = "Visibility"
+	nameFlagOption        = "flagOption"
 )
 
-// Source is what the generator read from a set of Go packages: every type their modules
-// register, described the same way wire.Reflect describes a running shard's types.
+// Source is what the generator read from a set of Go packages: every type and snapshotter their
+// constructors register, described the same way [wire.Reflect] describes a running shard's types.
 //
-// The generator reads source and does not run it. It can therefore run before the package's
+// The generator reads source and does not run it. It can therefore run before a package's
 // generated code exists or while that code is out of date, it never executes game code, and it
-// sees what only source shows: which receiver a type's methods use, and whether a type already
-// has an Equal method. The price is that a manifest must be written so that it can be read:
-// world.Module called with a constant name, and every world.Component, Singleton, Queue,
-// Outbox, Command, Event and Signal call either inside that Module call or in a function reached
-// from the function that makes it. A component's or singleton's visibility must be written out as
-// a constant, and every option passed to world.Signal must be written directly as world.External
-// (or a typed constant equal to it) or a direct world.From(...) call rather than a runtime
-// variable or helper call.
+// works equally in package main and library packages. Every registration must pass a constant
+// string wire name, and visibility options on tables and vars must be constants.
 type Source struct {
-	// Decls are the registered types, sorted by wire name.
+	// Decls are the registered types and snapshotters, sorted by wire name.
 	Decls []wire.Decl
-	// Packages are the packages that register at least one type, sorted by import path.
+	// Packages are the named packages that register at least one declaration or mark a
+	// //world:game constructor, sorted by import path.
 	Packages []*SourcePackage
-	// Foreign are the packages outside the ones the generator was run on whose modules those
-	// packages include, such as the framework's session.Module, sorted by import path. Each
-	// holds the types of the included modules only. Those types are in Decls, and so in the
-	// lock, but the generator writes no file into a foreign package.
+	// Foreign are packages outside the named ones whose constructors the named packages call
+	// (such as world/physics, world/session, world/intershard, or helper libraries), sorted by
+	// import path. Their declarations are in Decls and the lock, and their codecs are generated
+	// inline in the home package's wire.gen.go rather than writing into the foreign package.
 	Foreign []*SourcePackage
 
-	types map[*wire.TypeDesc]types.Type
-	// listed is what the patterns of the load named.
+	types  map[*wire.TypeDesc]types.Type
 	listed *listing
 }
 
-// SourcePackage is one Go package that declares modules.
+// SourcePackage is one Go package participating in a shard's schema.
 type SourcePackage struct {
 	Name string
 	Path string
 	Dir  string
-	// Decls are the types this package's modules register, sorted by wire name.
+	// Decls are the declarations owned by this package, sorted by wire name.
 	Decls []wire.Decl
 
 	pkg  *types.Package
-	game *types.Func
+	game *gameSpec
 }
 
-// registration is one world.Component[T]() call, or one of its siblings.
+// gameSpec describes a constructor function annotated with //world:game.
+type gameSpec struct {
+	fn *types.Func
+	// direct is true for func(reg *world.Registry, extra...) G and false for
+	// func(extra...) world.Factory or func(extra...) func(*world.Registry) G.
+	direct bool
+	// wrap is true when the constructor or returned function returns a concrete Game type rather
+	// than world.Factory / func(*world.Registry) world.Game, so Definition wraps it with
+	// world.MakeFactory.
+	wrap bool
+}
+
+// registration is one statically discovered wire registration.
 type registration struct {
-	kind   wire.Kind
-	typ    types.Type
-	pos    token.Pos
-	pkg    *packages.Package
-	module string
-	// visibility is a component's or singleton's.
+	name       string
+	kind       wire.Kind
+	typ        types.Type
 	visibility wire.Visibility
-	// skip is set for a signal that is not External: it never leaves the shard.
-	skip bool
-	// owners is set instead of module, in a foreign package, for a registration that no one
-	// module owns: the names of the modules that reach it.
-	owners []string
+	pos        token.Pos
+	fset       *token.FileSet
+	owner      *types.Package
 }
 
-// Load reads the manifests of the packages matching patterns, as `go list` would resolve them
-// from dir, and of the modules those packages include from other packages.
-//
-// A shard's manifest may include a module that lives outside the game: session.Module,
-// intershard.Module, server.DebugModule. The generator finds one by its mention: anywhere in the named
-// packages, a use of a function or a package-level variable of another package that yields a
-// world.ModuleDef includes the modules that function builds. Such a package is read too, the
-// types of the included modules join the schema, and the package is listed in Source.Foreign.
+// foreignRef identifies a function, method or package-level variable in another package that may
+// register wire types.
+type foreignRef struct {
+	pkg  string
+	recv string
+	name string
+}
+
+func compareForeignRefs(x, y foreignRef) int {
+	if c := strings.Compare(x.pkg, y.pkg); c != 0 {
+		return c
+	}
+
+	if c := strings.Compare(x.recv, y.recv); c != 0 {
+		return c
+	}
+
+	return strings.Compare(x.name, y.name)
+}
+
+// Load reads the wire registrations of the packages matching patterns, as `go list` resolves them
+// from dir, together with any helper or framework constructors those packages call.
 func Load(dir string, patterns ...string) (*Source, error) {
 	var extra []string
 
@@ -134,12 +149,9 @@ func Load(dir string, patterns ...string) (*Source, error) {
 			return source, nil
 		}
 
-		// A module the game includes lives in a package that was not read from source. Read
-		// everything again with it: one type-check then covers the game and the module, so a
-		// type both mention is one type.
 		for _, path := range missing {
 			if slices.Contains(extra, path) {
-				return nil, fmt.Errorf("%w: cannot read %s, a package whose module the shard includes",
+				return nil, fmt.Errorf("%w: cannot read %s, a package whose constructor the shard calls",
 					ErrSource, path)
 			}
 		}
@@ -167,6 +179,23 @@ func (l *listing) blank() map[string][]byte {
 	return out
 }
 
+// existingBlank returns an overlay blanking only the wire.gen.go files that already exist on disk.
+func (l *listing) existingBlank() map[string][]byte {
+	var out map[string][]byte
+
+	for path, name := range l.generated {
+		if _, err := os.Stat(path); err == nil {
+			if out == nil {
+				out = make(map[string][]byte)
+			}
+
+			out[path] = []byte("package " + name + "\n")
+		}
+	}
+
+	return out
+}
+
 // listPackages resolves the patterns to the named packages.
 func listPackages(dir string, patterns []string) (*listing, error) {
 	listed, err := packages.Load(&packages.Config{Dir: dir, Mode: packages.NeedName | packages.NeedFiles}, patterns...)
@@ -187,19 +216,15 @@ func listPackages(dir string, patterns []string) (*listing, error) {
 	return out, nil
 }
 
-// loadPackages type-checks, from source, the packages matching patterns, and beside them the
-// packages with the import paths in extra. What they import is read from compiled export data.
-//
-// A generated file from an earlier run in a named package is read as an empty one, so that
-// out-of-date generated code cannot stop the generator from running. It is replaced where the
-// file is parsed and not with an overlay: an overlay makes the loader distrust every export
-// file and type-check the whole import graph from source, which for a game that includes the
-// framework's session service is hundreds of packages.
+// loadPackages type-checks, from source, the packages matching patterns and any foreign helper
+// packages in extra. Existing wire.gen.go files in named packages are blanked via Overlay and
+// ParseFile so stale generated code never prevents regeneration, even across package imports.
 func loadPackages(dir string, patterns, extra []string, listed *listing) ([]*packages.Package, error) {
 	pkgs, err := packages.Load(&packages.Config{
 		Dir: dir,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes |
 			packages.NeedTypesInfo | packages.NeedImports,
+		Overlay: listed.existingBlank(),
 		ParseFile: func(fset *token.FileSet, filename string, src []byte) (*ast.File, error) {
 			if name, generated := listed.generated[filename]; generated {
 				src = []byte("package " + name + "\n")
@@ -217,6 +242,12 @@ func loadPackages(dir string, patterns, extra []string, listed *listing) ([]*pac
 	}
 
 	for _, pkg := range pkgs {
+		for _, pkgErr := range pkg.Errors {
+			if pkgErr.Kind == packages.ParseError {
+				return nil, fmt.Errorf("%w: %s did not load: %w", ErrSource, pkg.PkgPath, pkgErr)
+			}
+		}
+
 		if pkg.Types == nil || pkg.TypesInfo == nil {
 			return nil, fmt.Errorf("%w: %s did not load: %v", ErrSource, pkg.PkgPath, pkg.Errors)
 		}
@@ -227,159 +258,227 @@ func loadPackages(dir string, patterns, extra []string, listed *listing) ([]*pac
 
 type loader struct {
 	source *Source
-	// descs holds the one description of each Go type.
-	descs *typeutil.Map
+	descs  *typeutil.Map
 }
 
-// moduleRef is a mention of something in another package that yields a world.ModuleDef: the
-// package's import path, and the name of its function or variable.
-type moduleRef struct {
-	pkg, name string
-}
+func packageDirs(pkgs []*packages.Package) (map[string]*packages.Package, map[string]string) {
+	loaded := make(map[string]*packages.Package, len(pkgs))
+	dirs := make(map[string]string, len(pkgs))
 
-func compareRefs(x, y moduleRef) int {
-	if c := strings.Compare(x.pkg, y.pkg); c != 0 {
-		return c
+	for _, pkg := range pkgs {
+		loaded[pkg.PkgPath] = pkg
+		if d := packageDir(pkg); d != "" {
+			dirs[pkg.PkgPath] = d
+		}
+
+		for path, imp := range pkg.Imports {
+			if dirs[path] == "" {
+				if d := packageDir(imp); d != "" {
+					dirs[path] = d
+				}
+			}
+		}
 	}
 
-	return strings.Compare(x.name, y.name)
+	return loaded, dirs
 }
 
-// read derives the source of one load: the manifests of the named packages, whole, and the
-// modules they include from other packages. When it needs a package the load did not read from
-// source, it returns the import paths of all such packages instead, for the caller to load again
-// with them.
+// read derives the schema source from one packages.Load pass. When a named package calls a foreign
+// helper constructor whose package was not yet loaded from source, read returns those missing
+// import paths so Load can reload with them.
 func read(pkgs []*packages.Package, named map[string]struct{}, patterns []string) (*Source, []string, error) {
 	l := &loader{
 		source: &Source{types: make(map[*wire.TypeDesc]types.Type)},
 		descs:  new(typeutil.Map),
 	}
 
-	loaded := make(map[string]*packages.Package, len(pkgs))
-	for _, pkg := range pkgs {
-		loaded[pkg.PkgPath] = pkg
-	}
+	loaded, dirs := packageDirs(pkgs)
 
-	queue, holder, err := l.readNamed(pkgs, named)
+	namedOut, foreignRegs, queue, holder, err := l.readNamed(pkgs, named)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	foreign, missing, err := include(queue, loaded, named)
+	tracedRegs, missing, err := traceForeign(queue, loaded, named)
 	if err != nil || len(missing) > 0 {
 		return nil, missing, err
 	}
 
-	for _, s := range foreign {
-		out, err := l.collect(s, s.included)
-		if err != nil {
+	foreignByPath := make(map[string]*SourcePackage)
+	for _, reg := range slices.Concat(foreignRegs, tracedRegs) {
+		if err := l.addForeignReg(foreignByPath, dirs, reg); err != nil {
 			return nil, nil, err
 		}
+	}
 
-		if len(out.Decls) > 0 {
-			l.source.Foreign = append(l.source.Foreign, out)
+	l.source.Packages = namedOut
+
+	for _, sp := range foreignByPath {
+		if len(sp.Decls) > 0 {
+			l.source.Foreign = append(l.source.Foreign, sp)
 		}
 	}
 
 	if len(l.source.Decls) == 0 {
-		return nil, nil, fmt.Errorf("%w: no world.Module in %s declares a state or message type",
+		return nil, nil, fmt.Errorf("%w: no world registrations found in %s",
 			ErrSource, strings.Join(patterns, " "))
 	}
 
-	// A game whose every type comes from elsewhere still needs a home for its lock: the package
-	// that includes the modules.
+	// A game whose every type comes from framework or foreign constructors still needs a home
+	// package for its lock and wire.gen.go.
 	if len(l.source.Packages) == 0 && holder != nil {
 		l.source.Packages = append(l.source.Packages, &SourcePackage{
 			Name: holder.Name, Path: holder.PkgPath, Dir: packageDir(holder), pkg: holder.Types,
 		})
 	}
 
-	byName := func(x, y wire.Decl) int { return strings.Compare(x.Name, y.Name) }
-	byPath := func(x, y *SourcePackage) int { return strings.Compare(x.Path, y.Path) }
+	sortSource(l.source)
 
-	slices.SortFunc(l.source.Decls, byName)
-	slices.SortFunc(l.source.Packages, byPath)
-	slices.SortFunc(l.source.Foreign, byPath)
-
-	for _, pkg := range slices.Concat(l.source.Packages, l.source.Foreign) {
-		slices.SortFunc(pkg.Decls, byName)
+	if err := checkSingleGame(l.source.Packages); err != nil {
+		return nil, nil, err
 	}
 
 	return l.source, nil, nil
 }
 
-// readNamed reads the named packages whole. It returns the modules of other packages they
-// mention, and the first of them, in import-path order, that mentions one.
-func (l *loader) readNamed(
-	pkgs []*packages.Package, named map[string]struct{},
-) ([]moduleRef, *packages.Package, error) {
-	var (
-		queue  []moduleRef
-		holder *packages.Package
-	)
+func sortSource(s *Source) {
+	byName := func(x, y wire.Decl) int { return strings.Compare(x.Name, y.Name) }
+	byPath := func(x, y *SourcePackage) int { return strings.Compare(x.Path, y.Path) }
+
+	slices.SortFunc(s.Decls, byName)
+	slices.SortFunc(s.Packages, byPath)
+	slices.SortFunc(s.Foreign, byPath)
+
+	for _, pkg := range slices.Concat(s.Packages, s.Foreign) {
+		slices.SortFunc(pkg.Decls, byName)
+	}
+}
+
+func checkSingleGame(pkgs []*SourcePackage) error {
+	var first *SourcePackage
 
 	for _, pkg := range pkgs {
-		if _, isNamed := named[pkg.PkgPath]; !isNamed {
+		if pkg.game == nil {
 			continue
 		}
 
-		s := newScanner(pkg)
-		if err := s.walk(false); err != nil {
-			return nil, nil, err
+		if first != nil {
+			return fmt.Errorf("%w: only one //world:game per schema (%s and %s)",
+				ErrSource, first.Path, pkg.Path)
 		}
 
-		out, err := l.collect(s, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		out.game, err = s.gameFactory()
-		if err != nil {
-			return nil, nil, err
-		}
-
-		if len(out.Decls) > 0 || out.game != nil {
-			l.source.Packages = append(l.source.Packages, out)
-		}
-
-		// Only a reference outside the selected packages can supply foreign types.
-		// In a bare shard, main calls game.Modules and game includes session.Module.
-		// The lock belongs to game even when the pattern also selects main.
-		refs := slices.DeleteFunc(s.references(nil), func(ref moduleRef) bool {
-			_, selected := named[ref.pkg]
-
-			return selected
-		})
-		if len(refs) > 0 && (holder == nil || pkg.PkgPath < holder.PkgPath) {
-			holder = pkg
-		}
-
-		queue = append(queue, refs...)
+		first = pkg
 	}
 
-	return queue, holder, nil
+	return nil
 }
 
-// include follows the mentions of other packages' modules. It scans each mentioned package,
-// marks the modules the mentioned function builds, and follows what that function mentions in
-// turn. It returns the scanners of those packages in import-path order, or else the import paths
-// of the mentioned packages that the load did not read from source.
-func include(
-	queue []moduleRef, loaded map[string]*packages.Package, named map[string]struct{},
-) ([]*scanner, []string, error) {
+// readNamed scans every named package whole. It returns the named packages that participate in the
+// schema, any framework registrations emitted under foreign packages, the queue of foreign helper
+// references to trace, and the first named package in import-path order that references a foreign
+// or framework constructor.
+func (l *loader) readNamed(
+	pkgs []*packages.Package, named map[string]struct{},
+) ([]*SourcePackage, []registration, []foreignRef, *packages.Package, error) {
 	var (
-		scanners = make(map[string]*scanner)
-		seen     = make(map[moduleRef]struct{})
-		missing  = make(map[string]struct{})
+		namedPkgs   []*packages.Package
+		out         []*SourcePackage
+		foreignRegs []registration
+		queue       []foreignRef
+		holder      *packages.Package
 	)
 
-	slices.SortFunc(queue, compareRefs)
+	for _, pkg := range pkgs {
+		if _, ok := named[pkg.PkgPath]; ok {
+			namedPkgs = append(namedPkgs, pkg)
+		}
+	}
+
+	slices.SortFunc(namedPkgs, func(x, y *packages.Package) int { return strings.Compare(x.PkgPath, y.PkgPath) })
+
+	for _, pkg := range namedPkgs {
+		sp, fregs, refs, err := l.readOneNamed(pkg, named)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+
+		foreignRegs = append(foreignRegs, fregs...)
+		queue = append(queue, refs...)
+
+		if len(sp.Decls) > 0 || sp.game != nil {
+			out = append(out, sp)
+		}
+
+		if (len(fregs) > 0 || len(refs) > 0) && holder == nil {
+			holder = pkg
+		}
+	}
+
+	return out, foreignRegs, queue, holder, nil
+}
+
+func (l *loader) readOneNamed(
+	pkg *packages.Package, named map[string]struct{},
+) (*SourcePackage, []registration, []foreignRef, error) {
+	s := newScanner(pkg)
+	if err := s.scanAll(); err != nil {
+		return nil, nil, nil, err
+	}
+
+	game, err := s.gameFactory()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	sp := &SourcePackage{
+		Name: pkg.Name,
+		Path: pkg.PkgPath,
+		Dir:  packageDir(pkg),
+		pkg:  pkg.Types,
+		game: game,
+	}
+
+	var foreignRegs []registration
+
+	for _, reg := range s.regs {
+		if reg.owner != pkg.Types {
+			foreignRegs = append(foreignRegs, reg)
+			continue
+		}
+
+		decl, err := l.makeDecl(reg)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+
+		sp.Decls = append(sp.Decls, decl)
+		l.source.Decls = append(l.source.Decls, decl)
+	}
+
+	refs := slices.DeleteFunc(s.foreign, func(ref foreignRef) bool {
+		_, isNamed := named[ref.pkg]
+
+		return isNamed
+	})
+
+	return sp, foreignRegs, refs, nil
+}
+
+// traceForeign follows calls into foreign helper packages, scanning only declarations reachable
+// from the called constructors.
+func traceForeign(
+	queue []foreignRef, loaded map[string]*packages.Package, named map[string]struct{},
+) ([]registration, []string, error) {
+	scanners := make(map[string]*scanner)
+	seen := make(map[foreignRef]struct{})
+	missing := make(map[string]struct{})
+
+	slices.SortFunc(queue, compareForeignRefs)
 
 	for len(queue) > 0 {
 		ref := queue[0]
 		queue = queue[1:]
 
-		// A named package is read whole already.
 		if _, isNamed := named[ref.pkg]; isNamed {
 			continue
 		}
@@ -400,72 +499,104 @@ func include(
 		s := scanners[ref.pkg]
 		if s == nil {
 			s = newScanner(pkg)
-			if err := s.walk(true); err != nil {
-				return nil, nil, fmt.Errorf("%w (in %s, a package whose module the shard includes)", err, ref.pkg)
-			}
-
 			scanners[ref.pkg] = s
 		}
 
-		queue = append(queue, s.include(ref.name)...)
+		more, err := s.scanReachable(ref)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w (in %s, a package whose constructor the shard calls)", err, ref.pkg)
+		}
+
+		slices.SortFunc(more, compareForeignRefs)
+		queue = append(queue, more...)
 	}
 
 	if len(missing) > 0 {
 		return nil, slices.Sorted(maps.Keys(missing)), nil
 	}
 
-	out := make([]*scanner, 0, len(scanners))
+	var regs []registration
 	for _, path := range slices.Sorted(maps.Keys(scanners)) {
-		out = append(out, scanners[path])
+		regs = append(regs, scanners[path].regs...)
 	}
 
-	return out, nil, nil
+	return regs, nil, nil
+}
+
+func (l *loader) addForeignReg(
+	byPath map[string]*SourcePackage, dirs map[string]string, reg registration,
+) error {
+	decl, err := l.makeDecl(reg)
+	if err != nil {
+		return err
+	}
+
+	path := reg.owner.Path()
+
+	sp := byPath[path]
+	if sp == nil {
+		sp = &SourcePackage{
+			Name: reg.owner.Name(),
+			Path: path,
+			Dir:  dirs[path],
+			pkg:  reg.owner,
+		}
+		byPath[path] = sp
+	}
+
+	sp.Decls = append(sp.Decls, decl)
+	l.source.Decls = append(l.source.Decls, decl)
+
+	return nil
+}
+
+func (l *loader) makeDecl(reg registration) (wire.Decl, error) {
+	var (
+		desc *wire.TypeDesc
+		err  error
+	)
+
+	if reg.kind != wire.KindSnapshotter {
+		desc, err = l.describe(reg.typ, formatPos(reg.fset, reg.pos))
+		if err != nil {
+			return wire.Decl{}, err
+		}
+	}
+
+	return wire.Decl{
+		Name:       reg.name,
+		Kind:       reg.kind,
+		Visibility: reg.visibility,
+		Type:       desc,
+	}, nil
+}
+
+func formatPos(fset *token.FileSet, pos token.Pos) string {
+	if fset == nil || !pos.IsValid() {
+		return "<unknown>"
+	}
+
+	p := fset.Position(pos)
+
+	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 }
 
 func packageDir(pkg *packages.Package) string {
-	if pkg.Dir != "" || len(pkg.GoFiles) == 0 {
+	if pkg == nil {
+		return ""
+	}
+
+	if pkg.Dir != "" {
 		return pkg.Dir
 	}
 
-	return filepath.Dir(pkg.GoFiles[0])
-}
-
-// collect describes the types a scanned package registers and adds them to the source. only,
-// when it is not nil, holds the names of the modules to take: the rest of the package is left
-// out.
-func (l *loader) collect(s *scanner, only map[string]struct{}) (*SourcePackage, error) {
-	pkg := s.pkg
-	out := &SourcePackage{Name: pkg.Name, Path: pkg.PkgPath, Dir: packageDir(pkg), pkg: pkg.Types}
-
-	for _, reg := range s.regs {
-		if only != nil {
-			if err := s.undecided(reg, only); err != nil {
-				return nil, err
-			}
-
-			if _, taken := only[reg.module]; !taken {
-				continue
-			}
-		}
-
-		if reg.skip {
-			continue
-		}
-
-		desc, err := l.describe(reg.typ, s.position(reg.pos))
-		if err != nil {
-			return nil, err
-		}
-
-		decl := wire.Decl{
-			Name:       reg.module + "." + typeName(reg.typ),
-			Kind:       reg.kind,
-			Visibility: reg.visibility,
-			Type:       desc,
-		}
-		out.Decls = append(out.Decls, decl)
-		l.source.Decls = append(l.source.Decls, decl)
+	if len(pkg.GoFiles) > 0 {
+		return filepath.Dir(pkg.GoFiles[0])
 	}
 
-	return out, nil
+	if len(pkg.CompiledGoFiles) > 0 {
+		return filepath.Dir(pkg.CompiledGoFiles[0])
+	}
+
+	return ""
 }
