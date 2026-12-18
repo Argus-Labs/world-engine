@@ -4,7 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using Combat = Synthetic.Combat;
-using Frame = WorldEngine.Proto.World.V2;
+using Frame = WorldEngine.Proto.World.V3;
 
 namespace WorldEngine.World.Tests
 {

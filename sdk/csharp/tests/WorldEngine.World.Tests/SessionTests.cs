@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Google.Protobuf;
 using NUnit.Framework;
 using Shard.Combat;
-using Frame = WorldEngine.Proto.World.V2;
+using Frame = WorldEngine.Proto.World.V3;
 
 namespace WorldEngine.World.Tests
 {
@@ -27,41 +27,70 @@ namespace WorldEngine.World.Tests
         }
 
         [Test]
-        public void OrderedFeedMergesBatchesOncePerCompleteTickWithStableTies()
+        public void EventsOfEveryTypeArriveInTheOrderTheShardEmittedThem()
         {
-            var shard = new FakeShard();
-            shard.GoLive(1);
-            var seen = new List<(int, int)>();
-            using var feed = shard.Session.Ordered<int>((value, bytes) => seen.Add((value, bytes)));
-            shard.Client.Combat.DamageDealt += e => feed.Enqueue((uint)(e.Amount / 10), e.Amount);
-            Assert.Throws<InvalidOperationException>(() => feed.Enqueue(0, 0));
-            var late = FakeShard.Damage(Ann, 91);
-            var early = FakeShard.Damage(Ann, 23);
-            var tie = FakeShard.Damage(Ann, 21);
-            shard.Tick(new Frame.TickFrame { Tick = 2, Events = { late, early, tie } });
-            shard.Tick(new Frame.TickFrame { Tick = 3, Events = { late }, Reset = true });
-            shard.Tick(new Frame.TickFrame { Tick = 4, Events = { early } });
-            Assert.That(seen, Is.EqualTo(new[]
+            EventType<DamageDealt> damage = CombatSchema.DamageDealt;
+            var healed = new EventType<DamageDealt>(9, "combat.Healed", damage.Read, damage.Json);
+            using var session = new ShardSession(new Schema(CombatSchema.ProtocolEpoch, CombatSchema.SchemaHash, damage, healed));
+            var transport = new InMemoryTransport();
+            session.Connect(transport);
+            void Deliver(Frame.ServerMessage message)
             {
-                (23, early.Payloads[0].Length), (21, tie.Payloads[0].Length),
-                (91, late.Payloads[0].Length), (23, early.Payloads[0].Length)
-            }));
+                transport.Deliver(message.ToByteArray());
+                session.Poll();
+            }
+
+            Frame.Event Healed(int amount)
+            {
+                Frame.Event e = FakeShard.Damage(Ann, amount);
+                e.TypeId = healed.Id;
+                return e;
+            }
+
+            var seen = new List<string>();
+            var observed = new List<uint>();
+            session.EventReceived += (type, _) => observed.Add(type.Id);
+            session.Events(damage).Subscribe(d => seen.Add("damage " + d.Amount));
+            session.Events(healed).Subscribe(d => seen.Add("healed " + d.Amount));
+            Deliver(new Frame.ServerMessage
+            {
+                Hello = new Frame.ServerHello
+                {
+                    ProtocolEpoch = CombatSchema.ProtocolEpoch,
+                    SchemaHash = ByteString.CopyFrom(CombatSchema.SchemaHash),
+                    StreamEpoch = 1,
+                    Status = Frame.HelloStatus.Ok,
+                    TickRate = 20,
+                },
+            });
+            Deliver(new Frame.ServerMessage { Baseline = new Frame.Baseline { Tick = 10 } });
+
+            var frame = new Frame.TickFrame { Tick = 11 };
+            frame.Events.Add(FakeShard.Damage(Ann, 1));
+            frame.Events.Add(Healed(2));
+            frame.Events.Add(new Frame.Event { TypeId = 4243, Payload = ByteString.CopyFrom(0xff) });
+            frame.Events.Add(Healed(3));
+            frame.Events.Add(FakeShard.Damage(Ann, 4));
+            Deliver(new Frame.ServerMessage { Tick = frame });
+
+            Assert.That(session.Status, Is.EqualTo(SessionStatus.Live));
+            Assert.That(seen, Is.EqualTo(new[] { "damage 1", "healed 2", "healed 3", "damage 4" }));
+            Assert.That(observed, Is.EqualTo(new uint[] { 3, 9, 9, 3 }));
         }
 
         [Test]
-        public void LeavingInsideAnOrderedDeliveryStopsTheRestOfTheFrame()
+        public void LeavingInsideAnEventStopsTheRestOfTheFrame()
         {
             var shard = new FakeShard();
             shard.GoLive(1);
             var seen = new List<int>();
-            using var feed = shard.Session.Ordered<int>((value, _) =>
+            shard.Client.Combat.DamageDealt += e =>
             {
-                seen.Add(value);
+                seen.Add(e.Amount);
                 shard.Session.Forget();
-            });
-            shard.Client.Combat.DamageDealt += e => feed.Enqueue((uint)e.Amount, e.Amount);
+            };
             shard.Tick(new Frame.TickFrame { Tick = 2, Events = { FakeShard.Damage(Ann, 9), FakeShard.Damage(Ann, 2) } });
-            Assert.That(seen, Is.EqualTo(new[] { 2 }));
+            Assert.That(seen, Is.EqualTo(new[] { 9 }));
         }
 
         [Test]
@@ -262,9 +291,7 @@ namespace WorldEngine.World.Tests
             frame.Upserts.Add(strange);
             frame.Upserts.Add(FakeShard.Health((Ann, 99, 100)));
 
-            var strangeEvents = new Frame.EventBatch { TypeId = 4243 };
-            strangeEvents.Payloads.Add(ByteString.CopyFrom(0xff));
-            frame.Events.Add(strangeEvents);
+            frame.Events.Add(new Frame.Event { TypeId = 4243, Payload = ByteString.CopyFrom(0xff) });
             frame.Events.Add(FakeShard.Damage(Ann, 1));
 
             var strangeDeletes = new Frame.TableDeletes { TypeId = 4244 };
@@ -603,10 +630,8 @@ namespace WorldEngine.World.Tests
         {
             Frame.TickFrame Bad(ulong tick)
             {
-                var batch = new Frame.EventBatch { TypeId = CombatSchema.DamageDealt.Id };
-                batch.Payloads.Add(ByteString.CopyFrom(0x09, 0x01));
                 var frame = new Frame.TickFrame { Tick = tick };
-                frame.Events.Add(batch);
+                frame.Events.Add(new Frame.Event { TypeId = CombatSchema.DamageDealt.Id, Payload = ByteString.CopyFrom(0x09, 0x01) });
                 return frame;
             }
 

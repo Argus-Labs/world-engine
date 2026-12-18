@@ -4,7 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using Shard.Combat;
-using Frame = WorldEngine.Proto.World.V2;
+using Frame = WorldEngine.Proto.World.V3;
 
 namespace WorldEngine.World.Tests
 {
@@ -156,7 +156,7 @@ namespace WorldEngine.World.Tests
             Assert.That(shard.Transport.Sent, Has.Count.EqualTo(1), "nothing goes again before the shard's hello");
             order.Clear();
 
-            // It started again, and its journal kept the session's sequence space: a new stream
+            // It started again, and its snapshot kept the session's sequence space: a new stream
             // epoch and the token the session held. The state is dropped, as on every new stream
             // epoch, and the commands go again, the very bytes, oldest first. None fails.
             shard.HelloAfterRestart(remembers: true);
@@ -172,7 +172,7 @@ namespace WorldEngine.World.Tests
             Assert.That(shard.Client.State.Ready, Is.False);
             Assert.That(shard.Client.State.Tick, Is.EqualTo(0ul));
 
-            // The baseline is what the journal kept. The shard answers the command it ran from
+            // The baseline is what the snapshot kept. The shard answers the command it ran from
             // memory and runs the other: each has one outcome, by its number.
             shard.Baseline(20, false, FakeShard.Health((Ann, 99, 100)));
             var answers = new Frame.TickFrame { Tick = 21 };

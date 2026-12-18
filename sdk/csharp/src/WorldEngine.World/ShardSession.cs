@@ -100,14 +100,14 @@ namespace WorldEngine.World
     /// </para>
     /// <para>
     /// A new stream epoch is a shard that started again. The session drops its state, whatever the
-    /// token, and the baseline that follows is the state the shard's journal kept. When the
-    /// shard's hello shows the token the session held, the journal kept the session's numbers too:
+    /// token, and the baseline that follows is the state of the snapshot it started from. When the
+    /// shard's hello shows the token the session held, the snapshot kept the session's numbers too:
     /// the waiting commands go again as above, and the numbers go on. With any other token, or
     /// none, the waiting commands fail (<see cref="ResultCode.StreamEpochChanged"/>) and the
     /// numbers start at 1 again.
     /// </para>
     /// <para>
-    /// The shard sends frames before its journal syncs. After a crash the new baseline can
+    /// The shard sends frames before it snapshots their ticks. After a crash the new baseline can
     /// have a lower tick than the last frame, even one that acknowledged a command. The session
     /// replaces its state and resends only commands that still await a reply.
     /// </para>
@@ -388,13 +388,10 @@ namespace WorldEngine.World
         /// </summary>
         public event Action? SequenceSpaceChanged;
 
-        internal int EventBytes { get; private set; } = -1;
-
-        /// <summary>Merge typed events by game-defined order after each complete frame.
-        /// The receiver gets the projected event and its encoded payload size in bytes.</summary>
-        public OrderedEvents<T> Ordered<T>(Action<T, int> receive) => new(this, receive);
-
-        /// <summary>Raised for every event of a known type, before its typed handlers.</summary>
+        /// <summary>
+        /// Raised for every event of a known type, before its typed handlers. Events of every type
+        /// arrive in the order the shard emitted them.
+        /// </summary>
         public event EventObserver? EventReceived;
 
         /// <summary>
@@ -1163,7 +1160,7 @@ namespace WorldEngine.World
             var reader = new WireReader(message);
             while (reader.Next())
             {
-                if ((reader.Field >= 1 && reader.Field <= 3) || reader.Field == 5)
+                if (reader.Field >= 1 && reader.Field <= 4)
                 {
                     kind = reader.Field;
                     body = reader.ReadSpan();
@@ -1185,7 +1182,7 @@ namespace WorldEngine.World
                 case 3:
                     ApplyTick(body);
                     break;
-                case 5:
+                case 4:
                     ApplyGoodbye(body);
                     break;
                 default:
@@ -1263,7 +1260,7 @@ namespace WorldEngine.World
                     case 6:
                         tickRate = reader.ReadUInt32();
                         break;
-                    case 8:
+                    case 7:
                         token = reader.ReadSpan();
                         break;
                     default:
@@ -1314,9 +1311,9 @@ namespace WorldEngine.World
 
             if (held && !sameEpoch)
             {
-                // Another process of the shard: it stopped or was killed, and started from its
-                // journal. The state goes whatever the token, and the baseline that follows is what
-                // the journal kept. Without the session's sequence space the waiting commands go
+                // Another run of the shard: it stopped or was killed, and started from a
+                // snapshot. The state goes whatever the token, and the baseline that follows is what
+                // the snapshot kept. Without the session's sequence space the waiting commands go
                 // too. All of it goes whatever a handler does on the way, so that nothing of the
                 // old epoch is left.
                 State.Ready = false;
@@ -1545,7 +1542,7 @@ namespace WorldEngine.World
                         ApplySingleton(entry);
                         break;
                     case 4:
-                        ApplyEvents(entry);
+                        ApplyEvent(entry);
                         break;
                     case 5:
                         ApplyDeletes(entry);
@@ -1713,11 +1710,16 @@ namespace WorldEngine.World
             }
         }
 
-        private void ApplyEvents(ReadOnlySpan<byte> batch)
+        /// <summary>
+        /// Delivers one event. A frame lists its events in the order the shard emitted them, across
+        /// every type, and the session delivers them in that order.
+        /// </summary>
+        private void ApplyEvent(ReadOnlySpan<byte> entry)
         {
             uint typeId = 0;
+            ReadOnlySpan<byte> payload = default;
 
-            var reader = new WireReader(batch);
+            var reader = new WireReader(entry);
             while (reader.Next())
             {
                 switch (reader.Field)
@@ -1726,7 +1728,7 @@ namespace WorldEngine.World
                         typeId = reader.ReadUInt32();
                         break;
                     case 2:
-                        reader.ReadSpan();
+                        payload = reader.ReadSpan();
                         break;
                     default:
                         reader.Skip();
@@ -1739,26 +1741,8 @@ namespace WorldEngine.World
                 return;
             }
 
-            reader = new WireReader(batch);
-            while (reader.Next())
-            {
-                if (reader.Field != 2)
-                {
-                    reader.Skip();
-                    continue;
-                }
-
-                ReadOnlySpan<byte> payload = reader.ReadSpan();
-                EventReceived?.Invoke(stream.Type, payload);
-                EventBytes = payload.Length;
-                try { stream.Dispatch(payload); }
-                finally { EventBytes = -1; }
-
-                if (Interrupted)
-                {
-                    return;
-                }
-            }
+            EventReceived?.Invoke(stream.Type, payload);
+            stream.Dispatch(payload);
         }
 
         private void ApplyReply(ReadOnlySpan<byte> reply)

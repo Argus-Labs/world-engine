@@ -4,8 +4,8 @@ import { create, toBinary } from "@bufbuild/protobuf";
 import { control } from "../src/control.js";
 import { Mirror } from "../src/mirror.js";
 import {
-  BaselineSchema, CommandSchema, TickFrameSchema, file_worldengine_world_v2_frame as file, type Command,
-} from "../src/proto/worldengine/world/v2/frame_pb.js";
+  BaselineSchema, CommandSchema, TickFrameSchema, file_worldengine_world_v3_frame as file, type Command,
+} from "../src/proto/worldengine/world/v3/frame_pb.js";
 
 test("controlled entities replay against complete snapshots and rebase on link or actor changes", async () => {
   const mirror = new Mirror(file);

@@ -3,8 +3,8 @@ import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import { base64Decode } from "@bufbuild/protobuf/wire";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
-import { SessionService } from "./proto/worldengine/world/v2/session_pb.js";
-import { GoodbyeReason, HelloStatus, ReplyCode, type Reply } from "./proto/worldengine/world/v2/frame_pb.js";
+import { SessionService } from "./proto/worldengine/world/v3/session_pb.js";
+import { GoodbyeReason, HelloStatus, ReplyCode, type Reply } from "./proto/worldengine/world/v3/frame_pb.js";
 import { control, type ControlOptions } from "./control.js";
 import { Mirror } from "./mirror.js";
 import type { Limits } from "./payload.js";
@@ -336,7 +336,7 @@ export async function openShard<T extends object>(
       if (kind.case === "goodbye") {
         const { reason, message } = kind.value;
         const why = message || GoodbyeReason[reason] || "Session ended";
-        if ([GoodbyeReason.LAGGED, GoodbyeReason.STALLED, GoodbyeReason.STOPPING].includes(reason))
+        if (reason === GoodbyeReason.LAGGED || reason === GoodbyeReason.STOPPING)
           throw new ConnectError(why, Code.Unavailable);
         throw new Error(why);
       }
@@ -390,7 +390,6 @@ export async function openShard<T extends object>(
   await initial;
   return {
     ...game,
-    ordered: session.ordered.bind(session),
     control<State extends object, Marker, Input>(options: ControlOptions<State, Marker, Input>) {
       return control(session, options);
     },

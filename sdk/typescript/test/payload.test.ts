@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DoubleValueSchema, FloatValueSchema } from "@bufbuild/protobuf/wkt";
 import { payloadChecks } from "../src/payload.js";
-import { CommandSchema, TableUpsertsSchema } from "../src/proto/worldengine/world/v2/frame_pb.js";
+import { CommandSchema, TableUpsertsSchema } from "../src/proto/worldengine/world/v3/frame_pb.js";
 
 test("short scalar checks preserve integer width and wire rules", () => {
   const check = payloadChecks({ [CommandSchema.typeName]: { 2: { bits: 8 } } })(CommandSchema);

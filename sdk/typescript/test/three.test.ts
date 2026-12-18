@@ -6,10 +6,10 @@ import { create, toBinary } from "@bufbuild/protobuf";
 import {
   BaselineSchema,
   CommandSchema,
-  file_worldengine_world_v2_frame as file,
+  file_worldengine_world_v3_frame as file,
   TickFrameSchema,
   type Command,
-} from "../src/proto/worldengine/world/v2/frame_pb.js";
+} from "../src/proto/worldengine/world/v3/frame_pb.js";
 import { Mirror } from "../src/mirror.js";
 
 const key = 0xffffffff00000001n;

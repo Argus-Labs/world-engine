@@ -5,8 +5,8 @@ import { dirname } from "node:path";
 rmSync("dist", { recursive: true, force: true });
 for (const file of [
   "buf/validate/validate_pb.ts",
-  "worldengine/world/v2/frame_pb.ts",
-  "worldengine/world/v2/session_pb.ts",
+  "worldengine/world/v3/frame_pb.ts",
+  "worldengine/world/v3/session_pb.ts",
 ]) {
   mkdirSync(dirname("src/proto/" + file), { recursive: true });
   copyFileSync("../../proto/gen/ts/" + file, "src/proto/" + file);

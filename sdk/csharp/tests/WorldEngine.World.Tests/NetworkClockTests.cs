@@ -1,6 +1,6 @@
 using System;
 using NUnit.Framework;
-using Frame = WorldEngine.Proto.World.V2;
+using Frame = WorldEngine.Proto.World.V3;
 
 namespace WorldEngine.World.Tests
 {

@@ -8,18 +8,18 @@ import { encodeEnvelope } from "@connectrpc/connect/protocol";
 import { openShard, type ConnectOptions } from "@argus-labs/world";
 import {
   CommandSchema,
-  file_worldengine_world_v2_frame as file,
+  file_worldengine_world_v3_frame as file,
   GoodbyeReason,
   HelloStatus,
   ReplyCode,
   ServerMessageSchema,
   type Command,
-} from "../src/proto/worldengine/world/v2/frame_pb.js";
+} from "../src/proto/worldengine/world/v3/frame_pb.js";
 import {
   SendRequestSchema,
   SubscribeRequestSchema,
   type SubscribeRequest,
-} from "../src/proto/worldengine/world/v2/session_pb.js";
+} from "../src/proto/worldengine/world/v3/session_pb.js";
 
 const schema = {
   protocolEpoch: 1,

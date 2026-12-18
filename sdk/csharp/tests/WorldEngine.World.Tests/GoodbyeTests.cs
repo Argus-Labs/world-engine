@@ -8,7 +8,7 @@ using Grpc.Core;
 using NUnit.Framework;
 using Shard.Combat;
 using WorldEngine.World.Grpc;
-using Frame = WorldEngine.Proto.World.V2;
+using Frame = WorldEngine.Proto.World.V3;
 
 namespace WorldEngine.World.Tests
 {
@@ -33,7 +33,6 @@ namespace WorldEngine.World.Tests
             (Frame.GoodbyeReason.Replaced, StreamEnd.Superseded, SessionStatus.Superseded),
             (Frame.GoodbyeReason.Flooded, StreamEnd.Failed, SessionStatus.Disconnected),
             (Frame.GoodbyeReason.Lagged, StreamEnd.Unavailable, SessionStatus.Disconnected),
-            (Frame.GoodbyeReason.Stalled, StreamEnd.Unavailable, SessionStatus.Disconnected),
             (Frame.GoodbyeReason.Stopping, StreamEnd.Unavailable, SessionStatus.Disconnected),
             (Frame.GoodbyeReason.Unspecified, StreamEnd.Failed, SessionStatus.Disconnected),
             ((Frame.GoodbyeReason)99, StreamEnd.Failed, SessionStatus.Disconnected),
@@ -153,8 +152,9 @@ namespace WorldEngine.World.Tests
             Assert.That(Goodbye.TryRead(Array.Empty<byte>(), out _), Is.False);
             Assert.That(Goodbye.TryRead(Concat(goodbye, tick), out _), Is.False, "the last member is the one that is set");
             Assert.That(Goodbye.TryRead(Concat(tick, goodbye), out _), Is.True);
-            Assert.That(Goodbye.TryRead(new byte[] { 0x2a, 0x7f, 0x01 }, out _), Is.False, "bytes that are no message");
-            Assert.That(Goodbye.TryRead(new byte[] { 0x28, 0x01 }, out _), Is.False, "field 5 as a number");
+            Assert.That(Goodbye.TryRead(new byte[] { 0x22, 0x7f, 0x01 }, out _), Is.False, "bytes that are no message");
+            Assert.That(Goodbye.TryRead(new byte[] { 0x20, 0x01 }, out _), Is.False, "field 4 as a number");
+            Assert.That(Goodbye.TryRead(new byte[] { 0x2a, 0x02, 0x08, 0x02 }, out _), Is.False, "field 5 is no member of the oneof");
         }
 
         private static byte[] Concat(byte[] a, byte[] b)

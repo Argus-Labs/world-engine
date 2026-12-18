@@ -4,14 +4,14 @@ import { create, toBinary } from "@bufbuild/protobuf";
 import {
   BaselineSchema,
   CommandSchema,
-  file_worldengine_world_v2_frame,
+  file_worldengine_world_v3_frame,
   TickFrameSchema,
   type Command,
-} from "../src/proto/worldengine/world/v2/frame_pb.js";
+} from "../src/proto/worldengine/world/v3/frame_pb.js";
 import { Mirror } from "../src/mirror.js";
 
-// Reuse a v2 message as the game payload to exercise the same descriptor path as world gen.
-const file = file_worldengine_world_v2_frame;
+// Reuse a v3 message as the game payload to exercise the same descriptor path as world gen.
+const file = file_worldengine_world_v3_frame;
 const index = file.messages.indexOf(CommandSchema);
 const row = toBinary(CommandSchema, create(CommandSchema, { seq: 42n }));
 const keys = { typeId: 1, indexes: [0xffffffff], generations: [7] };
@@ -46,7 +46,7 @@ test("events see upserts and replies see deletes", () => {
     create(TickFrameSchema, {
       tick: 15n,
       upserts: [table],
-      events: [{ typeId: 2, payloads: [row] }],
+      events: [{ typeId: 2, payload: row }],
       deletes: [keys],
       replies: [{ seq: 7n }],
     }),
@@ -122,7 +122,7 @@ test("invalid frame sections leave the previous tick, rows, events and replies u
   rows.sample();
   const invalid = Uint8Array.of(0x08, 0x80);
   const change = { ...table, rows: [new Uint8Array()] };
-  const okEvent = { typeId: 3, payloads: [row] };
+  const okEvent = { typeId: 3, payload: row };
   const frame = {
     tick: 2n,
     upserts: [change],
@@ -133,7 +133,7 @@ test("invalid frame sections leave the previous tick, rows, events and replies u
   for (const bad of [
     { upserts: [change, { ...table, rows: [invalid] }] },
     { singletons: [{ typeId: 2, value: invalid }] },
-    { events: [okEvent, { typeId: 3, payloads: [invalid] }] },
+    { events: [okEvent, { typeId: 3, payload: invalid }] },
     { deletes: [{ typeId: 100, indexes: [2], generations: [] }] },
   ]) {
     assert.throws(() => mirror.frame(create(TickFrameSchema, { ...frame, ...bad }), observe));
@@ -208,28 +208,37 @@ test("interpolation keeps only the first previous value for one tick", () => {
   assert.equal(rows.sample()?.alpha, 1);
 });
 
-test("ordered feed merges event types, preserves ties and ignores resets and failed frames", () => {
+test("events of every type reach their handlers in the frame's emission order", () => {
   const mirror = new Mirror(file);
   const received: string[] = [];
-  const feed = mirror.ordered<string>((text, bytes) => received.push(text + ":" + bytes));
   const first = mirror.event<Command>(1, index);
   const second = mirror.event<Command>(2, index);
-  first(() => feed.enqueue(9, "late"));
-  second(() => feed.enqueue(2, "first"));
-  second(() => feed.enqueue(2, "second"));
-  const events = [{ typeId: 1, payloads: [row] }, { typeId: 2, payloads: [row] }];
+  first((value) => received.push("first " + value.seq));
+  second((value) => received.push("second " + value.seq));
+  second((value) => received.push("again " + value.seq));
+  const payload = (seq: bigint) => toBinary(CommandSchema, create(CommandSchema, { seq }));
+  const events = [
+    { typeId: 2, payload: payload(1n) },
+    { typeId: 1, payload: payload(2n) },
+    { typeId: 99, payload: Uint8Array.of(0xff) },
+    { typeId: 2, payload: payload(3n) },
+    { typeId: 1, payload: payload(4n) },
+  ];
   const deliver = (tick: bigint, reset = false) =>
     mirror.frame(create(TickFrameSchema, { tick, reset, events }), () => {});
-  assert.throws(() => feed.enqueue(1, "wrong frame"), /event delivery/);
   mirror.baseline(create(BaselineSchema));
-  deliver(1n, true);
-  const unsubscribe = second(() => { throw new Error("aborted"); });
-  assert.throws(() => deliver(2n), /aborted/);
+  deliver(1n);
+  assert.deepEqual(received, [
+    "second 1", "again 1", "first 2", "second 3", "again 3", "first 4",
+  ]);
+  received.length = 0;
+  deliver(2n, true);
+  assert.equal(received.length, 6);
+  received.length = 0;
+  const unsubscribe = first(() => { throw new Error("aborted"); });
+  assert.throws(() => deliver(3n), /aborted/);
+  assert.deepEqual(received, ["second 1", "again 1", "first 2"]);
   unsubscribe();
-  deliver(3n);
-  feed.dispose();
-  deliver(4n);
-  assert.deepEqual(received, ["first:2", "second:2", "late:2"]);
 });
 
 test("the render clock tolerates skipped ticks, late frames and recovery to an earlier tick", () => {

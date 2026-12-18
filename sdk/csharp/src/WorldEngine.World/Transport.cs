@@ -60,13 +60,8 @@ namespace WorldEngine.World
         /// <summary>The client did not read the stream fast enough.</summary>
         Lagged = 3,
 
-        /// <summary>
-        /// An older server stalled. The session can reconnect.
-        /// </summary>
-        Stalled = 4,
-
         /// <summary>The shard is stopping.</summary>
-        Stopping = 5,
+        Stopping = 4,
     }
 
     /// <summary>
@@ -76,8 +71,8 @@ namespace WorldEngine.World
     public readonly struct Goodbye
     {
         // ServerMessage.goodbye, and the highest field number of a member of ServerMessage's oneof.
-        private const uint ServerMessageGoodbye = 5;
-        private const uint ServerMessageMembers = 5;
+        private const uint ServerMessageGoodbye = 4;
+        private const uint ServerMessageMembers = 4;
 
         public Goodbye(GoodbyeReason reason, string message)
         {
@@ -106,7 +101,6 @@ namespace WorldEngine.World
                 case GoodbyeReason.Replaced:
                     return StreamEnd.Superseded;
                 case GoodbyeReason.Lagged:
-                case GoodbyeReason.Stalled:
                 case GoodbyeReason.Stopping:
                     return StreamEnd.Unavailable;
                 default:

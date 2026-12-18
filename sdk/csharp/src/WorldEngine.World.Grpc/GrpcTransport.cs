@@ -25,7 +25,7 @@ namespace WorldEngine.World.Grpc
     }
 
     /// <summary>
-    /// A session's stream over gRPC: <c>worldengine.world.v2.SessionService</c>, as session.proto
+    /// A session's stream over gRPC: <c>worldengine.world.v3.SessionService</c>, as session.proto
     /// defines it, on any <see cref="CallInvoker"/>. The messages travel as the bytes the session
     /// reads and writes; nothing is decoded into message classes on the way, so the assembly needs
     /// no protobuf runtime.
@@ -46,7 +46,7 @@ namespace WorldEngine.World.Grpc
     /// </remarks>
     public sealed class GrpcTransport : ITransport, IBacklogDrain, IDisposable
     {
-        private const string Service = "worldengine.world.v2.SessionService";
+        private const string Service = "worldengine.world.v3.SessionService";
 
         // SendRequest takes at most this many commands.
         private const int MaxBatch = 256;

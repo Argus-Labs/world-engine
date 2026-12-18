@@ -24,7 +24,7 @@
 
   <!-- The frame classes stock protoc generates, which the allocation comparison decodes with. -->
   <ItemGroup>
-    <Compile Include="../../../../proto/gen/csharp/WorldEngine/Proto/World/V2/Frame.cs" Link="Protoc/Frame.cs" />
+    <Compile Include="../../../../proto/gen/csharp/WorldEngine/Proto/World/V3/Frame.cs" Link="Protoc/Frame.cs" />
   </ItemGroup>
 
   <!--

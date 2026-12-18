@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using Google.Protobuf;
 using NUnit.Framework;
 using Shard.Combat;
-using Frame = WorldEngine.Proto.World.V2;
+using Frame = WorldEngine.Proto.World.V3;
 
 namespace WorldEngine.World.Tests
 {

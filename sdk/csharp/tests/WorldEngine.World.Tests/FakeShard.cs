@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using Google.Protobuf;
 using Shard.Combat;
-using Frame = WorldEngine.Proto.World.V2;
+using Frame = WorldEngine.Proto.World.V3;
 
 namespace WorldEngine.World.Tests
 {
@@ -56,7 +56,7 @@ namespace WorldEngine.World.Tests
 
         /// <summary>
         /// Sends the hello of a shard that started again: the next stream epoch. A shard whose
-        /// journal kept the session's sequence space remembers the session's numbers and names the
+        /// snapshot kept the session's sequence space remembers the session's numbers and names the
         /// token it named before; one that does not remember them names another. A shard from
         /// before the token names none either way.
         /// </summary>
@@ -175,16 +175,14 @@ namespace WorldEngine.World.Tests
             return deletes;
         }
 
-        public static Frame.EventBatch Damage(Entity target, int amount, bool shattered = false)
+        public static Frame.Event Damage(Entity target, int amount, bool shattered = false)
         {
             var payload = new WireWriter();
             payload.AppendEntity(1, target);
             payload.AppendSInt32(2, amount);
             payload.AppendBool(3, shattered);
 
-            var batch = new Frame.EventBatch { TypeId = CombatSchema.DamageDealt.Id };
-            batch.Payloads.Add(ByteString.CopyFrom(payload.Written));
-            return batch;
+            return new Frame.Event { TypeId = CombatSchema.DamageDealt.Id, Payload = ByteString.CopyFrom(payload.Written) };
         }
 
         public static Frame.Reply Reply(ulong seq, Frame.ReplyCode code = Frame.ReplyCode.Ok, string message = "") =>

@@ -7,7 +7,7 @@ import type {
   TableDeletes,
   TableUpserts,
   TickFrame,
-} from "./proto/worldengine/world/v2/frame_pb.js";
+} from "./proto/worldengine/world/v3/frame_pb.js";
 import { SessionClock, type NetworkClock } from "./clock.js";
 import { payloadChecks, payloadDepth, type Limits } from "./payload.js";
 
@@ -156,9 +156,7 @@ function entity(batch: TableUpserts | TableDeletes, index: number) {
 export class Mirror {
   private tables = new Map<number, Table>();
   private values = new Map<number, Singleton>();
-  private events = new Map<number, (payloads: Uint8Array[]) => Apply>();
-  private eventBytes?: number;
-  private orderedEvents: { order: number; deliver: () => void }[] = [];
+  private events = new Map<number, (payload: Uint8Array) => Apply>();
   private baselineTick?: bigint;
   private baselineWrites: Apply[] = [];
   private waitingForBaseline = true;
@@ -257,35 +255,17 @@ export class Mirror {
     return () => value;
   }
 
-  /** Project several event types into a single feed, flushed in game-defined order per complete tick. */
-  ordered<T>(receive: (value: T, bytes: number) => void) {
-    let active = true;
-    return {
-      enqueue: (order: number, value: T) => {
-        if (!active) return;
-        const bytes = this.eventBytes;
-        if (bytes === undefined) throw new Error("Enqueue during event delivery");
-        if (!Number.isSafeInteger(order) || order < 0) throw new RangeError("Invalid event order");
-        this.orderedEvents.push({ order, deliver: () => { if (active) receive(value, bytes); } });
-      },
-      dispose: () => { active = false; },
-    };
-  }
-
+  /**
+   * Handlers of every event type run in the order the shard emitted the events, so
+   * handlers subscribed to several types see one interleaved, ordered stream.
+   */
   event<T extends Message>(id: number, index: number) {
     const decode = this.decoder(messageDesc<T>(this.file, index));
     const handlers = new Set<(value: T) => void>();
-    this.events.set(id, (payloads) => {
-      const events = payloads.map(decode);
+    this.events.set(id, (payload) => {
+      const value = decode(payload);
       return () => {
-        for (let i = 0; i < events.length; i++) {
-          this.eventBytes = payloads[i].length;
-          try {
-            for (const handler of handlers) handler(events[i]);
-          } finally {
-            this.eventBytes = undefined;
-          }
-        }
+        for (const handler of handlers) handler(value);
       };
     });
     return (handler: (value: T) => void) => {
@@ -340,9 +320,10 @@ export class Mirror {
       throw new Error("Out-of-order world frame");
 
     const writes = this.stage(frame.upserts, frame.singletons);
-    for (const batch of frame.events) {
-      const stage = this.events.get(batch.typeId);
-      if (stage) writes.push(stage(batch.payloads));
+    // Events follow the row and singleton writes, in the frame's emission order.
+    for (const event of frame.events) {
+      const stage = this.events.get(event.typeId);
+      if (stage) writes.push(stage(event.payload));
     }
     for (const batch of frame.deletes) checkColumns(batch);
 
@@ -353,21 +334,13 @@ export class Mirror {
       this.worldId++;
       this.timing.baseline(frame.tick, this.tickRate);
     } else this.timing.frame(frame.tick);
-    try {
-      // Event handlers see the upserts. Replies observe the deletions too.
-      for (const apply of writes) apply();
-      for (const batch of frame.deletes) {
-        const table = this.tables.get(batch.typeId);
-        if (table) for (let i = 0; i < batch.indexes.length; i++) table.remove(entity(batch, i));
-      }
-      for (const result of frame.replies) reply(result);
-      this.publish(frame.reset);
-      if (!frame.reset && this.orderedEvents.length) {
-        this.orderedEvents.sort((a, b) => a.order - b.order);
-        for (const item of this.orderedEvents) item.deliver();
-      }
-    } finally {
-      this.orderedEvents.length = 0;
+    // Event handlers see the upserts. Replies observe the deletions too.
+    for (const apply of writes) apply();
+    for (const batch of frame.deletes) {
+      const table = this.tables.get(batch.typeId);
+      if (table) for (let i = 0; i < batch.indexes.length; i++) table.remove(entity(batch, i));
     }
+    for (const result of frame.replies) reply(result);
+    this.publish(frame.reset);
   }
 }
