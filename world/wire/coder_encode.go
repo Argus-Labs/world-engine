@@ -1,20 +1,11 @@
 package wire
 
 import (
+	"cmp"
 	"reflect"
+	"slices"
+	"strings"
 	"unsafe"
-
-	"github.com/argus-labs/world-engine/world"
-)
-
-// Method names of world.List and world.Map that the reflection codec calls.
-const (
-	methodLen    = "Len"
-	methodAt     = "At"
-	methodAll    = "All"
-	methodGet    = "Get"
-	methodSet    = "Set"
-	methodAppend = "Append"
 )
 
 // appendBody writes the fields of the struct at p, in field-number order.
@@ -47,7 +38,7 @@ func (c *coder) appendField(b []byte, num uint32, p unsafe.Pointer) []byte {
 	case coderFixed:
 		return AppendSfixed64(b, num, *(*int64)(p))
 	case coderByteList:
-		return AppendBytes(b, num, *(*world.List[byte])(p))
+		return AppendBytes(b, num, *(*[]byte)(p))
 	case coderByteArray:
 		return AppendByteArray(b, num, unsafe.Slice((*byte)(p), c.n))
 	case coderStruct:
@@ -88,7 +79,7 @@ func (c *coder) putField(b []byte, num uint32, p unsafe.Pointer) []byte {
 	case coderFixed:
 		return PutSfixed64(b, num, *(*int64)(p))
 	case coderByteList:
-		return PutBytes(b, num, *(*world.List[byte])(p))
+		return PutBytes(b, num, *(*[]byte)(p))
 	case coderByteArray:
 		return PutByteArray(b, num, unsafe.Slice((*byte)(p), c.n))
 	case coderStruct:
@@ -146,40 +137,34 @@ func (c *coder) scratch() reflect.Value {
 	return reflect.New(c.typ)
 }
 
-func (c *coder) appendList(b []byte, num uint32, p unsafe.Pointer) []byte {
-	list := reflect.NewAt(c.typ, p).Elem()
+// sliceData returns the element pointer and length of the slice at p.
+func (c *coder) sliceData(p unsafe.Pointer) (unsafe.Pointer, int) {
+	s := reflect.NewAt(c.typ, p).Elem()
+	return s.UnsafePointer(), s.Len()
+}
 
-	n := int(list.MethodByName(methodLen).Call(nil)[0].Int())
+func (c *coder) appendList(b []byte, num uint32, p unsafe.Pointer) []byte {
+	base, n := c.sliceData(p)
 	if n == 0 {
 		return b
 	}
 
-	at := list.MethodByName(methodAt)
-	tmp := c.elem.scratch()
-	index := reflect.New(reflect.TypeFor[int]()).Elem()
-	args := []reflect.Value{index}
-
-	start := 0
-	if c.elem.packable() {
-		b, start = BeginMessage(b, num)
-	}
-
-	for i := range n {
-		index.SetInt(int64(i))
-		tmp.Elem().Set(at.Call(args)[0])
-
-		if c.elem.packable() {
-			b = c.elem.pack(b, tmp.UnsafePointer())
-		} else {
-			b = c.elem.putField(b, num, tmp.UnsafePointer())
+	if !c.elem.packable() {
+		for i := range n {
+			b = c.elem.putField(b, num, unsafe.Add(base, uintptr(i)*c.elem.size))
 		}
+
+		return b
 	}
 
-	if c.elem.packable() {
-		b = EndMessage(b, start)
+	var start int
+
+	b, start = BeginMessage(b, num)
+	for i := range n {
+		b = c.elem.pack(b, unsafe.Add(base, uintptr(i)*c.elem.size))
 	}
 
-	return b
+	return EndMessage(b, start)
 }
 
 func (c *coder) appendArray(b []byte, num uint32, p unsafe.Pointer) []byte {
@@ -202,14 +187,22 @@ func (c *coder) appendArray(b []byte, num uint32, p unsafe.Pointer) []byte {
 	return EndArray(b, num, first, c.n)
 }
 
+// appendMap writes one entry per key, in ascending key order, so that equal maps encode to equal
+// bytes.
 func (c *coder) appendMap(b []byte, num uint32, p unsafe.Pointer) []byte {
-	entries := reflect.NewAt(c.typ, p).Elem().MethodByName(methodAll).Call(nil)[0]
+	m := reflect.NewAt(c.typ, p).Elem()
+	if m.Len() == 0 {
+		return b
+	}
+
+	keys := m.MapKeys()
+	slices.SortFunc(keys, c.key.compareKeys)
+
 	key, value := c.key.scratch(), c.elem.scratch()
 
-	// All yields the entries in ascending key order, which is the order they are written in.
-	for k, v := range entries.Seq2() {
+	for _, k := range keys {
 		key.Elem().Set(k)
-		value.Elem().Set(v)
+		value.Elem().Set(m.MapIndex(k))
 
 		var start int
 
@@ -220,4 +213,16 @@ func (c *coder) appendMap(b []byte, num uint32, p unsafe.Pointer) []byte {
 	}
 
 	return b
+}
+
+// compareKeys orders two map keys of the coder's type: integers by value, strings by their bytes.
+func (c *coder) compareKeys(x, y reflect.Value) int {
+	switch c.kind { //nolint:exhaustive // Build allows no other kind of key
+	case coderSint, coderFixed:
+		return cmp.Compare(x.Int(), y.Int())
+	case coderUint, coderEntity:
+		return cmp.Compare(x.Uint(), y.Uint())
+	default:
+		return strings.Compare(x.String(), y.String())
+	}
 }

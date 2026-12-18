@@ -2,19 +2,17 @@ package wire_test
 
 import (
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// counterSchema is the schema of a shard whose one component, game.Counter, is public and holds a
+// counterSchema is the schema of a shard whose one table, game.Counter, is public and holds a
 // field N of the given Go type.
 func counterSchema(t *testing.T, of reflect.Type) wire.Schema {
 	t.Helper()
@@ -22,12 +20,12 @@ func counterSchema(t *testing.T, of reflect.Type) wire.Schema {
 	return counterSchemaOf(t, of, world.Public)
 }
 
-// counterSchemaOf is counterSchema with the component's visibility given.
+// counterSchemaOf is counterSchema with the table's visibility given.
 func counterSchemaOf(t *testing.T, of reflect.Type, visibility world.Visibility) wire.Schema {
 	t.Helper()
 
 	schema, err := wire.Reflect([]world.SchemaEntry{{
-		Name: "game.Counter", Kind: world.KindComponent, Visibility: visibility,
+		Name: "game.Counter", Kind: world.KindTable, Visibility: visibility,
 		Type: reflect.StructOf([]reflect.StructField{{Name: "N", Type: of}}),
 	}})
 	require.NoError(t, err)
@@ -38,7 +36,7 @@ func counterSchemaOf(t *testing.T, of reflect.Type, visibility world.Visibility)
 // TestCheckSeesIntegerWidths: the wire carries every integer of 32 bits or fewer as a sint32 or a
 // uint32, but a decoder refuses a value its Go type cannot hold. So the lock records the width.
 // An integer made narrower is a breaking retype: the epoch goes up and the field takes a new
-// number. On a private component the retype is as breaking, but no client receives the type, so
+// number. On a private table the retype is as breaking, but no client receives the type, so
 // the epoch stays. A change of sign, or to or from 64 bits, travels as another protobuf type and
 // is a retype too, as is a list of bytes made a list of wider integers. An integer made wider
 // within its sign, alone or in a collection, is compatible: every value written fits, so the
@@ -66,8 +64,8 @@ func TestCheckSeesIntegerWidths(t *testing.T) {
 		{u32, u16, "uint32", "uint16"},
 		{u16, u8, "uint16", "uint8"},
 		{
-			reflect.TypeFor[world.List[int16]](),
-			reflect.TypeFor[world.List[int8]](),
+			reflect.TypeFor[[]int16](),
+			reflect.TypeFor[[]int8](),
 			"list<sint16>",
 			"list<sint8>",
 		},
@@ -78,7 +76,7 @@ func TestCheckSeesIntegerWidths(t *testing.T) {
 		{u16, u64, "uint16", "uint64"},
 		{i64, i32, "sint64", "sint32"},
 		// A list of uint8 travels as bytes, not as a list of integers.
-		{reflect.TypeFor[world.List[uint8]](), reflect.TypeFor[world.List[uint16]](), "bytes", "list<uint16>"},
+		{reflect.TypeFor[[]uint8](), reflect.TypeFor[[]uint16](), "bytes", "list<uint16>"},
 	}
 	for _, tc := range retyped {
 		before := wire.NewLock(counterSchema(t, tc.from))
@@ -130,14 +128,14 @@ func TestCheckSeesIntegerWidths(t *testing.T) {
 		{u16, u32, "uint16", "uint32"},
 		{reflect.TypeFor[score](), i32, "sint16", "sint32"},
 		{
-			reflect.TypeFor[world.List[int8]](),
-			reflect.TypeFor[world.List[int16]](),
+			reflect.TypeFor[[]int8](),
+			reflect.TypeFor[[]int16](),
 			"list<sint8>",
 			"list<sint16>",
 		},
 		{reflect.TypeFor[[3]int8](), reflect.TypeFor[[3]int32](), "array<3,sint8>", "array<3,sint32>"},
 		{
-			reflect.TypeFor[world.Map[uint8, string]](), reflect.TypeFor[world.Map[uint16, string]](),
+			reflect.TypeFor[map[uint8]string](), reflect.TypeFor[map[uint16]string](),
 			"map<uint8,string>", "map<uint16,string>",
 		},
 	}
@@ -185,7 +183,7 @@ func TestCheckSeesIntegerWidths(t *testing.T) {
 		require.Empty(t, findings, "%s -> %s", tc.from, tc.to)
 		assert.Equal(t, string(before.Format()), string(after.Format()), "%s -> %s", tc.from, tc.to)
 		assert.Equal(t, before.Hash(), after.Hash(), "%s -> %s", tc.from, tc.to)
-		assert.Equal(t, "version 1\nepoch 1\n\npublic component game.Counter = 1 {\n  N "+tc.spelling+" = 1\n}\n",
+		assert.Equal(t, "version 3\nepoch 1\n\npublic table game.Counter = 1 {\n  N "+tc.spelling+" = 1\n}\n",
 			body(after), "%s -> %s", tc.from, tc.to)
 	}
 
@@ -259,12 +257,12 @@ func TestBootRefusesAChangedIntegerWidth(t *testing.T) {
 		)
 
 		{
-			type Counter struct{ N world.List[int8] }
+			type Counter struct{ N []int8 }
 
-			written, data = counterSnapshot(t, Counter{N: immutable.SliceOf[int8](-128, -1, 0, 127)})
+			written, data = counterSnapshot(t, Counter{N: []int8{-128, -1, 0, 127}})
 		}
 
-		type Counter struct{ N world.List[int16] }
+		type Counter struct{ N []int16 }
 
 		got := reloadCounter[Counter](
 			t,
@@ -272,7 +270,7 @@ func TestBootRefusesAChangedIntegerWidth(t *testing.T) {
 			data,
 			"compatible: field widened: game.Counter.N (list<sint8> -> list<sint16>)",
 		)
-		assert.Equal(t, []int16{-128, -1, 0, 127}, slices.Collect(got.N.Values()))
+		assert.Equal(t, []int16{-128, -1, 0, 127}, got.N)
 	})
 
 	t.Run("wider inside a struct", func(t *testing.T) {
@@ -288,64 +286,53 @@ func TestBootRefusesAChangedIntegerWidth(t *testing.T) {
 
 			type Counter struct {
 				Last Hit
-				Hits world.List[Hit]
+				Hits []Hit
 			}
 
-			written, data = counterSnapshot(t, Counter{Last: Hit{Kind: 200}, Hits: immutable.SliceOf(Hit{7}, Hit{255})})
+			written, data = counterSnapshot(t, Counter{Last: Hit{Kind: 200}, Hits: []Hit{{7}, {255}}})
 		}
 
 		type Hit struct{ Kind uint16 }
 
 		type Counter struct {
 			Last Hit
-			Hits world.List[Hit]
+			Hits []Hit
 		}
 
 		got := reloadCounter[Counter](
 			t,
 			written,
 			data,
-			"compatible: field widened: wire_test.Hit.Kind (uint8 -> uint16)",
+			"compatible: field widened: game.Counter.Last.Kind (uint8 -> uint16)",
 		)
 		assert.Equal(t, Hit{Kind: 200}, got.Last)
-		assert.Equal(t, []Hit{{7}, {255}}, slices.Collect(got.Hits.Values()))
+		assert.Equal(t, []Hit{{7}, {255}}, got.Hits)
 	})
 }
 
-// counterSnapshot writes a snapshot of a shard whose one singleton, game.Counter, is public and
-// is v, under the lock of its own types.
+// counterSnapshot encodes v as the value of a shard whose one var, game.Counter, is public, under
+// the lock of its own types.
 func counterSnapshot[T any](t *testing.T, v T) (*wire.Lock, []byte) {
 	t.Helper()
 
-	shard, err := world.New(world.Module("game", world.Singleton[T](world.Public)))
-	require.NoError(t, err)
-	require.NoError(t, world.SetSingleton(shard, v))
+	catalog := reflectCatalog(t, varOf[T]("game.Counter", world.Public))
 
-	lock, catalog := bindShard(t, shard)
-
-	data, err := wire.EncodeState(catalog, shard.View())
-	require.NoError(t, err)
-
-	return lock, data
+	return catalog.Lock(), encode(t, catalog, v)
 }
 
-// reloadCounter boots a shard of T on the lock a snapshot was written under, which must fail with
-// the finding given, then on that lock updated, and loads the snapshot. It returns the singleton.
-// A breaking finding raises the epoch and a compatible one does not.
+// reloadCounter binds a shard of T to the lock a value was written under, which must fail with
+// the finding given, then to that lock updated, and decodes the value. A breaking finding raises
+// the epoch and a compatible one does not.
 func reloadCounter[T any](t *testing.T, written *wire.Lock, data []byte, finding string) T {
 	t.Helper()
 
-	shard, err := world.New(world.Module("game", world.Singleton[T](world.Public)))
-	require.NoError(t, err)
+	shard := []world.SchemaEntry{varOf[T]("game.Counter", world.Public)}
 
-	_, err = wire.Bind(shard.Schema(), written)
+	_, err := wire.Bind(shard, written, wire.WithReflection())
 	require.ErrorIs(t, err, wire.ErrLockMismatch)
 	require.ErrorContains(t, err, finding)
 
-	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(t, err)
-
-	lock, findings := written.Update(schema)
+	lock, findings := written.Update(reflectSchema(t, shard...))
 
 	wantEpoch := written.Epoch
 	if strings.HasPrefix(finding, "BREAKING") {
@@ -354,17 +341,11 @@ func reloadCounter[T any](t *testing.T, written *wire.Lock, data []byte, finding
 
 	require.Equal(t, strings.HasPrefix(finding, "BREAKING"), wire.Breaking(findings))
 	require.Equal(t, wantEpoch, lock.Epoch)
+	require.NoError(t, lock.CheckLineage(written))
 
-	catalog, err := wire.Bind(shard.Schema(), lock)
+	catalog, err := wire.Bind(shard, lock, wire.WithReflection())
 	require.NoError(t, err)
 	require.NotEqual(t, written.Hash(), catalog.SchemaHash())
 
-	snapshot, err := wire.DecodeStateFrom(catalog, data, written)
-	require.NoError(t, err)
-	require.NoError(t, shard.Load(snapshot))
-
-	got, ok := world.GetSingleton[T](shard)
-	require.True(t, ok)
-
-	return got
+	return decode[T](t, catalog, data)
 }

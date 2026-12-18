@@ -19,6 +19,11 @@ var (
 	// ErrLineage reports a lock that does not descend from a released lock: see
 	// [Lock.CheckLineage].
 	ErrLineage = errors.New("wire: the lock does not descend from the released lock")
+
+	// ErrBreaking reports a lock whose history names a released lock as its ancestor, but under
+	// which a type ID or field number of the released lock means something else: data written
+	// under one cannot be read under the other. See [Lock.CheckLineage].
+	ErrBreaking = errors.New("wire: the lock gives a released type ID or field number another meaning")
 )
 
 // revisionDomain starts the input of every revision ID, so that an ID is never also a schema
@@ -62,6 +67,13 @@ func revisionID(parent [sha256.Size]byte, epoch uint32, schemaHash [sha256.Size]
 func (l *Lock) Revision() Revision {
 	h := l.revisions()
 	return h[len(h)-1]
+}
+
+// RevisionNumber returns how many revisions the lock's history holds: one more with every run of
+// `world gen` that changed what it pins. Along one line of descent a later lock has a larger
+// number; a snapshot records it so that an operator can tell which of two builds is newer.
+func (l *Lock) RevisionNumber() uint64 {
+	return uint64(len(l.revisions()))
 }
 
 // History returns every revision of the lock, oldest first. The last one is the lock's own.
@@ -173,19 +185,23 @@ const historyRecovery = "world.lock was edited by hand or merged. Do not merge t
 // CheckLineage reports, as a nil error, that l descends from released, a lock that has shipped:
 // released's revision is in l's history, and every type ID and field number released pins means
 // the same thing in l, or is retired or reserved there. A client generated from released, or a
-// snapshot written under it, is then understood under l.
+// snapshot written under it, is then understood under l: what l removed is dropped, what it added
+// is zero.
 //
 // A lock that was generated from an ancestor of released, but not from released itself, is a
 // sibling of it: the two may give one type ID to different types of the same shape. Names do not
 // tell them apart, since a renamed type keeps its ID, so only the history does. CheckLineage
 // refuses a sibling, and a lock that released descends from, with an error wrapping ErrLineage.
+// A lock whose history holds released's revision but that gives one of released's type IDs or
+// field numbers another meaning, which only editing it by hand can do, is refused with an error
+// wrapping ErrBreaking.
 func (l *Lock) CheckLineage(released *Lock) error {
 	if want := released.Revision(); !l.has(want.ID) {
 		return l.notDescendant(released)
 	}
 
 	if err := l.descendsFrom(released); err != nil {
-		return fmt.Errorf("%w: %w", ErrLineage, err)
+		return fmt.Errorf("%w: %w", ErrBreaking, err)
 	}
 
 	return nil
@@ -254,4 +270,15 @@ func parseRevision(words []string) (Revision, error) {
 	}
 
 	return r, nil
+}
+
+// shortHash is the start of a hash, for a message.
+func shortHash(hash []byte) string {
+	const shown = 6
+
+	if len(hash) > shown {
+		hash = hash[:shown]
+	}
+
+	return hex.EncodeToString(hash)
 }

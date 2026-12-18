@@ -8,11 +8,12 @@ import (
 	"strings"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/fixed"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// Named types the random schemas draw from. reflect cannot instantiate a generic type, so every
-// List and Map a random schema holds comes from the fixed pool below.
+// Named types the random schemas draw from, besides the slices, maps, arrays and structs it builds
+// with reflect.
 
 type (
 	Color uint8
@@ -24,13 +25,14 @@ type (
 	Grid  [3]int32
 )
 
-// Leaf has padding between its fields and holds itself through a List.
+// Leaf has padding between its fields and holds itself through a slice and a map.
 type Leaf struct {
 	A    bool
 	B    float64
 	C    string
 	D    int8
-	Kids world.List[Leaf]
+	Kids []Leaf
+	ByID map[world.Entity]Leaf
 }
 
 // Pair is a small struct with no padding.
@@ -54,33 +56,38 @@ func scalarPool() []reflect.Type {
 }
 
 func structPool() []reflect.Type {
-	return []reflect.Type{typeOf[Leaf](), typeOf[Pair](), typeOf[world.RNG]()}
+	return []reflect.Type{typeOf[Leaf](), typeOf[Pair]()}
 }
 
 func collectionPool() []reflect.Type {
 	return []reflect.Type{
-		typeOf[world.List[int]](), typeOf[world.List[uint8]](), typeOf[world.List[int8]](),
-		typeOf[world.List[uint16]](), typeOf[world.List[bool]](), typeOf[world.List[float32]](),
-		typeOf[world.List[float64]](), typeOf[world.List[string]](), typeOf[world.List[world.Entity]](),
-		typeOf[world.List[Leaf]](), typeOf[world.List[Pair]](), typeOf[world.List[Color]](),
-		typeOf[world.List[Label]](), typeOf[world.List[Ratio]](), typeOf[world.List[Flag]](),
-		typeOf[world.List[world.List[int32]]](), typeOf[world.List[[3]float32]](),
-		typeOf[world.List[[2]Leaf]](), typeOf[world.List[world.Map[string, int]]](),
-		typeOf[world.List[[4]byte]](), typeOf[world.List[world.List[byte]]](),
-		typeOf[world.List[world.List[Leaf]]](), typeOf[world.List[world.List[world.List[string]]]](),
-		typeOf[world.List[Grid]](),
+		typeOf[[]int](), typeOf[[]uint8](), typeOf[[]int8](),
+		typeOf[[]uint16](), typeOf[[]bool](), typeOf[[]float32](),
+		typeOf[[]float64](), typeOf[[]string](), typeOf[[]world.Entity](),
+		typeOf[[]Leaf](), typeOf[[]Pair](), typeOf[[]Color](),
+		typeOf[[]Label](), typeOf[[]Ratio](), typeOf[[]Flag](),
+		typeOf[[][]int32](), typeOf[[][3]float32](),
+		typeOf[[][2]Leaf](), typeOf[[]map[string]int](),
+		typeOf[[][4]byte](), typeOf[[][]byte](),
+		typeOf[[][]Leaf](), typeOf[[][][]string](),
+		typeOf[[]Grid](), typeOf[[]fixed.Fixed](),
 
-		typeOf[world.Map[int, string]](), typeOf[world.Map[string, Leaf]](),
-		typeOf[world.Map[uint32, float64]](), typeOf[world.Map[int8, world.List[int]]](),
-		typeOf[world.Map[world.Entity, bool]](), typeOf[world.Map[Label, [2]int]](),
-		typeOf[world.Map[uint64, world.Map[string, bool]]](), typeOf[world.Map[int64, world.List[Leaf]]](),
-		typeOf[world.Map[string, world.List[byte]]](), typeOf[world.Map[string, [4]byte]](),
-		typeOf[world.Map[uint8, Pair]](), typeOf[world.Map[int16, float32]](),
+		typeOf[map[int]string](), typeOf[map[string]Leaf](),
+		typeOf[map[uint32]float64](), typeOf[map[int8][]int](),
+		typeOf[map[world.Entity]bool](), typeOf[map[Label][2]int](),
+		typeOf[map[uint64]map[string]bool](), typeOf[map[int64][]Leaf](),
+		typeOf[map[string][]byte](), typeOf[map[string][4]byte](),
+		typeOf[map[uint8]Pair](), typeOf[map[int16]float32](),
+		typeOf[map[fixed.Fixed]map[int][]string](),
 	}
 }
 
-func pick[T any](r *rand.Rand, from []T) T {
-	return from[r.IntN(len(from))]
+// keyPool is every kind of map key.
+func keyPool() []reflect.Type {
+	return []reflect.Type{
+		typeOf[int](), typeOf[int8](), typeOf[uint16](), typeOf[uint32](), typeOf[int64](), typeOf[string](),
+		typeOf[world.Entity](), typeOf[fixed.Fixed](), typeOf[Label](), typeOf[Color](),
+	}
 }
 
 // randomStruct returns a new struct type of 1 to 8 fields. prefix makes its field names, and so
@@ -101,8 +108,12 @@ func randomFieldType(r *rand.Rand, prefix string, depth int) reflect.Type {
 		return pick(r, scalarPool())
 	case n < 55:
 		return pick(r, structPool())
-	case n < 75:
+	case n < 65:
 		return pick(r, collectionPool())
+	case n < 70:
+		return reflect.SliceOf(randomElemType(r, prefix, depth))
+	case n < 75:
+		return reflect.MapOf(pick(r, keyPool()), randomElemType(r, prefix, depth))
 	case n < 88:
 		// An array, of anything but a zero-length one.
 		return reflect.ArrayOf(1+r.IntN(4), randomElemType(r, prefix, depth))
@@ -140,8 +151,8 @@ type filler struct {
 	rawNaN bool
 	// rawStrings lets strings hold bytes that are not valid UTF-8.
 	rawStrings bool
-	// budget is how many more list elements and map entries the value being filled may get. A
-	// type that holds itself through a List would otherwise grow without bound.
+	// budget is how many more slice elements and map entries the value being filled may get. A
+	// type that holds itself through a slice would otherwise grow without bound.
 	budget int
 }
 
@@ -179,6 +190,10 @@ func (f *filler) fillAt(v reflect.Value, depth int) {
 		for i := range v.Len() {
 			f.fillAt(v.Index(i), depth)
 		}
+	case reflect.Slice:
+		f.fillSlice(v, depth)
+	case reflect.Map:
+		f.fillMap(v, depth)
 	case reflect.Struct:
 		f.fillStruct(v, depth)
 	default:
@@ -187,20 +202,13 @@ func (f *filler) fillAt(v reflect.Value, depth int) {
 }
 
 func (f *filler) fillStruct(v reflect.Value, depth int) {
-	t := v.Type()
+	if f.r.IntN(7) == 0 {
+		return // all zero
+	}
 
-	switch {
-	case isList(t):
-		f.fillList(v, depth)
-	case isMap(t):
-		f.fillMap(v, depth)
-	case f.r.IntN(7) == 0:
-		// all zero
-	default:
-		for _, field := range v.Fields() {
-			if f.r.IntN(4) > 0 {
-				f.fillAt(field, depth)
-			}
+	for _, field := range v.Fields() {
+		if f.r.IntN(4) > 0 {
+			f.fillAt(field, depth)
 		}
 	}
 }
@@ -218,7 +226,7 @@ func (f *filler) length(depth int) int {
 	case k < 17:
 		n = 1 + f.r.IntN(4)
 	case k < 19:
-		n = 30 + f.r.IntN(10) // across a List's 32-element leaf
+		n = 30 + f.r.IntN(10)
 	default:
 		n = 150 + f.r.IntN(100)
 	}
@@ -229,31 +237,40 @@ func (f *filler) length(depth int) int {
 	return n
 }
 
-func (f *filler) fillList(v reflect.Value, depth int) {
-	appendTo := v.Addr().MethodByName("Append")
-	elem := appendTo.Type().In(0).Elem()
-
+// fillSlice fills a slice, leaving an empty one nil or not at random: the two encode alike.
+func (f *filler) fillSlice(v reflect.Value, depth int) {
 	n := f.length(depth)
-	items := reflect.MakeSlice(reflect.SliceOf(elem), n, n)
+	if n == 0 && f.r.IntN(2) == 0 {
+		return
+	}
 
+	items := reflect.MakeSlice(v.Type(), n, n)
 	for i := range n {
 		f.fillAt(items.Index(i), depth-1)
 	}
 
-	appendTo.CallSlice([]reflect.Value{items})
+	v.Set(items)
 }
 
+// fillMap fills a map, leaving an empty one nil or not at random: the two encode alike.
 func (f *filler) fillMap(v reflect.Value, depth int) {
-	set := v.Addr().MethodByName("Set")
-	key, value := reflect.New(set.Type().In(0)).Elem(), reflect.New(set.Type().In(1)).Elem()
+	n := f.length(depth)
+	if n == 0 && f.r.IntN(2) == 0 {
+		return
+	}
 
-	for range f.length(depth) {
+	m := reflect.MakeMapWithSize(v.Type(), n)
+	key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+
+	for range n {
 		key.SetZero()
 		value.SetZero()
 		f.fillAt(key, depth-1)
 		f.fillAt(value, depth-1)
-		set.Call([]reflect.Value{key, value})
+		m.SetMapIndex(key, value)
 	}
+
+	v.Set(m)
 }
 
 func (f *filler) int64(bits int) int64 {

@@ -12,9 +12,9 @@ import (
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// TestLockRecordsVisibility: the lock writes the visibility of each component and singleton that
+// TestLockRecordsVisibility: the lock writes the visibility of each table and var that
 // clients receive in front of its kind, and a private one, the core's default, bare. The mark
-// survives the text form, belongs to components and singletons only, and is part of the schema
+// survives the text form, belongs to tables and vars only, and is part of the schema
 // hash but not of any codec's fingerprint, since it does not change how a value is encoded.
 func TestLockRecordsVisibility(t *testing.T) {
 	t.Parallel()
@@ -28,25 +28,24 @@ func TestLockRecordsVisibility(t *testing.T) {
 		Move   struct{ N int }
 	)
 
-	shard, err := world.New(world.Module("game",
-		world.Component[Seen](world.Public),
-		world.Component[Mine](world.Owner),
-		world.Component[Hidden](),
-		world.Singleton[Score](world.Public),
-		world.Singleton[Secret](world.Private),
-		world.Event[Move](),
-	))
-	require.NoError(t, err)
+	shard := []world.SchemaEntry{
+		tableOf[Seen]("game.Seen", world.Public),
+		tableOf[Mine]("game.Mine", world.Owner),
+		tableOf[Hidden]("game.Hidden", world.Private),
+		varOf[Score]("game.Score", world.Public),
+		varOf[Secret]("game.Secret", world.Private),
+		eventOf[Move]("game.Move"),
+	}
 
-	schema, err := wire.Reflect(shard.Schema())
+	schema, err := wire.Reflect(shard)
 	require.NoError(t, err)
 
 	lock := wire.NewLock(schema)
 	text := body(lock)
 
 	for _, line := range []string{
-		"\nowner component game.Mine = ", "\npublic component game.Seen = ", "\ncomponent game.Hidden = ",
-		"\npublic singleton game.Score = ", "\nsingleton game.Secret = ", "\nevent game.Move = ",
+		"\nowner table game.Mine = ", "\npublic table game.Seen = ", "\ntable game.Hidden = ",
+		"\npublic var game.Score = ", "\nvar game.Secret = ", "\nevent game.Move = ",
 	} {
 		assert.Contains(t, text, line)
 	}
@@ -66,17 +65,17 @@ func TestLockRecordsVisibility(t *testing.T) {
 	assert.Equal(t, lock, parsed)
 	assert.Empty(t, wire.Check(schema, parsed))
 
-	_, err = wire.Bind(shard.Schema(), parsed)
+	_, err = wire.Bind(shard, parsed, wire.WithReflection())
 	require.NoError(t, err)
 
-	// Only a component or a singleton has a visibility, and a private one is not written.
-	const head = "version 1\nepoch 1\n"
+	// Only a table or a var has a visibility, and a private one is not written.
+	const head = "version 3\nepoch 1\n"
 	for name, text := range map[string]string{
 		"on a command":      head + "public command game.A = 1 {\n}\n",
 		"on an event":       head + "owner event game.A = 1 {\n}\n",
 		"on a struct":       head + "public struct game.V {\n}\n",
-		"written private":   head + "private component game.A = 1 {\n}\n",
-		"written twice":     head + "public owner component game.A = 1 {\n}\n",
+		"written private":   head + "private table game.A = 1 {\n}\n",
+		"written twice":     head + "public owner table game.A = 1 {\n}\n",
 		"with nothing else": head + "public\n",
 	} {
 		_, err := wire.ParseLock(text)
@@ -86,10 +85,10 @@ func TestLockRecordsVisibility(t *testing.T) {
 	// A lock that differs from the shard only in a visibility is not the shard's: the boot check
 	// refuses it.
 	flipped, err := wire.ParseLock(strings.Replace(body(lock),
-		"public component game.Seen", "component game.Seen", 1))
+		"public table game.Seen", "table game.Seen", 1))
 	require.NoError(t, err)
 
-	_, err = wire.Bind(shard.Schema(), flipped)
+	_, err = wire.Bind(shard, flipped, wire.WithReflection())
 	require.ErrorIs(t, err, wire.ErrLockMismatch)
 	require.ErrorContains(t, err, "visibility changed: game.Seen (private -> public)")
 
@@ -104,7 +103,7 @@ func TestLockRecordsVisibility(t *testing.T) {
 	assert.Equal(t, was, now)
 }
 
-// TestCheckClassifiesVisibility: making a component or singleton private is breaking, since
+// TestCheckClassifiesVisibility: making a table or var private is breaking, since
 // clients stop receiving it, and raises the epoch. Making one public or owner-only only adds a
 // type for clients, and moving between public and owner-only changes who receives it, not how it
 // is encoded: neither breaks anything.
@@ -123,7 +122,7 @@ func TestCheckClassifiesVisibility(t *testing.T) {
 		{"owner", "public", false},
 	}
 
-	for _, kind := range []string{"component", "singleton"} {
+	for _, kind := range []string{"table", "var"} {
 		for _, tc := range cases {
 			name := strings.TrimSpace(tc.was+" "+kind) + " -> " + strings.TrimSpace(tc.now+" "+kind)
 
@@ -153,13 +152,13 @@ func TestCheckClassifiesVisibility(t *testing.T) {
 		}
 	}
 
-	before := wire.NewLock(schemaOf(t, "public component game.A: N sint64"))
-	findings := wire.Check(schemaOf(t, "component game.A: N sint64"), before)
+	before := wire.NewLock(schemaOf(t, "public table game.A: N sint64"))
+	findings := wire.Check(schemaOf(t, "table game.A: N sint64"), before)
 	require.Len(t, findings, 1)
 	assert.Equal(t, "BREAKING: visibility changed: game.A (public -> private)", findings[0].String())
 }
 
-// TestPrivateBreakingKeepsTheEpoch: no client receives a private component or singleton, or a
+// TestPrivateBreakingKeepsTheEpoch: no client receives a private table or var, or a
 // struct that only those hold, so a breaking change to one is breaking for the data the server
 // stored, which `world gen` will not drop without being told, and not for clients: the protocol
 // epoch stays. Numbers are reserved and retired as for any breaking change, so a snapshot written
@@ -169,11 +168,11 @@ func TestPrivateBreakingKeepsTheEpoch(t *testing.T) {
 	t.Parallel()
 
 	base := []string{
-		"public component game.Health: HP sint64, At game.Vec",
-		"component game.Brain: Plan game.Plan, Mood sint32, Near game.Vec",
+		"public table game.Health: HP sint64, At game.Vec",
+		"table game.Brain: Plan game.Plan, Mood sint32, Near game.Vec",
 		"struct game.Plan: Steps list<string>",
 		"struct game.Vec: X double",
-		"singleton game.Seed: Value uint64",
+		"var game.Seed: Value uint64",
 		"command game.Move: To game.Vec",
 	}
 
@@ -206,32 +205,32 @@ func TestPrivateBreakingKeepsTheEpoch(t *testing.T) {
 		reserved string
 	}{
 		{
-			name:     "a private component's field retyped",
-			schema:   edit("component game.Brain: Plan game.Plan, Mood sint8, Near game.Vec"),
+			name:     "a private table's field retyped",
+			schema:   edit("table game.Brain: Plan game.Plan, Mood sint8, Near game.Vec"),
 			want:     []string{"field retyped game.Brain.Mood"},
 			private:  true,
 			reserved: "game.Brain",
 		},
 		{
-			name:     "a field removed from a struct only a private component holds",
+			name:     "a field removed from a struct only a private table holds",
 			schema:   edit("struct game.Plan: "),
 			want:     []string{"field removed game.Plan.Steps"},
 			private:  true,
 			reserved: "game.Plan",
 		},
 		{
-			name:     "a private singleton retyped",
-			schema:   edit("singleton game.Seed: Value sint64"),
+			name:     "a private var retyped",
+			schema:   edit("var game.Seed: Value sint64"),
 			want:     []string{"field retyped game.Seed.Value"},
 			private:  true,
 			reserved: "game.Seed",
 		},
 		{
-			name: "a private component removed with the struct only it held",
+			name: "a private table removed with the struct only it held",
 			schema: []string{
-				"public component game.Health: HP sint64, At game.Vec",
+				"public table game.Health: HP sint64, At game.Vec",
 				"struct game.Vec: X double",
-				"singleton game.Seed: Value uint64",
+				"var game.Seed: Value uint64",
 				"command game.Move: To game.Vec",
 			},
 			want:    []string{"type removed game.Brain", "type removed game.Plan"},
@@ -245,15 +244,15 @@ func TestPrivateBreakingKeepsTheEpoch(t *testing.T) {
 			reserved: "game.Vec",
 		},
 		{
-			name:     "a private component made public as its field is retyped",
-			schema:   edit("public component game.Brain: Plan game.Plan, Mood sint8, Near game.Vec"),
+			name:     "a private table made public as its field is retyped",
+			schema:   edit("public table game.Brain: Plan game.Plan, Mood sint8, Near game.Vec"),
 			want:     []string{"visibility changed game.Brain", "field retyped game.Brain.Mood"},
 			reserved: "game.Brain",
 		},
 		{
-			name: "a struct only a private component held, now held by a public one and retyped",
+			name: "a struct only a private table held, now held by a public one and retyped",
 			schema: edit(
-				"public component game.Health: HP sint64, At game.Vec, Plan game.Plan",
+				"public table game.Health: HP sint64, At game.Vec, Plan game.Plan",
 				"struct game.Plan: Steps list<sint32>",
 			),
 			want:     []string{"field added game.Health.Plan", "field retyped game.Plan.Steps"},
@@ -304,26 +303,27 @@ func TestPrivateBreakingKeepsTheEpoch(t *testing.T) {
 	}
 }
 
-// TestWithoutPrivate: the part of a lock clients receive leaves out the private components and
-// singletons and the structs only they hold, and keeps everything a client's type holds, even a
-// private component, and every message kind.
+// TestWithoutPrivate: the part of a lock clients use leaves out the private tables and vars, the
+// timer, outbox, input and snapshotter types, and the structs only those hold. It keeps everything
+// a client's type holds, even a private table, and every command and event.
 func TestWithoutPrivate(t *testing.T) {
 	t.Parallel()
 
 	lock := wire.NewLock(schemaOf(t,
-		"public component game.Health: HP sint64, At game.Vec, Mind game.Brain",
-		"component game.Brain: Mood sint32",
-		"component game.Memory: Plan game.Plan, Near game.Spot",
+		"public table game.Health: HP sint64, At game.Vec, Mind game.Brain",
+		"table game.Brain: Mood sint32",
+		"table game.Memory: Plan game.Plan, Near game.Spot",
 		"struct game.Plan: Steps list<string>",
 		"struct game.Spot: X double",
 		"struct game.Vec: X double",
-		"singleton game.Seed: Value uint64",
-		"owner singleton game.Purse: Gold sint64",
+		"var game.Seed: Value uint64",
+		"public var game.Purse: Gold sint64",
 		"command game.Move: To game.Spot",
 		"event game.Hit: Amount sint32",
-		"queue game.Later: N sint32",
+		"timers game.Later: N sint32",
 		"outbox game.Mail: N sint32",
-		"signal game.Bell: N sint32",
+		"input game.Bell: N sint32",
+		"snapshotter game.Lua:",
 	))
 
 	client := lock.WithoutPrivate()
@@ -334,8 +334,7 @@ func TestWithoutPrivate(t *testing.T) {
 	}
 
 	assert.Equal(t, []string{
-		"game.Bell", "game.Brain", "game.Health", "game.Hit", "game.Later", "game.Mail", "game.Move",
-		"game.Purse", "game.Spot", "game.Vec",
+		"game.Brain", "game.Health", "game.Hit", "game.Move", "game.Purse", "game.Spot", "game.Vec",
 	}, names)
 	assert.Equal(t, lock.Epoch, client.Epoch)
 
@@ -346,55 +345,37 @@ func TestWithoutPrivate(t *testing.T) {
 	assert.Equal(t, health, clientHealth)
 
 	// A lock with nothing a client receives leaves nothing.
-	assert.Empty(t, wire.NewLock(schemaOf(t, "component game.Brain: Mood sint32")).WithoutPrivate().Types)
+	assert.Empty(t, wire.NewLock(schemaOf(t, "table game.Brain: Mood sint32")).WithoutPrivate().Types)
 }
 
-// TestBootAcrossAVisibilityChange: a table made private stays on the server. Once `world gen`
-// has updated the lock, a snapshot written before the change loads with every row, under the
-// higher epoch clients are told about.
+// TestBootAcrossAVisibilityChange: a table made private stays on the server. The old lock no
+// longer boots it; once `world gen` has updated the lock, under the higher epoch clients are told
+// about, a row written before the change still reads.
 func TestBootAcrossAVisibilityChange(t *testing.T) {
 	t.Parallel()
 
 	type Health struct{ HP int }
 
-	module := func(visibility world.Visibility) *world.World {
-		shard, err := world.New(world.Module("game", world.Component[Health](visibility), world.System(bootSystem{})))
-		require.NoError(t, err)
-
-		return shard
+	shard := func(visibility world.Visibility) []world.SchemaEntry {
+		return []world.SchemaEntry{tableOf[Health]("game.Health", visibility)}
 	}
 
-	before := module(world.Public)
+	before := reflectCatalog(t, shard(world.Public)...)
+	written := before.Lock()
+	row := encode(t, before, Health{HP: 70})
 
-	alice, err := before.Spawn("p:alice", Health{HP: 70})
-	require.NoError(t, err)
+	after := shard(world.Private)
 
-	written, catalog := bindShard(t, before)
-
-	data, err := wire.EncodeState(catalog, before.View())
-	require.NoError(t, err)
-
-	after := module(world.Private)
-
-	_, err = wire.Bind(after.Schema(), written)
+	_, err := wire.Bind(after, written, wire.WithReflection())
 	require.ErrorIs(t, err, wire.ErrLockMismatch)
 	require.ErrorContains(t, err, "BREAKING: visibility changed: game.Health (public -> private)")
 
-	schema, err := wire.Reflect(after.Schema())
-	require.NoError(t, err)
-
-	lock, findings := written.Update(schema)
+	lock, findings := written.Update(reflectSchema(t, after...))
 	require.True(t, wire.RaisesEpoch(findings))
 	require.Equal(t, written.Epoch+1, lock.Epoch)
+	require.NoError(t, lock.CheckLineage(written))
 
-	updated, err := wire.Bind(after.Schema(), lock)
+	updated, err := wire.Bind(after, lock, wire.WithReflection())
 	require.NoError(t, err)
-
-	snapshot, err := wire.DecodeStateFrom(updated, data, written)
-	require.NoError(t, err)
-	require.NoError(t, after.Load(snapshot))
-
-	got, ok := world.Get[Health](after, alice)
-	require.True(t, ok)
-	assert.Equal(t, Health{HP: 70}, got)
+	assert.Equal(t, Health{HP: 70}, decode[Health](t, updated, row))
 }

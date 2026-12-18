@@ -1,16 +1,15 @@
 package wire
 
 import (
+	"bytes"
 	"reflect"
 	"unsafe"
-
-	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/world"
 )
 
 // equal reports whether the values at a and b are the same, the way the core compares rows: bit
 // for bit, with one exception for floats. Scalars are compared by their bytes, strings by their
-// bytes, lists element by element, maps entry by entry, and padding is never read. A float is
+// bytes, slices element by element, maps entry by entry, and padding is never read. A nil slice or
+// map equals an empty one, as neither is written. A float is
 // compared by its bits, so +0 differs from -0, except that every NaN is the same value. Two
 // values are equal exactly when they encode to the same bytes.
 func (c *coder) equal(a, b unsafe.Pointer) bool {
@@ -26,7 +25,7 @@ func (c *coder) equal(a, b unsafe.Pointer) bool {
 	case coderString:
 		return *(*string)(a) == *(*string)(b)
 	case coderByteList:
-		return immutable.Equal(*(*world.List[byte])(a), *(*world.List[byte])(b))
+		return bytes.Equal(*(*[]byte)(a), *(*[]byte)(b))
 	case coderStruct:
 		for i := range c.fields {
 			f := &c.fields[i]
@@ -59,24 +58,16 @@ func memEqual(a, b unsafe.Pointer, n uintptr) bool {
 }
 
 func (c *coder) equalLists(a, b unsafe.Pointer) bool {
-	listA, listB := reflect.NewAt(c.typ, a).Elem(), reflect.NewAt(c.typ, b).Elem()
+	baseA, n := c.sliceData(a)
 
-	n := listA.MethodByName(methodLen).Call(nil)[0].Int()
-	if n != listB.MethodByName(methodLen).Call(nil)[0].Int() {
+	baseB, m := c.sliceData(b)
+	if n != m {
 		return false
 	}
 
-	atA, atB := listA.MethodByName(methodAt), listB.MethodByName(methodAt)
-	tmpA, tmpB := c.elem.scratch(), c.elem.scratch()
-	index := reflect.New(reflect.TypeFor[int]()).Elem()
-	args := []reflect.Value{index}
-
 	for i := range n {
-		index.SetInt(i)
-		tmpA.Elem().Set(atA.Call(args)[0])
-		tmpB.Elem().Set(atB.Call(args)[0])
-
-		if !c.elem.equal(tmpA.UnsafePointer(), tmpB.UnsafePointer()) {
+		at := uintptr(i) * c.elem.size
+		if !c.elem.equal(unsafe.Add(baseA, at), unsafe.Add(baseB, at)) {
 			return false
 		}
 	}
@@ -87,25 +78,21 @@ func (c *coder) equalLists(a, b unsafe.Pointer) bool {
 func (c *coder) equalMaps(a, b unsafe.Pointer) bool {
 	mapA, mapB := reflect.NewAt(c.typ, a).Elem(), reflect.NewAt(c.typ, b).Elem()
 
-	if mapA.MethodByName(methodLen).Call(nil)[0].Int() != mapB.MethodByName(methodLen).Call(nil)[0].Int() {
+	if mapA.Len() != mapB.Len() {
 		return false
 	}
 
-	get := mapB.MethodByName(methodGet)
 	tmpA, tmpB := c.elem.scratch(), c.elem.scratch()
-	keyArg := make([]reflect.Value, 1)
 
 	// The maps are the same size, so they are equal when every entry of one is in the other.
-	for k, v := range mapA.MethodByName(methodAll).Call(nil)[0].Seq2() {
-		keyArg[0] = k
-
-		found := get.Call(keyArg)
-		if !found[1].Bool() {
+	for iter := mapA.MapRange(); iter.Next(); {
+		v := mapB.MapIndex(iter.Key())
+		if !v.IsValid() {
 			return false
 		}
 
-		tmpA.Elem().Set(v)
-		tmpB.Elem().Set(found[0])
+		tmpA.Elem().Set(iter.Value())
+		tmpB.Elem().Set(v)
 
 		if !c.elem.equal(tmpA.UnsafePointer(), tmpB.UnsafePointer()) {
 			return false

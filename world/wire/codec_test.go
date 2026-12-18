@@ -21,9 +21,12 @@ import (
 
 // randomEntries returns n registered types of random shape, plus a few fixed ones that cover what
 // [reflect.StructOf] cannot build: a registered struct that other types also hold, a registered
-// scalar and a registered array.
+// scalar, a registered array and a registered map.
 func randomEntries(r *rand.Rand, n int) []world.SchemaEntry {
-	kinds := []world.Kind{world.KindComponent, world.KindSingleton, world.KindCommand, world.KindEvent}
+	kinds := []world.Kind{
+		world.KindTable, world.KindVar, world.KindTimers, world.KindOutbox, world.KindCommand, world.KindInput,
+		world.KindEvent,
+	}
 
 	entries := make([]world.SchemaEntry, 0, n+3)
 	for i := range n {
@@ -34,16 +37,17 @@ func randomEntries(r *rand.Rand, n int) []world.SchemaEntry {
 	}
 
 	return append(entries,
-		world.SchemaEntry{Name: "rand.Leaf", Kind: world.KindComponent, Type: typeOf[Leaf]()},
-		world.SchemaEntry{Name: "rand.Score", Kind: world.KindSingleton, Type: typeOf[Score]()},
+		world.SchemaEntry{Name: "rand.Leaf", Kind: world.KindTable, Type: typeOf[Leaf]()},
+		world.SchemaEntry{Name: "rand.Score", Kind: world.KindVar, Type: typeOf[Score]()},
 		world.SchemaEntry{Name: "rand.Grid", Kind: world.KindEvent, Type: typeOf[Grid]()},
+		world.SchemaEntry{Name: "rand.Index", Kind: world.KindVar, Type: typeOf[map[string][]Pair]()},
 	)
 }
 
 // TestRoundTripRandomSchemas is the round-trip property over random schemas and random values, for
 // the reflection codec. For every value it checks that:
 //
-//   - stock protobuf, given the .proto `world gen` would emit, reads the bytes and writes the
+//   - stock protobuf, given the .proto description of the lock, reads the bytes and writes the
 //     same bytes back (so the encoding is valid and canonical);
 //   - decoding gives back an equal value, and encoding that gives the same bytes;
 //   - a valid encoding laid out as differently as protobuf allows decodes to the same value;
@@ -141,9 +145,9 @@ func TestRoundTripAnyNaN(t *testing.T) {
 type floats struct {
 	F32 float32
 	F64 float64
-	L32 world.List[float32]
+	L32 []float32
 	A64 [2]float64
-	M   world.Map[int, float64]
+	M   map[int]float64
 }
 
 // TestCanonicalNaN pins down what "one canonical NaN" means, with NaNs computed at run time the
@@ -152,23 +156,24 @@ func TestCanonicalNaN(t *testing.T) {
 	t.Parallel()
 
 	b := bind(t, "nan", []world.SchemaEntry{
-		{Name: "nan.Floats", Kind: world.KindComponent, Type: typeOf[floats]()},
+		{Name: "nan.Floats", Kind: world.KindTable, Type: typeOf[floats]()},
 	})
 	codec, err := wire.CodecFor[floats](b.catalog)
 	require.NoError(t, err)
 
 	zero32, zero64 := runtimeZero[float32](), runtimeZero[float64]()
-	computed := floats{F32: zero32 / zero32, F64: zero64 / zero64, A64: [2]float64{zero64 / zero64, 1}}
-	computed.L32.Append(zero32/zero32, -(zero32 / zero32))
-	computed.M.Set(1, -(zero64 / zero64))
+	computed := floats{
+		F32: zero32 / zero32, F64: zero64 / zero64, A64: [2]float64{zero64 / zero64, 1},
+		L32: []float32{zero32 / zero32, -(zero32 / zero32)}, M: map[int]float64{1: -(zero64 / zero64)},
+	}
 
 	canonical := floats{
 		F32: math.Float32frombits(wire.CanonicalNaN32),
 		F64: math.Float64frombits(wire.CanonicalNaN64),
 		A64: [2]float64{math.Float64frombits(wire.CanonicalNaN64), 1},
+		L32: []float32{math.Float32frombits(wire.CanonicalNaN32), math.Float32frombits(wire.CanonicalNaN32)},
+		M:   map[int]float64{1: math.Float64frombits(wire.CanonicalNaN64)},
 	}
-	canonical.L32.Append(math.Float32frombits(wire.CanonicalNaN32), math.Float32frombits(wire.CanonicalNaN32))
-	canonical.M.Set(1, math.Float64frombits(wire.CanonicalNaN64))
 
 	encoded := codec.Append(nil, &computed)
 	assert.Equal(t, codec.Append(nil, &canonical), encoded, "a computed NaN is written as the canonical NaN")
@@ -199,8 +204,8 @@ func TestStrings(t *testing.T) {
 
 	type named struct {
 		Name  string
-		Names world.List[Label]
-		ByKey world.Map[string, string]
+		Names []Label
+		ByKey map[string]string
 	}
 
 	b := bind(t, "str", []world.SchemaEntry{{Name: "str.Named", Kind: world.KindCommand, Type: typeOf[named]()}})
@@ -211,9 +216,9 @@ func TestStrings(t *testing.T) {
 
 	for name, value := range map[string]named{
 		"field":   {Name: cut},
-		"element": {Names: world.ListOf(Label(cut))},
-		"value":   {ByKey: mapOf("k", cut)},
-		"key":     {ByKey: mapOf(cut, "v")},
+		"element": {Names: []Label{cut}},
+		"value":   {ByKey: map[string]string{"k": cut}},
+		"key":     {ByKey: map[string]string{cut: "v"}},
 	} {
 		encoded := codec.Append(nil, &value)
 
@@ -230,7 +235,7 @@ func TestStrings(t *testing.T) {
 		// decode must not leave an error or a partial value in the next one.
 		require.ErrorIs(t, codec.Decode(encoded, &decoded), wire.ErrMalformed, name)
 		require.NoError(t, codec.Decode(nil, &decoded), name)
-		assert.Equal(t, named{}, decoded, name)
+		assert.Equal(t, named{ByKey: map[string]string{}}, decoded, name)
 	}
 }
 
@@ -244,8 +249,8 @@ func TestDecodeRejects(t *testing.T) {
 		Arr   [3]int32
 		Hash  [4]byte
 		Inner Pair
-		List  world.List[uint16]
-		Map   world.Map[int8, string]
+		List  []uint16
+		Map   map[int8]string
 		Text  string
 	}
 
@@ -286,7 +291,7 @@ func TestDecodeRejects(t *testing.T) {
 	var decoded target
 
 	require.NoError(t, codec.Decode([]byte{0x08, 0xff, 0x01, 0x10, 0xff, 0x01}, &decoded))
-	assert.Equal(t, target{Small: -128, Byte: 255}, decoded)
+	assert.Equal(t, target{Small: -128, Byte: 255, Map: map[int8]string{}}, decoded)
 }
 
 // TestDecodeDepthLimit: a type that holds itself can be nested as deep as the input says, so the
@@ -297,7 +302,7 @@ func TestDecodeDepthLimit(t *testing.T) {
 	b := bind(
 		t,
 		"deep",
-		[]world.SchemaEntry{{Name: "deep.Leaf", Kind: world.KindComponent, Type: typeOf[Leaf]()}},
+		[]world.SchemaEntry{{Name: "deep.Leaf", Kind: world.KindTable, Type: typeOf[Leaf]()}},
 	)
 	codec, err := wire.CodecFor[Leaf](b.catalog)
 	require.NoError(t, err)
@@ -334,45 +339,37 @@ func TestDecodeDepthLimit(t *testing.T) {
 	require.ErrorIs(t, codec.Decode(nest(200_000), &decoded), wire.ErrMalformed)
 }
 
-func mapOf[K interface{ ~string }, V any](k K, v V) world.Map[K, V] {
-	var m world.Map[K, V]
-
-	m.Set(k, v)
-
-	return m
-}
-
-func TestReflectionArrayOverflowAndListEquality(t *testing.T) {
+func TestReflectionArrayOverflowAndSliceEquality(t *testing.T) {
 	t.Parallel()
 
 	type row struct {
 		Arr    [2]string
 		Packed [2]int32
-		Tags   world.List[string]
-		Nums   world.List[int32]
+		Tags   []string
+		Nums   []int32
 	}
 
-	b := bind(t, "ref", []world.SchemaEntry{{Name: "ref.Row", Kind: world.KindComponent, Type: typeOf[row]()}})
+	b := bind(t, "ref", []world.SchemaEntry{{Name: "ref.Row", Kind: world.KindTable, Type: typeOf[row]()}})
 	codec, err := wire.CodecFor[row](b.catalog)
 	require.NoError(t, err)
 
 	a := row{
 		Arr:    [2]string{"a", "b"},
 		Packed: [2]int32{10, 20},
-		Tags:   world.ListOf("alpha", "beta", "gamma"),
-		Nums:   world.ListOf[int32](1, 2, 3),
+		Tags:   []string{"alpha", "beta", "gamma"},
+		Nums:   []int32{1, 2, 3},
 	}
 	same := row{
 		Arr:    [2]string{"a", "b"},
 		Packed: [2]int32{10, 20},
-		Tags:   world.ListOf("alpha", "beta", "gamma"),
-		Nums:   world.ListOf[int32](1, 2, 3),
+		Tags:   []string{"alpha", "beta", "gamma"},
+		Nums:   []int32{1, 2, 3},
 	}
 	diff := row{
 		Arr:    [2]string{"a", "b"},
 		Packed: [2]int32{10, 20},
-		Tags:   world.ListOf("alpha", "beta", "gamma"),
-		Nums:   world.ListOf[int32](1, 2, 4),
+		Tags:   []string{"alpha", "beta", "gamma"},
+		Nums:   []int32{1, 2, 4},
 	}
 
 	assert.True(t, codec.Equal(&a, &same))

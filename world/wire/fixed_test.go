@@ -1,26 +1,22 @@
-package wire
+package wire_test
 
 import (
-	"reflect"
 	"testing"
-	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/fixed"
+	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// Fixed stands in for fixed.Fixed, which the wire layer recognises by package path and name
-// without importing it. The test points the describer at this package instead.
-type Fixed int64
-
 type priced struct {
-	Price  Fixed
-	Prices world.List[Fixed]
-	Pair   [2]Fixed
-	ByName world.Map[string, Fixed]
+	Price  fixed.Fixed
+	Prices []fixed.Fixed
+	Pair   [2]fixed.Fixed
+	ByName map[string]fixed.Fixed
 	// Plain is an int64 that is not Fixed, and so a zigzag varint.
 	Plain int64
 }
@@ -30,16 +26,8 @@ type priced struct {
 func TestFixedTravelsAsSfixed64(t *testing.T) {
 	t.Parallel()
 
-	d := newDescriber()
-	d.fixed = reflect.TypeFor[Fixed]().PkgPath()
-
-	decl := Decl{Name: "shop.Priced", Kind: KindComponent, Type: d.describe(reflect.TypeFor[priced]())}
-
-	schema, err := Build([]Decl{decl})
-	require.NoError(t, err)
-
-	lock := NewLock(schema)
-	assert.Contains(t, string(lock.Format()), `component shop.Priced = 1 {
+	catalog := reflectCatalog(t, tableOf[priced]("shop.Priced", world.Private))
+	assert.Contains(t, catalog.LockText(), `table shop.Priced = 1 {
   Price fixed = 1
   Prices list<fixed> = 2
   Pair array<2,fixed> = 3
@@ -47,22 +35,16 @@ func TestFixedTravelsAsSfixed64(t *testing.T) {
   Plain sint64 = 5
 }`)
 
-	reparsed, err := ParseLock(string(lock.Format()))
-	require.NoError(t, err)
-	assert.Equal(t, lock.Hash(), reparsed.Hash())
-
-	c, err := newCoderCompiler(lock).registered(decl)
+	codec, err := wire.CodecFor[priced](catalog)
 	require.NoError(t, err)
 
-	codec := c.rowCodec()
+	up, down := fixed.FromRatio(3, 2), fixed.FromRatio(-3, 2)
+	value := priced{
+		Price: down, Prices: []fixed.Fixed{up, 0, down}, Pair: [2]fixed.Fixed{0, up},
+		ByName: map[string]fixed.Fixed{"k": down}, Plain: -1,
+	}
 
-	// 1.5 and -1.5 in Q32.32.
-	const up, down = Fixed(3 << 31), Fixed(-3 << 31)
-
-	value := priced{Price: down, Prices: world.ListOf(up, 0, down), Pair: [2]Fixed{0, up}, Plain: -1}
-	value.ByName.Set("k", down)
-
-	fixed64 := func(b []byte, v Fixed) []byte {
+	fixed64 := func(b []byte, v fixed.Fixed) []byte {
 		return protowire.AppendFixed64(b, uint64(v))
 	}
 
@@ -80,24 +62,22 @@ func TestFixedTravelsAsSfixed64(t *testing.T) {
 	want = protowire.AppendBytes(protowire.AppendTag(want, 4, protowire.BytesType), entry)
 	want = protowire.AppendVarint(protowire.AppendTag(want, 5, protowire.VarintType), protowire.EncodeZigZag(-1))
 
-	encoded := codec.Append(nil, unsafe.Pointer(&value))
+	encoded := codec.Append(nil, &value)
 	assert.Equal(t, want, encoded)
 
 	var decoded priced
 
-	require.NoError(t, codec.Decode(encoded, unsafe.Pointer(&decoded)))
-	assert.True(t, codec.Equal(unsafe.Pointer(&value), unsafe.Pointer(&decoded)))
-	assert.Equal(t, down, decoded.Price)
-	assert.Equal(t, [2]Fixed{0, up}, decoded.Pair)
+	require.NoError(t, codec.Decode(encoded, &decoded))
+	assert.Equal(t, value, decoded)
 
 	other := decoded
 	other.Price++
-	assert.False(t, codec.Equal(unsafe.Pointer(&value), unsafe.Pointer(&other)))
+	assert.False(t, codec.Equal(&value, &other))
 
 	// Zero is not written.
-	assert.Empty(t, codec.Append(nil, unsafe.Pointer(&priced{})))
+	assert.Empty(t, codec.Append(nil, &priced{}))
 
 	// A fixed-point field sent as a varint is the wrong wire type.
 	varint := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), 3)
-	require.ErrorIs(t, codec.Decode(varint, unsafe.Pointer(&decoded)), ErrMalformed)
+	require.ErrorIs(t, codec.Decode(varint, &decoded), wire.ErrMalformed)
 }

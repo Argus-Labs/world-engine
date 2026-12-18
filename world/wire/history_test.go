@@ -12,53 +12,37 @@ import (
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// siblingShards are the shards of the review's sibling scenario (F3): one parent with a score,
+// siblingShards are the schemas of the review's sibling scenario (F3): one parent with a score,
 // and two projects that each started from its lock and added a different empty command.
 type siblingShards struct {
-	parent, bank, collect *world.World
+	parent, bank, collect []world.SchemaEntry
 }
 
-// The types of the sibling scenario. A type's wire name is its module's name and its Go name.
+// The types of the sibling scenario.
 type (
 	Points  struct{ Points uint32 }
 	Bank    struct{}
 	Collect struct{}
 )
 
-type bankSystem struct{ Cmds world.Cmds[Bank] }
-
-func (bankSystem) Run(world.Tick) {}
-
-type collectSystem struct{ Cmds world.Cmds[Collect] }
-
-func (collectSystem) Run(world.Tick) {}
-
 func newSiblingShards(t *testing.T) siblingShards {
 	t.Helper()
 
-	shard := func(parts ...world.Part) *world.World {
-		parts = append([]world.Part{world.Component[Points](world.Public)}, parts...)
-
-		s, err := world.New(world.Module("game", parts...))
-		require.NoError(t, err)
-
-		return s
+	shard := func(more ...world.SchemaEntry) []world.SchemaEntry {
+		return append([]world.SchemaEntry{tableOf[Points]("game.Points", world.Public)}, more...)
 	}
 
 	return siblingShards{
 		parent:  shard(),
-		bank:    shard(world.Command[Bank](), world.System(bankSystem{})),
-		collect: shard(world.Command[Collect](), world.System(collectSystem{})),
+		bank:    shard(commandOf[Bank]("game.Bank")),
+		collect: shard(commandOf[Collect]("game.Collect")),
 	}
 }
 
-func reflectShard(t *testing.T, shard *world.World) wire.Schema {
+func reflectShard(t *testing.T, shard []world.SchemaEntry) wire.Schema {
 	t.Helper()
 
-	schema, err := wire.Reflect(shard.Schema())
-	require.NoError(t, err)
-
-	return schema
+	return reflectSchema(t, shard...)
 }
 
 // TestSiblingLocksAreToldApart is the review's sibling scenario (F3). Two projects start from one
@@ -120,7 +104,7 @@ func TestSiblingLocksAreToldApart(t *testing.T) {
 	parentHash, bankHash, collectHash := parent.Hash(), bank.Hash(), collect.Hash()
 
 	for _, tc := range []struct {
-		shard   *world.World
+		shard   []world.SchemaEntry
 		lock    *wire.Lock
 		serves  [][]byte
 		refuses [][]byte
@@ -129,7 +113,7 @@ func TestSiblingLocksAreToldApart(t *testing.T) {
 		{shards.collect, collect, [][]byte{parentHash[:], collectHash[:]}, [][]byte{bankHash[:]}},
 		{shards.parent, parent, [][]byte{parentHash[:]}, [][]byte{bankHash[:], collectHash[:]}},
 	} {
-		catalog, err := wire.BindText(tc.shard.Schema(), string(tc.lock.Format()))
+		catalog, err := wire.BindText(tc.shard, string(tc.lock.Format()), wire.WithReflection())
 		require.NoError(t, err)
 		assert.Equal(t, tc.lock.Revision(), catalog.Revision())
 		assert.Equal(t, tc.lock.Accepted(), catalog.Accepted())
@@ -157,21 +141,21 @@ func TestAncestorsAreAccepted(t *testing.T) {
 
 	first := wire.NewLock(baseSchema(t))
 	second, _ := first.Update(schemaOf(t,
-		"public component game.Health: HP sint64, Max sint64, Regen sint64",
-		"public component game.Pos: At game.Vec, Tags list<string>",
+		"public table game.Health: HP sint64, Max sint64, Regen sint64",
+		"public table game.Pos: At game.Vec, Tags list<string>",
 		"struct game.Vec: X double, Y double",
 		"command game.Move: To game.Vec, Run bool",
 		"event game.Hit: Target entity, Amount sint32",
-		"public singleton game.Round: Number uint32",
+		"public var game.Round: Number uint32",
 	))
 	third, _ := second.Update(schemaOf(t,
-		"public component game.Health: HP sint64, Max sint64, Regen sint64",
-		"public component game.Pos: At game.Vec, Tags list<string>",
+		"public table game.Health: HP sint64, Max sint64, Regen sint64",
+		"public table game.Pos: At game.Vec, Tags list<string>",
 		"struct game.Vec: X double, Y double",
 		"command game.Move: To game.Vec, Run bool",
 		"command game.Jump: Height uint32",
 		"event game.Hit: Target entity, Amount sint32",
-		"public singleton game.Round: Number uint32",
+		"public var game.Round: Number uint32",
 	))
 	require.Equal(t, uint32(1), third.Epoch)
 
@@ -187,12 +171,12 @@ func TestAncestorsAreAccepted(t *testing.T) {
 
 	// Removing a type breaks and raises the epoch.
 	fourth, findings := third.Update(schemaOf(t,
-		"public component game.Health: HP sint64, Max sint64, Regen sint64",
+		"public table game.Health: HP sint64, Max sint64, Regen sint64",
 		"struct game.Vec: X double, Y double",
 		"command game.Move: To game.Vec, Run bool",
 		"command game.Jump: Height uint32",
 		"event game.Hit: Target entity, Amount sint32",
-		"public singleton game.Round: Number uint32",
+		"public var game.Round: Number uint32",
 	))
 	require.True(t, wire.RaisesEpoch(findings))
 	require.Equal(t, uint32(2), fourth.Epoch)
@@ -263,7 +247,7 @@ func TestParseLockRefusesAHistoryThatDoesNotLeadToIt(t *testing.T) {
 		require.ErrorIs(t, err, wire.ErrLockHistory, name)
 		require.ErrorContains(t, err, "take the lock of the branch you merge into", name)
 
-		_, err = wire.BindText(shards.bank.Schema(), text)
+		_, err = wire.BindText(shards.bank, text, wire.WithReflection())
 		require.ErrorIs(t, err, wire.ErrLockHistory, name)
 	}
 
@@ -289,7 +273,7 @@ func TestParseLockRejectsMalformedRevisions(t *testing.T) {
 	t.Parallel()
 
 	const (
-		head = "version 1\nepoch 1\n\n"
+		head = "version 3\nepoch 1\n\n"
 		hash = "1111111111111111111111111111111111111111111111111111111111111111"
 	)
 

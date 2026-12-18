@@ -13,7 +13,7 @@ import (
 // ErrMalformed reports bytes that are not a valid encoding of the type being decoded.
 var ErrMalformed = errors.New("wire: malformed payload")
 
-// MaxDepth is how deeply messages may nest in a payload. A type can hold itself through a List,
+// MaxDepth is how deeply messages may nest in a payload. A type can hold itself through a slice,
 // so input, not the schema, decides how deep decoding goes; the limit keeps hostile input from
 // exhausting the stack.
 const MaxDepth = 1000

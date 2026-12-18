@@ -24,7 +24,7 @@ const (
 	// wider within their kind: int8 to int16, uint16 to uint32. Every value already written fits,
 	// and the field keeps its number.
 	FieldWidened Change = "field widened"
-	// VisibilityChanged reports a component or singleton whose visibility changed. Was and Now
+	// VisibilityChanged reports a table or var whose visibility changed. Was and Now
 	// are "public", "owner" or "private".
 	VisibilityChanged Change = "visibility changed"
 	// RenameUnmatched reports a rename note that names nothing in the lock, or that would give
@@ -49,9 +49,9 @@ type Finding struct {
 	// protocol epoch unless it is Private; see [RaisesEpoch].
 	Breaking bool
 	// Private is set when no client receives the type, under the lock and under the schema: it
-	// is a private component or singleton, or a struct that only those hold. No client's code
-	// depends on a private type, so a breaking change to one loses data the server stored under
-	// the lock but leaves the protocol epoch where it was.
+	// is a private table or var, a timer, outbox, input or snapshotter type, or a struct that
+	// only those hold. No client's code depends on a private type, so a breaking change to one
+	// loses data the server stored under the lock but leaves the protocol epoch where it was.
 	Private bool
 }
 
@@ -124,12 +124,11 @@ type Rename struct {
 //
 // For data written before the change, a widened integer is as safe as an added field: every
 // value fits, so the field keeps its number and a snapshot from before loads with its values.
-// Like any change to the lock it changes the schema hash, and the shard's digest hashes each
-// integer at its Go width, so a snapshot written before is migrated rather than verified. The
-// other way round it is not as safe: a build from before the change refuses a value too wide for
-// it, where it would skip an unknown field, and the epoch does not keep that build out.
+// Like any change to the lock it changes the schema hash. The other way round it is not as
+// safe: a build from before the change refuses a value too wide for it, where it would skip an
+// unknown field, and the epoch does not keep that build out.
 //
-// Visibility: a component or singleton made private is breaking, since clients stop receiving it.
+// Visibility: a table or var made private is breaking, since clients stop receiving it.
 // One made public or owner-only is compatible: clients gain a type they did not know. A change
 // between public and owner-only is compatible too: it changes which clients receive the type,
 // not how it is encoded.
@@ -420,7 +419,8 @@ func pinFields(nt *Type, st, lt *Type) {
 		nt.Reserved = append(nt.Reserved, Reserved{Number: lf.Number, Name: lf.Name})
 	}
 
-	nt.Fields = make([]Field, 0, len(st.Fields))
+	// A type with no fields has none, as ParseLock reads it.
+	nt.Fields = nil
 
 	for _, sf := range st.Fields {
 		number, ok := kept[sf.Name]

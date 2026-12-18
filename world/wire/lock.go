@@ -11,8 +11,10 @@ import (
 // LockFileName is the name of the file `world gen` writes the lock to.
 const LockFileName = "world.lock"
 
-// lockVersion is the version of the lock's text format.
-const lockVersion = 1
+// lockVersion is the version of the lock's text format. Version 3 is World Engine v3's: tables,
+// vars, timers, outboxes, commands, inputs, events and snapshotters, with nested structs named by
+// where they are held. Earlier versions are not read.
+const lockVersion = 3
 
 // Protobuf's limits on field numbers: the largest one, and a range the implementation reserves.
 const (
@@ -230,8 +232,8 @@ func (p *lockParser) line(words []string) error {
 	return p.openType(words)
 }
 
-// openType reads "<kind> <name> = <id> {" or "struct <name> {". A component or singleton that
-// clients receive has its visibility before the kind: "public component <name> = <id> {".
+// openType reads "<kind> <name> = <id> {" or "struct <name> {". A table or var that clients
+// receive has its visibility before the kind: "public table <name> = <id> {".
 func (p *lockParser) openType(words []string) error {
 	line := strings.Join(words, " ")
 
@@ -359,6 +361,10 @@ func (l *Lock) validate() error {
 			if err := claimID(t.ID, t.Name); err != nil {
 				return err
 			}
+		}
+
+		if t.Kind == KindSnapshotter && (len(t.Fields) > 0 || len(t.Reserved) > 0) {
+			return fmt.Errorf("%w: snapshotter %s has fields", ErrLockSyntax, t.Name)
 		}
 
 		if err := validateFields(t); err != nil {

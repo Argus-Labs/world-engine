@@ -1,11 +1,12 @@
 package wire
 
 import (
+	"cmp"
+	"maps"
 	"math"
+	"slices"
 
 	"google.golang.org/protobuf/encoding/protowire"
-
-	"github.com/argus-labs/world-engine/world"
 )
 
 // The functions in this file write protobuf wire bytes. Generated codecs call them and the
@@ -256,25 +257,25 @@ func PutString[T ~string](b []byte, num uint32, v T) []byte {
 	return append(b, v...)
 }
 
-// AppendBytes writes a bytes field holding a List of bytes, or nothing when the list is empty.
-func AppendBytes(b []byte, num uint32, v world.List[byte]) []byte {
-	if v.Len() == 0 {
+// AppendBytes writes a bytes field holding a []byte, or nothing when it is empty.
+func AppendBytes[T ~[]byte](b []byte, num uint32, v T) []byte {
+	if len(v) == 0 {
 		return b
 	}
 
-	return PutBytes(b, num, v)
+	return putRawBytes(b, num, v)
 }
 
-// PutBytes writes a bytes field holding a List of bytes.
-func PutBytes(b []byte, num uint32, v world.List[byte]) []byte {
-	b = appendTag(b, num, protowire.BytesType)
-	b = protowire.AppendVarint(b, uint64(v.Len())) //nolint:gosec // G115: a length is not negative
+// PutBytes writes a bytes field holding a []byte.
+func PutBytes[T ~[]byte](b []byte, num uint32, v T) []byte {
+	return putRawBytes(b, num, v)
+}
 
-	for c := range v.Values() {
-		b = append(b, c)
-	}
-
-	return b
+// SortedKeys returns the keys of m in ascending order: integers by value, strings by their bytes.
+// A map field is written one entry per key in this order, so that equal maps encode to equal
+// bytes; generated encoders call it.
+func SortedKeys[M ~map[K]V, K cmp.Ordered, V any](m M) []K {
+	return slices.Sorted(maps.Keys(m))
 }
 
 // AppendByteArray writes a bytes field holding a byte array, or nothing when every byte is zero.

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,12 +15,11 @@ import (
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
-	"github.com/argus-labs/world-engine/world/wiregen"
 )
 
 // sameBytesf fails the test unless got holds the bytes of want. A nil and an empty slice are the
@@ -31,16 +30,6 @@ func sameBytesf(t *testing.T, want, got []byte, format string, args ...any) {
 	if !bytes.Equal(want, got) {
 		require.Failf(t, "the bytes differ", "%s\nwant %x\n got %x", fmt.Sprintf(format, args...), want, got)
 	}
-}
-
-func isList(t reflect.Type) bool {
-	_, ok := immutable.SliceElem(t)
-	return ok
-}
-
-func isMap(t reflect.Type) bool {
-	_, _, ok := immutable.MapTypes(t)
-	return ok
 }
 
 // bound is a set of registered types bound to a first lock, with the stock protobuf description
@@ -54,39 +43,141 @@ type bound struct {
 }
 
 // bind derives the schema of entries, pins it with a first lock, binds the reflection codecs and
-// loads the .proto description `world gen` would emit for it into protobuf-go.
+// loads a .proto description of the lock into protobuf-go, built here by the rules of FRAME.md.
 func bind(t *testing.T, pkg string, entries []world.SchemaEntry) *bound {
 	t.Helper()
 
-	schema, err := wire.ReflectAnonymous(entries)
-	require.NoError(t, err)
+	catalog := reflectCatalog(t, entries...)
+	lock := catalog.Lock()
 
-	lock := wire.NewLock(schema)
-
-	catalog, err := wire.BindAnonymous(entries, lock)
-	require.NoError(t, err)
-
-	protoFile, err := wiregen.Proto(lock, pkg)
-	require.NoError(t, err)
-
-	file, err := protodesc.NewFile(protoFile.Descriptor(), new(protoregistry.Files))
-	require.NoError(t, err, "the generated description is not valid protobuf")
+	file, err := protodesc.NewFile(protoFile(lock, pkg), new(protoregistry.Files))
+	require.NoError(t, err, "the description is not valid protobuf")
 
 	return &bound{entries: entries, lock: lock, catalog: catalog, pkg: pkg, file: file}
+}
+
+// messageName is the protobuf name of the message for a wire name.
+func messageName(wireName string) string {
+	return strings.ReplaceAll(wireName, ".", "_")
+}
+
+// protoFile describes every type the lock pins as protobuf messages in package pkg: a field per
+// field, a repeated field per slice or array, a protobuf map per map, and a collection held
+// directly in another wrapped in a nested message whose field 1 holds it.
+func protoFile(lock *wire.Lock, pkg string) *descriptorpb.FileDescriptorProto {
+	file := &descriptorpb.FileDescriptorProto{
+		Name: new(pkg + ".proto"), Package: new(pkg), Syntax: new("proto3"),
+	}
+
+	for i := range lock.Types {
+		t := &lock.Types[i]
+		msg := &descriptorpb.DescriptorProto{Name: new(messageName(t.Name))}
+		full := "." + pkg + "." + msg.GetName()
+
+		for _, f := range t.Fields {
+			msg.Field = append(msg.Field, protoField(pkg, msg, full, f.Name, int32(f.Number), f.Type))
+		}
+
+		file.MessageType = append(file.MessageType, msg)
+	}
+
+	return file
+}
+
+func protoField(
+	pkg string, parent *descriptorpb.DescriptorProto, full, name string, number int32, ref wire.TypeRef,
+) *descriptorpb.FieldDescriptorProto {
+	field := &descriptorpb.FieldDescriptorProto{
+		Name: new(name), Number: new(number),
+		Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+	}
+
+	switch ref.Kind { //nolint:exhaustive // the other kinds are scalars and structs
+	case wire.RefList, wire.RefArray:
+		field.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+		protoElem(pkg, parent, full, name, field, *ref.Elem)
+	case wire.RefMap:
+		entry := &descriptorpb.DescriptorProto{
+			// protobuf's name for the entry of a map field: the field's name capitalized.
+			Name:    new(strings.ToUpper(name[:1]) + name[1:] + "Entry"),
+			Options: &descriptorpb.MessageOptions{MapEntry: new(true)},
+		}
+		entryFull := full + "." + entry.GetName()
+		entry.Field = append(entry.Field,
+			protoField(pkg, entry, entryFull, "key", 1, *ref.Key),
+			protoField(pkg, entry, entryFull, "value", 2, wire.TypeRef{}))
+		// A map entry may not nest messages, so a value's wrapper goes in the parent.
+		protoElem(pkg, parent, full, name, entry.GetField()[1], *ref.Elem)
+		parent.NestedType = append(parent.NestedType, entry)
+
+		field.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+		field.Type = descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum()
+		field.TypeName = new(entryFull)
+	default:
+		setScalar(pkg, field, ref)
+	}
+
+	return field
+}
+
+// protoElem gives field the type of one element of a collection, wrapping an element that is a
+// collection itself in a message nested in parent.
+func protoElem(
+	pkg string, parent *descriptorpb.DescriptorProto, full, name string, field *descriptorpb.FieldDescriptorProto,
+	ref wire.TypeRef,
+) {
+	if !ref.Collection() {
+		setScalar(pkg, field, ref)
+		return
+	}
+
+	wrapper := &descriptorpb.DescriptorProto{Name: new(name + "Wrap")}
+	wrapperFull := full + "." + wrapper.GetName()
+	wrapper.Field = append(wrapper.Field, protoField(pkg, wrapper, wrapperFull, "items", 1, ref))
+	parent.NestedType = append(parent.NestedType, wrapper)
+
+	field.Type = descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum()
+	field.TypeName = new(wrapperFull)
+}
+
+func setScalar(pkg string, field *descriptorpb.FieldDescriptorProto, ref wire.TypeRef) {
+	//nolint:exhaustive // collections have no protobuf type of their own
+	types := map[wire.RefKind]descriptorpb.FieldDescriptorProto_Type{
+		wire.RefBool:   descriptorpb.FieldDescriptorProto_TYPE_BOOL,
+		wire.RefSint32: descriptorpb.FieldDescriptorProto_TYPE_SINT32,
+		wire.RefSint64: descriptorpb.FieldDescriptorProto_TYPE_SINT64,
+		wire.RefUint32: descriptorpb.FieldDescriptorProto_TYPE_UINT32,
+		wire.RefUint64: descriptorpb.FieldDescriptorProto_TYPE_UINT64,
+		wire.RefFloat:  descriptorpb.FieldDescriptorProto_TYPE_FLOAT,
+		wire.RefDouble: descriptorpb.FieldDescriptorProto_TYPE_DOUBLE,
+		wire.RefString: descriptorpb.FieldDescriptorProto_TYPE_STRING,
+		wire.RefBytes:  descriptorpb.FieldDescriptorProto_TYPE_BYTES,
+		wire.RefEntity: descriptorpb.FieldDescriptorProto_TYPE_FIXED64,
+		wire.RefFixed:  descriptorpb.FieldDescriptorProto_TYPE_SFIXED64,
+		wire.RefStruct: descriptorpb.FieldDescriptorProto_TYPE_MESSAGE,
+	}
+
+	if typ, ok := types[ref.Kind]; ok {
+		field.Type = typ.Enum()
+	}
+
+	if ref.Kind == wire.RefStruct {
+		field.TypeName = new("." + pkg + "." + messageName(ref.Name))
+	}
 }
 
 // message returns an empty stock-protobuf message for the registered type with the given name.
 func (b *bound) message(t *testing.T, wireName string) *dynamicpb.Message {
 	t.Helper()
 
-	md := b.file.Messages().ByName(protoreflect.Name(wiregen.MessageName(wireName, b.pkg)))
+	md := b.file.Messages().ByName(protoreflect.Name(messageName(wireName)))
 	require.NotNil(t, md, "no message for %s", wireName)
 
 	return dynamicpb.NewMessage(md)
 }
 
 // stockRoundTrip decodes our bytes with protobuf-go and encodes them again its own way. Getting
-// the same bytes back shows that ours are a valid encoding of the emitted .proto and are in the
+// the same bytes back shows that ours are a valid encoding of the description and are in the
 // canonical form: fields in number order, zeros left out, repeated numbers packed, map entries
 // in key order.
 func (b *bound) stockRoundTrip(t *testing.T, wireName string, encoded []byte) *dynamicpb.Message {
@@ -299,19 +390,4 @@ func altValue(b []byte, fd protoreflect.FieldDescriptor, v protoreflect.Value) [
 	default:
 		panic(fmt.Sprintf("altValue: unexpected kind %s", fd.Kind()))
 	}
-}
-
-// schemaEntry returns the core's entry for a registered Go type.
-func (b *bound) schemaEntry(tb testing.TB, typ reflect.Type) *world.SchemaEntry {
-	tb.Helper()
-
-	for i := range b.entries {
-		if b.entries[i].Type == typ {
-			return &b.entries[i]
-		}
-	}
-
-	require.FailNow(tb, "not a registered type", typ.String())
-
-	return nil
 }

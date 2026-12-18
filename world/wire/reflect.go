@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/world"
 )
 
@@ -17,7 +16,7 @@ const (
 )
 
 // CorePkgPath returns the import path of the world package this build of the wire layer works
-// with. `world gen` recognises world.Entity, world.Component and the rest by it.
+// with. `world gen` recognises world.Entity and the registration functions by it.
 func CorePkgPath() string {
 	return reflect.TypeFor[world.Entity]().PkgPath()
 }
@@ -27,30 +26,25 @@ func FixedPkgPath() string {
 	return CorePkgPath() + fixedPkgSuffix
 }
 
-// ImmutablePkgPath returns the import path of the package that defines List and Map.
-func ImmutablePkgPath() string {
-	return reflect.TypeFor[immutable.Slice[int]]().PkgPath()
-}
-
 // Reflect derives the schema of a shard from the types it registered, as [world.World.Schema]
-// lists them. Signals are left out unless they are External: only those cross the shard's edge.
-func Reflect(entries []world.SchemaEntry) (Schema, error) {
-	schema, _, err := reflectDecls(entries, false)
+// lists them, and the names of the snapshotters it registered.
+func Reflect(entries []world.SchemaEntry, snapshotters ...string) (Schema, error) {
+	schema, _, err := reflectDecls(entries, snapshotters)
 	return schema, err
 }
 
 // reflectDecls describes the registered types and builds their schema. The returned declarations
-// are in the order of entries, with signals that are not External left out.
-func reflectDecls(entries []world.SchemaEntry, nameAnonymous bool) (Schema, []Decl, error) {
+// are in the order of entries, followed by the snapshotters.
+func reflectDecls(entries []world.SchemaEntry, snapshotters []string) (Schema, []Decl, error) {
 	d := newDescriber()
-	decls := make([]Decl, 0, len(entries))
+	decls := make([]Decl, 0, len(entries)+len(snapshotters))
 
 	for i := range entries {
 		entry := &entries[i]
 
-		kind, ok := entryKind(entry)
+		kind, ok := entryKind(entry.Kind)
 		if !ok {
-			continue
+			return Schema{}, nil, fmt.Errorf("%w: %s has kind %q", ErrSchema, entry.Name, entry.Kind)
 		}
 
 		if entry.Type == nil {
@@ -65,7 +59,11 @@ func reflectDecls(entries []world.SchemaEntry, nameAnonymous bool) (Schema, []De
 		})
 	}
 
-	schema, err := build(decls, nameAnonymous)
+	for _, name := range snapshotters {
+		decls = append(decls, Decl{Name: name, Kind: KindSnapshotter})
+	}
+
+	schema, err := Build(decls)
 	if err != nil {
 		return Schema{}, nil, err
 	}
@@ -73,30 +71,24 @@ func reflectDecls(entries []world.SchemaEntry, nameAnonymous bool) (Schema, []De
 	return schema, decls, nil
 }
 
-// entryKind maps a core kind to a schema kind, and reports false for an entry the schema omits.
-func entryKind(entry *world.SchemaEntry) (Kind, bool) {
-	switch entry.Kind {
-	case world.KindComponent:
-		return KindComponent, true
-	case world.KindSingleton:
-		return KindSingleton, true
-	case world.KindQueue:
-		return KindQueue, true
-	case world.KindOutbox:
-		return KindOutbox, true
-	case world.KindCommand:
-		return KindCommand, true
-	case world.KindEvent:
-		return KindEvent, true
-	case world.KindSignal:
-		return KindSignal, entry.External
+// entryKind maps a core kind to a schema kind.
+func entryKind(k world.Kind) (Kind, bool) {
+	switch kind := Kind(k); kind {
+	case KindTable, KindVar, KindTimers, KindOutbox, KindCommand, KindInput, KindEvent:
+		return kind, true
+	case KindSnapshotter, KindStruct:
 	}
 
 	return "", false
 }
 
 // entryVisibility maps a core visibility to a schema one. Build refuses one it does not know.
+// Only tables and vars have one.
 func entryVisibility(entry *world.SchemaEntry) Visibility {
+	if !Kind(entry.Kind).HasVisibility() {
+		return VisibilityPrivate
+	}
+
 	switch entry.Visibility {
 	case world.Private:
 		return VisibilityPrivate
@@ -138,7 +130,7 @@ func (d *describer) describe(t reflect.Type) *TypeDesc {
 		desc.PkgName, _, _ = strings.Cut(t.String(), ".")
 	}
 
-	// Entered before its parts are described: a struct may hold itself through a List or a Map.
+	// Entered before its parts are described: a struct may hold itself through a slice or a map.
 	d.seen[t] = desc
 
 	switch {
@@ -154,37 +146,22 @@ func (d *describer) describe(t reflect.Type) *TypeDesc {
 	case reflect.Array:
 		desc.Len = t.Len()
 		desc.Elem = d.describe(t.Elem())
+	case reflect.Slice:
+		desc.Elem = d.describe(t.Elem())
+	case reflect.Map:
+		desc.Key = d.describe(t.Key())
+		desc.Elem = d.describe(t.Elem())
 	case reflect.Struct:
-		d.describeStruct(desc, t)
+		desc.Fields = make([]FieldDesc, 0, t.NumField())
+		for f := range t.Fields() {
+			desc.Fields = append(desc.Fields, FieldDesc{
+				Name:     f.Name,
+				Exported: f.IsExported(),
+				Type:     d.describe(f.Type),
+				Offset:   f.Offset,
+			})
+		}
 	}
 
 	return desc
-}
-
-func (d *describer) describeStruct(desc *TypeDesc, t reflect.Type) {
-	// A List or Map is described by what it holds; its own name says nothing more.
-	if elem, ok := immutable.SliceElem(t); ok {
-		desc.Special, desc.PkgPath, desc.Name, desc.PkgName = SpecialList, "", "", ""
-		desc.Elem = d.describe(elem)
-
-		return
-	}
-
-	if key, value, ok := immutable.MapTypes(t); ok {
-		desc.Special, desc.PkgPath, desc.Name, desc.PkgName = SpecialMap, "", "", ""
-		desc.Key = d.describe(key)
-		desc.Elem = d.describe(value)
-
-		return
-	}
-
-	desc.Fields = make([]FieldDesc, 0, t.NumField())
-	for f := range t.Fields() {
-		desc.Fields = append(desc.Fields, FieldDesc{
-			Name:     f.Name,
-			Exported: f.IsExported(),
-			Type:     d.describe(f.Type),
-			Offset:   f.Offset,
-		})
-	}
 }

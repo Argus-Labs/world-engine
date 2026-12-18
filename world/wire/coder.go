@@ -10,10 +10,9 @@ import (
 
 // A coder encodes, decodes and compares values of one Go type through pointers. Coders are the
 // reflection-built codec: one is compiled per type when a catalog is bound, from the type's
-// description and the field numbers the lock pins. Scalars, strings, structs and arrays are then
-// read straight from memory; a List or a Map is walked with reflection, because pkg/immutable
-// gives no other way to walk a collection whose element type is not known at compile time.
-// Generated codecs exist so that hot paths need none of this.
+// description and the field numbers the lock pins. Scalars, strings, structs, arrays and slices
+// are read straight from memory; a map is walked with reflection. Generated codecs exist so that
+// hot paths need none of this.
 type coder struct {
 	kind coderKind
 	typ  reflect.Type
@@ -28,6 +27,9 @@ type coder struct {
 	key  *coder
 	// n is an array's length.
 	n int
+	// maps is set when the value holds a map outside any slice or map: in itself, in a struct
+	// field or in an array element. A decoder allocates each such map that the input left nil.
+	maps bool
 }
 
 type coderKind uint8
@@ -74,18 +76,18 @@ func (c *coder) packable() bool {
 	return false
 }
 
-// coderCompiler builds coders, one per struct wire name and one per other Go type.
+// coderCompiler builds coders from the types' descriptions and the lock, one per struct wire
+// name. The lock says which wire name each struct field holds, so the compiler walks the
+// description of a value and its type in the lock side by side.
 type coderCompiler struct {
 	lock    *Lock
 	structs map[string]*coder
-	others  map[reflect.Type]*coder
 }
 
 func newCoderCompiler(lock *Lock) *coderCompiler {
 	return &coderCompiler{
 		lock:    lock,
 		structs: make(map[string]*coder),
-		others:  make(map[reflect.Type]*coder),
 	}
 }
 
@@ -93,7 +95,7 @@ func newCoderCompiler(lock *Lock) *coderCompiler {
 // coded as a message whose one field holds the value.
 func (cc *coderCompiler) registered(decl Decl) (*coder, error) {
 	if isStruct(decl.Type) {
-		return cc.compile(decl.Type)
+		return cc.compileStruct(decl.Type, decl.Name)
 	}
 
 	locked, ok := cc.lock.Type(decl.Name)
@@ -106,53 +108,53 @@ func (cc *coderCompiler) registered(decl Decl) (*coder, error) {
 		return nil, fmt.Errorf("%w: %s.%s is not in the lock", ErrLockMismatch, decl.Name, valueField)
 	}
 
-	value, err := cc.compile(decl.Type)
+	value, err := cc.compile(decl.Type, field.Type)
 	if err != nil {
 		return nil, err
 	}
 
 	return &coder{
 		kind: coderStruct, typ: decl.Type.Go, size: decl.Type.Go.Size(), name: decl.Name,
-		fields: []coderField{{num: field.Number, name: valueField, c: value}},
+		fields: []coderField{{num: field.Number, name: valueField, c: value}}, maps: value.maps,
 	}, nil
 }
 
-func (cc *coderCompiler) compile(d *TypeDesc) (*coder, error) {
+// compile returns the coder of the type d, which the lock spells ref.
+func (cc *coderCompiler) compile(d *TypeDesc, ref TypeRef) (*coder, error) {
 	if d.Go == nil {
 		return nil, fmt.Errorf("%w: a type description has no Go type", ErrSchema)
 	}
 
-	if isStruct(d) {
-		return cc.compileStruct(d)
-	}
+	if ref.Kind == RefStruct {
+		if !isStruct(d) {
+			return nil, fmt.Errorf("%w: %s is not the struct %s", ErrLockMismatch, d.Go, ref.Name)
+		}
 
-	if c, ok := cc.others[d.Go]; ok {
-		return c, nil
+		return cc.compileStruct(d, ref.Name)
 	}
 
 	c := &coder{typ: d.Go, size: d.Go.Size()}
-	cc.others[d.Go] = c
 
-	if err := cc.fill(c, d); err != nil {
+	if err := cc.fill(c, d, ref); err != nil {
 		return nil, err
 	}
 
 	return c, nil
 }
 
-func (cc *coderCompiler) compileStruct(d *TypeDesc) (*coder, error) {
-	if c, ok := cc.structs[d.WireName]; ok {
+func (cc *coderCompiler) compileStruct(d *TypeDesc, name string) (*coder, error) {
+	if c, ok := cc.structs[name]; ok {
 		return c, nil
 	}
 
-	locked, ok := cc.lock.Type(d.WireName)
+	locked, ok := cc.lock.Type(name)
 	if !ok {
-		return nil, fmt.Errorf("%w: %s is not in the lock", ErrLockMismatch, d.WireName)
+		return nil, fmt.Errorf("%w: %s is not in the lock", ErrLockMismatch, name)
 	}
 
-	// Entered before its fields are compiled: a struct may hold itself through a List or a Map.
-	c := &coder{kind: coderStruct, typ: d.Go, size: d.Go.Size(), name: d.WireName}
-	cc.structs[d.WireName] = c
+	// Entered before its fields are compiled: a struct may hold itself through a slice or a map.
+	c := &coder{kind: coderStruct, typ: d.Go, size: d.Go.Size(), name: name}
+	cc.structs[name] = c
 
 	for i := range d.Fields {
 		f := &d.Fields[i]
@@ -162,14 +164,17 @@ func (cc *coderCompiler) compileStruct(d *TypeDesc) (*coder, error) {
 
 		pinned, pinnedOK := locked.Field(f.Name)
 		if !pinnedOK {
-			return nil, fmt.Errorf("%w: %s.%s is not in the lock", ErrLockMismatch, d.WireName, f.Name)
+			return nil, fmt.Errorf("%w: %s.%s is not in the lock", ErrLockMismatch, name, f.Name)
 		}
 
-		fc, err := cc.compile(f.Type)
+		fc, err := cc.compile(f.Type, pinned.Type)
 		if err != nil {
 			return nil, err
 		}
 
+		// A struct holds itself only through a slice or a map, which maps does not look into, so
+		// the coder of a field that is a struct or an array is complete here.
+		c.maps = c.maps || fc.maps
 		c.fields = append(c.fields, coderField{num: pinned.Number, off: f.Offset, name: f.Name, c: fc})
 	}
 
@@ -179,9 +184,7 @@ func (cc *coderCompiler) compileStruct(d *TypeDesc) (*coder, error) {
 }
 
 // fill sets the kind and parts of the coder of a type that is not a struct.
-func (cc *coderCompiler) fill(c *coder, d *TypeDesc) error {
-	var err error
-
+func (cc *coderCompiler) fill(c *coder, d *TypeDesc, ref TypeRef) error {
 	switch d.Special {
 	case SpecialEntity:
 		c.kind = coderEntity
@@ -189,37 +192,44 @@ func (cc *coderCompiler) fill(c *coder, d *TypeDesc) error {
 	case SpecialFixed:
 		c.kind = coderFixed
 		return nil
-	case SpecialList:
-		if d.Elem.IsPlainByte() {
+	case NotSpecial:
+	}
+
+	var err error
+
+	switch d.Kind { //nolint:exhaustive // scalars are handled below
+	case reflect.Slice:
+		if ref.Kind == RefBytes {
 			c.kind = coderByteList
 			return nil
 		}
 
 		c.kind = coderList
-		c.elem, err = cc.compile(d.Elem)
+		c.elem, err = cc.compileElem(d.Elem, ref.Elem)
 
 		return err
-	case SpecialMap:
-		c.kind = coderMap
-		if c.key, err = cc.compile(d.Key); err != nil {
-			return err
-		}
-
-		c.elem, err = cc.compile(d.Elem)
-
-		return err
-	case NotSpecial:
-	}
-
-	if d.Kind == reflect.Array {
+	case reflect.Array:
 		c.n = d.Len
-		if d.Elem.IsPlainByte() {
+		if ref.Kind == RefBytes {
 			c.kind = coderByteArray
 			return nil
 		}
 
 		c.kind = coderArray
-		c.elem, err = cc.compile(d.Elem)
+		if c.elem, err = cc.compileElem(d.Elem, ref.Elem); err != nil {
+			return err
+		}
+
+		c.maps = c.elem.maps
+
+		return nil
+	case reflect.Map:
+		c.kind, c.maps = coderMap, true
+		if c.key, err = cc.compileElem(d.Key, ref.Key); err != nil {
+			return err
+		}
+
+		c.elem, err = cc.compileElem(d.Elem, ref.Elem)
 
 		return err
 	}
@@ -227,6 +237,16 @@ func (cc *coderCompiler) fill(c *coder, d *TypeDesc) error {
 	c.kind, err = scalarCoderKind(d.Kind)
 
 	return err
+}
+
+// compileElem compiles the element, key or value type d of a collection, which the lock spells
+// ref.
+func (cc *coderCompiler) compileElem(d *TypeDesc, ref *TypeRef) (*coder, error) {
+	if ref == nil {
+		return nil, fmt.Errorf("%w: the lock has no element type for %s", ErrLockMismatch, d.Go)
+	}
+
+	return cc.compile(d, *ref)
 }
 
 func scalarCoderKind(k reflect.Kind) (coderKind, error) {

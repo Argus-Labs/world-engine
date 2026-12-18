@@ -71,7 +71,7 @@ func (l *Lock) descendsFrom(old *Lock) error {
 type lineage struct {
 	old, now *Lock
 	// same holds the pairs of type names already compared, or being compared: a type may hold
-	// itself through a List.
+	// itself through a slice or a map.
 	same map[[2]string]struct{}
 }
 

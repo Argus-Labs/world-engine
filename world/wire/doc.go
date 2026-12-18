@@ -1,24 +1,26 @@
 // Package wire is the wire layer of a World shard: the schema derived from a game's Go types,
-// the world.lock that pins its type IDs and field numbers, the codecs that turn rows, events
-// and commands into protobuf bytes, and the snapshot encoding of a whole shard state.
+// the world.lock that pins its type IDs and field numbers, and the codecs that turn table rows,
+// var values, timer and outbox messages, events, commands and inputs into protobuf bytes.
 //
 // # Schema and lock
 //
-// [Reflect] derives a [Schema] from the types a shard registered. The schema says what each type
-// looks like on the wire; it carries no numbers. Numbers live in world.lock, a checked-in text
-// file that `world gen` writes: every registered type gets a type ID and every field a field
-// number, and neither is ever reused. [Check] classifies the difference between a schema and a
-// lock. Adding a type or a field is compatible; removing or retyping one is breaking and raises
-// the lock's protocol epoch. The lock records the width of int8, int16, uint8 and uint16 fields,
-// which travel as sint32 and uint32: narrowing an integer is retyping it, and widening one within
-// its sign is compatible, since every value written before fits. No tool converts a lock written
-// before it recorded widths: such a lock spells those fields sint32 or uint32, and [Check] reads
-// them as narrowed, which is breaking.
+// [Reflect] derives a [Schema] from the types a shard registered, under the wire names it
+// registered them with, and from the names of its snapshotters. The schema says what each type
+// looks like on the wire; it carries no numbers. A struct that registered types hold is named by
+// where it is held, such as "player.State.Pos", never by its Go package or type name, so moving
+// Go code renames nothing. Numbers live in world.lock, a checked-in text file that `world gen`
+// writes: every registered type gets a type ID and every field a field number, and neither is
+// ever reused. [Check] classifies the difference between a schema and a lock. Adding a type or a
+// field is compatible; removing or retyping one is breaking and raises the lock's protocol epoch.
+// The lock records the width of int8, int16, uint8 and uint16 fields, which travel as sint32 and
+// uint32: narrowing an integer is retyping it, and widening one within its sign is compatible,
+// since every value written before fits.
 //
-// The lock also records the visibility of each component and singleton. Making one private is
-// breaking, since clients stop receiving it. No client receives a private type, or a struct only
-// private types hold, so a breaking change to one does not raise the epoch, and the .proto file
-// `world gen` writes for clients leaves those types out.
+// The lock also records the visibility of each table and var. Making one private is breaking,
+// since clients stop receiving it. No client receives a private table or var, a timer or outbox
+// message, an input or a snapshot section, or a struct only those hold, so a breaking change to
+// one does not raise the epoch, and the .proto file `world gen` writes for clients leaves those
+// types out.
 //
 // # Lineage
 //
@@ -35,47 +37,38 @@
 // history does not lead to what it pins, which is what merging two locks by hand produces; a lock
 // with no history at all starts a new one. [Lock.CheckLineage] tells whether a lock descends from
 // a released one: `world gen --check --released <git revision>` runs it in CI, so that a sibling
-// of a released lock does not ship. [Catalog.AcceptsClient] tells whether a shard can serve a
-// client generated from a lock with a given epoch and schema hash: the shard's own lock's, or an
+// of a released lock does not ship, and a host runs it on the lock a snapshot embeds before it
+// restores the snapshot. [Catalog.AcceptsClient] tells whether a shard can serve a client
+// generated from a lock with a given epoch and schema hash: the shard's own lock's, or an
 // ancestor's at the same epoch ([Lock.Accepted]), and never a sibling's.
 //
 // # Boot check
 //
 // A host calls [Bind] before it serves anything. Bind fails unless the schema of the running
-// shard and the embedded lock agree exactly, so a binary whose lock is stale cannot start. On
-// success it returns a [Catalog]: every registered type with its type ID and codec.
+// shard and the embedded lock agree exactly, so a binary whose lock is stale cannot start, and
+// unless every registered type has the codec `world gen` generated for it ([WithCodecs]); only
+// tests and tools opt into codecs built from reflection ([WithReflection], [ReflectCatalog]). On
+// success it returns a [Catalog]: every registered type with its type ID and codec. The host
+// binds [Catalog.Codecs] to the world, which then encodes with them.
 //
 // # Encoding
 //
 // A value is one proto3 message. FRAME.md in this directory gives the mapping from Go types and
 // the rules both codecs follow: zero-valued fields are not written, floats travel by their bits
-// with one canonical NaN, a List is a repeated field, a Map is a protobuf map written in key
-// order. There are two codecs and they produce the same bytes: one built from reflection when a
-// catalog is bound, for tests and tools, and one generated by `world gen`, which encodes and
-// compares without allocating. Decoding accepts any valid protobuf encoding of the message and
-// returns an error, never a panic, on anything else.
+// with one canonical NaN, a slice is a repeated field, a map is a protobuf map written in key
+// order. There are two codecs and they produce the same bytes: one built from reflection, for
+// tests and tools, and one generated by `world gen`. Decoding accepts any valid protobuf encoding
+// of the message and returns an error, never a panic, on anything else, and it allocates every
+// map the value holds, even one the bytes left out, so decoded state never holds a nil map.
 //
-// Equality is the core's: bit for bit, so +0 differs from -0, except that every NaN is one value.
-// Two values are equal exactly when they encode to the same bytes.
+// Equality is encoding equality: two values are equal exactly when they encode to the same
+// bytes. Floats compare bit for bit, so +0 differs from -0, except that every NaN is one value;
+// a nil slice or map equals an empty one.
 //
 // # Snapshots
 //
-// [EncodeState] writes a shard's whole state and [DecodeState] returns a source that
-// [world.World.Load] reads. The state is everything the shard's digest covers: the entity store
-// with each entity's owner, parent and spawn number, every table, singleton and queue, every
-// outbox's unacknowledged messages with their IDs and destinations, and whether the Init systems
-// are due. A snapshot names the schema hash of the lock it was written under,
-// and DecodeState refuses one whose hash is not the shard's. Tables are keyed by type ID and rows
-// by field number, so [DecodeStateFrom], given the lock an earlier version of the shard wrote a
-// snapshot under, still loads it: a new field is zero, a renamed one keeps its number, and a
-// removed one is dropped.
-//
-// # Messages to other shards
-//
-// The message type of a [world.Outbox] is a registered type of kind [KindOutbox]: it has a type
-// ID in the lock, a message in the game's .proto file and a codec in the [Catalog]. A host that
-// publishes what a tick posted finds the codec with [Catalog.ByType], from the schema entry of
-// each [world.OutboxMessage] in the ChangeSet, and encodes the body the message points at.
-// The acknowledgement the host later feeds back is not a registered type; [AppendOutboxAck] and
-// [DecodeOutboxAck] give it an encoding for whatever records the shard's inputs.
+// The world/snapshot package writes a shard's state with the catalog's codecs: rows by type ID
+// and field number, under the lock text the catalog carries ([Catalog.LockText]). A later build
+// whose lock descends from that one ([Lock.CheckLineage]) reads it with its own codecs: a field
+// added since is zero, a renamed one keeps its number, and a removed one is skipped.
 package wire

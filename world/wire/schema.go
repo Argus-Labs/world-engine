@@ -10,24 +10,30 @@ import (
 // ErrSchema reports a Go type the wire layer cannot describe.
 var ErrSchema = errors.New("wire: invalid schema")
 
-// Kind is the kind of a schema type.
+// Kind is the kind of a schema type. The kinds a world registers are spelled as [world.Kind]
+// spells them, so world.Kind(k) converts one.
 type Kind string
 
 // Kinds of schema type. All but KindStruct are registered with the shard and have a type ID.
 const (
-	KindComponent Kind = "component"
-	KindSingleton Kind = "singleton"
-	// KindQueue is a queue: its items are state, held in snapshots and never sent to clients.
-	KindQueue Kind = "queue"
-	// KindOutbox is the message type of an outbox. Messages posted and not yet acknowledged are
-	// state, held in snapshots; a host encodes a posted message with the type's codec to publish
-	// it to another shard. Clients never see one.
-	KindOutbox  Kind = "outbox"
+	// KindTable is the row type of a [world.Table]. Public and owner tables replicate.
+	KindTable Kind = "table"
+	// KindVar is the value type of a [world.Var]. Public vars replicate.
+	KindVar Kind = "var"
+	// KindTimers is the message type of a [world.Timers] store: server state, held in snapshots.
+	KindTimers Kind = "timers"
+	// KindOutbox is the message type of a [world.Outbox]. A host encodes what a tick sent with
+	// the type's codec to hand it to another shard, and durable posts are held in snapshots.
+	KindOutbox Kind = "outbox"
+	// KindCommand is a command players send.
 	KindCommand Kind = "command"
-	KindEvent   Kind = "event"
-	// KindSignal is an External signal: an input the host injects. Other signals never leave a
-	// tick and are not part of the schema.
-	KindSignal Kind = "signal"
+	// KindInput is an input that hosts, platform links and other shards send.
+	KindInput Kind = "input"
+	// KindEvent is an event a tick emits to clients.
+	KindEvent Kind = "event"
+	// KindSnapshotter is a custom snapshot section, registered with [world.RegisterSnapshotter].
+	// It has a type ID but no Go type and no fields: the section's format is its own, versioned.
+	KindSnapshotter Kind = "snapshotter"
 	// KindStruct is a struct type that registered types hold. It has no type ID.
 	KindStruct Kind = "struct"
 )
@@ -36,7 +42,7 @@ const (
 // type ID.
 func (k Kind) Registered() bool {
 	switch k {
-	case KindComponent, KindSingleton, KindQueue, KindOutbox, KindCommand, KindEvent, KindSignal:
+	case KindTable, KindVar, KindTimers, KindOutbox, KindCommand, KindInput, KindEvent, KindSnapshotter:
 		return true
 	case KindStruct:
 		return false
@@ -46,8 +52,7 @@ func (k Kind) Registered() bool {
 }
 
 func parseKind(s string) (Kind, bool) {
-	switch k := Kind(s); k {
-	case KindComponent, KindSingleton, KindQueue, KindOutbox, KindCommand, KindEvent, KindSignal, KindStruct:
+	if k := Kind(s); k.Registered() || k == KindStruct {
 		return k, true
 	}
 
@@ -68,7 +73,7 @@ const (
 	RefFloat
 	RefDouble
 	RefString
-	// RefBytes is a List[byte], or a [Len]byte when Len is not zero.
+	// RefBytes is a []byte, or a [Len]byte when Len is not zero.
 	RefBytes
 	RefEntity
 	RefFixed
@@ -414,7 +419,8 @@ func validIdent(s string) bool {
 	return true
 }
 
-// validWireName reports whether s is two or more identifiers joined by dots: "<module>.<Type>".
+// validWireName reports whether s is two or more identifiers joined by dots, such as
+// "player.State".
 func validWireName(s string) bool {
 	parts := strings.Split(s, ".")
 	if len(parts) < 2 {
@@ -430,7 +436,7 @@ func validWireName(s string) bool {
 	return true
 }
 
-// SplitName splits a wire name into its prefix, which is the module or package, and the type name.
+// SplitName splits a wire name at its last dot: "player.State" into "player" and "State".
 func SplitName(name string) (string, string) {
 	before, after, ok := strings.CutLast(name, ".")
 	if !ok {
@@ -458,11 +464,12 @@ type Reserved struct {
 
 // Type is one message of the schema: a registered type, or a struct that registered types hold.
 type Type struct {
-	// Name is the wire name: "<module>.<TypeName>" for a registered type, "<package>.<TypeName>"
-	// for a struct.
+	// Name is the wire name: the name a registered type was registered under, such as
+	// "player.State", and for a struct that registered types hold, the name of the type that
+	// holds it and the field it is in, such as "player.State.Pos". See [Build].
 	Name string
 	Kind Kind
-	// Visibility is that of a component or singleton. It is zero for every other kind.
+	// Visibility is that of a table or var. It is zero for every other kind.
 	Visibility Visibility
 	// ID is the type ID. It is zero for a struct, and in a schema that no lock has numbered.
 	ID uint32

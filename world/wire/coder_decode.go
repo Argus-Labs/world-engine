@@ -3,8 +3,6 @@ package wire
 import (
 	"reflect"
 	"unsafe"
-
-	"github.com/argus-labs/world-engine/world"
 )
 
 // collState is what a decoder keeps for one list or array while the message holding it is read:
@@ -50,6 +48,37 @@ func (c *coder) decodeBody(r *Reader, p unsafe.Pointer) {
 		f := &c.fields[i]
 		f.c.finish(r, unsafe.Add(p, f.off), &states[i])
 	}
+
+	c.fillMaps(p)
+}
+
+// fillMaps allocates every map of the value at p that is nil: the value itself when it is a map,
+// and the maps its struct fields and array elements hold, however deep. Decoded state never holds
+// a nil map, so that a write to one after a restore cannot panic. Maps in slices and in other maps
+// are left to the decoding of each element.
+func (c *coder) fillMaps(p unsafe.Pointer) {
+	if !c.maps {
+		return
+	}
+
+	switch c.kind {
+	case coderMap:
+		// A map value is one pointer, nil for a nil map.
+		if *(*unsafe.Pointer)(p) == nil {
+			reflect.NewAt(c.typ, p).Elem().Set(reflect.MakeMap(c.typ))
+		}
+	case coderStruct:
+		for i := range c.fields {
+			f := &c.fields[i]
+			f.c.fillMaps(unsafe.Add(p, f.off))
+		}
+	case coderArray:
+		for i := range c.n {
+			c.elem.fillMaps(unsafe.Add(p, uintptr(i)*c.elem.size))
+		}
+	case coderBool, coderSint, coderUint, coderFloat32, coderFloat64, coderString, coderEntity, coderFixed,
+		coderList, coderByteList, coderByteArray:
+	}
 }
 
 func (c *coder) fieldIndex(num uint32) int {
@@ -83,7 +112,8 @@ func (c *coder) read(r *Reader, p unsafe.Pointer, st *collState) {
 	case coderFixed:
 		*(*int64)(p) = ReadSfixed64[int64](r)
 	case coderByteList:
-		*(*world.List[byte])(p) = world.ListOf(r.Bytes()...)
+		// The last occurrence of a bytes field wins, as protobuf has it. Empty is nil.
+		*(*[]byte)(p) = append([]byte(nil), r.Bytes()...)
 	case coderByteArray:
 		ReadByteArray(r, unsafe.Slice((*byte)(p), c.n))
 	case coderStruct:
@@ -125,6 +155,8 @@ func (c *coder) readPacked(r *Reader, p unsafe.Pointer) {
 func (c *coder) readElem(r *Reader, p unsafe.Pointer) {
 	if !c.collection() {
 		c.read(r, p, nil)
+		c.fillMaps(p)
+
 		return
 	}
 
@@ -141,6 +173,7 @@ func (c *coder) readElem(r *Reader, p unsafe.Pointer) {
 	}
 
 	c.finish(&wrapper, p, &st)
+	c.fillMaps(p)
 	r.Fail(wrapper.Err())
 }
 
@@ -167,7 +200,7 @@ func (c *coder) readElems(r *Reader, one func(r *Reader, packed bool)) {
 
 func (c *coder) readList(r *Reader, st *collState) {
 	if !st.items.IsValid() {
-		st.items = reflect.MakeSlice(reflect.SliceOf(c.elem.typ), 0, 0)
+		st.items = reflect.MakeSlice(c.typ, 0, 0)
 	}
 
 	c.readElems(r, func(r *Reader, packed bool) {
@@ -235,8 +268,16 @@ func (c *coder) readMapEntry(r *Reader, p unsafe.Pointer) {
 		return
 	}
 
+	// An entry with no value field holds the zero value, whose maps are allocated all the same.
+	c.elem.fillMaps(value.UnsafePointer())
+
+	m := reflect.NewAt(c.typ, p).Elem()
+	if m.IsNil() {
+		m.Set(reflect.MakeMap(c.typ))
+	}
+
 	// A key that repeats replaces the entry, as protobuf has it.
-	reflect.NewAt(c.typ, p).MethodByName(methodSet).Call([]reflect.Value{key.Elem(), value.Elem()})
+	m.SetMapIndex(key.Elem(), value.Elem())
 }
 
 // finish completes a list or array once the message holding it has been read.
@@ -244,7 +285,8 @@ func (c *coder) finish(r *Reader, p unsafe.Pointer, st *collState) {
 	switch c.kind {
 	case coderList:
 		if st.items.IsValid() && st.items.Len() > 0 && r.Err() == nil {
-			reflect.NewAt(c.typ, p).MethodByName(methodAppend).CallSlice([]reflect.Value{st.items})
+			dst := reflect.NewAt(c.typ, p).Elem()
+			dst.Set(reflect.AppendSlice(dst, st.items))
 		}
 	case coderArray:
 		r.ArrayDone(st.count, c.n)
