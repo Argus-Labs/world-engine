@@ -27,6 +27,7 @@ const (
 // Reply is the per-command outcome returned in [TickResult.Replies].
 type Reply struct {
 	Sender  Identity
+	ConnID  uint64
 	Seq     uint64
 	Code    ReplyCode
 	Message string
@@ -40,6 +41,8 @@ func (r Reply) OK() bool { return r.Code == ReplyOK }
 type InputItem struct {
 	// Sender is the authenticated player identity for player commands, or HostIdentity for host inputs.
 	Sender Identity
+	// ConnID identifies the specific connection that sent this command (0 for non-session callers).
+	ConnID uint64
 	// Seq is the per-connection sequence number for player commands (0 for host inputs).
 	Seq uint64
 	// TypeID is the wire TypeID (optional when Body is supplied directly in tests/HostLink).
@@ -61,18 +64,24 @@ type EmittedEvent struct {
 }
 
 // Cmd is one player command yielded by [Command.All]. The first rejection or failure verdict is
-// final; later Reject/Fail calls on the same Cmd are ignored.
+// final; later Reject/Fail calls on the same Cmd (or after the tick completes) are ignored.
 type Cmd[T any] struct {
 	Sender Identity
 	Seq    uint64
 	Body   T
 
+	w     *World
+	tick  TickNum
 	reply *Reply
+}
+
+func (c Cmd[T]) canVerdict() bool {
+	return c.reply != nil && c.w != nil && c.w.writable && c.w.tick == c.tick && c.reply.Code == ReplyOK
 }
 
 // Reject rejects the command with a player-visible message. Only the first verdict takes effect.
 func (c Cmd[T]) Reject(msg string) {
-	if c.reply.Code != ReplyOK {
+	if !c.canVerdict() {
 		return
 	}
 
@@ -82,7 +91,7 @@ func (c Cmd[T]) Reject(msg string) {
 
 // Fail rejects the command with a redacted internal error (logged on the server; never leaked raw).
 func (c Cmd[T]) Fail(err error) {
-	if err == nil || c.reply.Code != ReplyOK {
+	if err == nil || !c.canVerdict() {
 		return
 	}
 
@@ -99,6 +108,7 @@ type Command[T any] struct {
 // NewCommand registers a player command type under explicit wireName.
 func NewCommand[T any](reg *Registry, wireName string) Command[T] {
 	vt := reflect.TypeFor[T]()
+	reg.checkCommandType(wireName, vt)
 	vc, tid := reg.registerType(wireName, msgpack.KindCommand, vt)
 
 	q := &cmdQueue[T]{
@@ -118,15 +128,16 @@ func NewCommand[T any](reg *Registry, wireName string) Command[T] {
 // TypeID returns the wire TypeID of this command.
 func (c Command[T]) TypeID() uint32 { return c.q.typeID }
 
-// All iterates over all commands of type T admitted for the current tick and marks the command type
-// as handled so unrejected commands receive [ReplyOK].
+// All iterates over all commands of type T admitted for the current tick and marks each yielded
+// command as handled so unrejected yielded commands receive [ReplyOK]. Commands skipped via early
+// break remain unhandled and receive [ReplyUnhandled].
 func (c Command[T]) All(ctx *Context) iter.Seq[Cmd[T]] {
 	_ = ctx
 	q := c.q
-	q.visited = true
 
 	return func(yield func(Cmd[T]) bool) {
 		for i := range q.items {
+			q.visited[i] = true
 			if !yield(q.items[i]) {
 				return
 			}
@@ -138,7 +149,7 @@ type cmdQueueInternal interface {
 	Name() string
 	TypeID() uint32
 	Coder() *msgpack.Coder
-	enqueue(item InputItem, reply *Reply) bool
+	enqueue(item InputItem, reply *Reply, w *World, tick TickNum) bool
 	finalizeUnhandled()
 	clear()
 }
@@ -149,14 +160,14 @@ type cmdQueue[T any] struct {
 	coder   *msgpack.Coder
 	typ     reflect.Type
 	items   []Cmd[T]
-	visited bool
+	visited []bool
 }
 
 func (q *cmdQueue[T]) Name() string          { return q.name }
 func (q *cmdQueue[T]) TypeID() uint32        { return q.typeID }
 func (q *cmdQueue[T]) Coder() *msgpack.Coder { return q.coder }
 
-func (q *cmdQueue[T]) enqueue(item InputItem, reply *Reply) bool {
+func (q *cmdQueue[T]) enqueue(item InputItem, reply *Reply, w *World, tick TickNum) bool {
 	var body T
 
 	switch v := item.Body.(type) {
@@ -176,19 +187,18 @@ func (q *cmdQueue[T]) enqueue(item InputItem, reply *Reply) bool {
 		Sender: item.Sender,
 		Seq:    item.Seq,
 		Body:   body,
+		w:      w,
+		tick:   tick,
 		reply:  reply,
 	})
+	q.visited = append(q.visited, false)
 
 	return true
 }
 
 func (q *cmdQueue[T]) finalizeUnhandled() {
-	if q.visited {
-		return
-	}
-
 	for i := range q.items {
-		if q.items[i].reply.Code == ReplyOK {
+		if !q.visited[i] && q.items[i].reply.Code == ReplyOK {
 			q.items[i].reply.Code = ReplyUnhandled
 			q.items[i].reply.Message = "command unhandled"
 		}
@@ -198,7 +208,8 @@ func (q *cmdQueue[T]) finalizeUnhandled() {
 func (q *cmdQueue[T]) clear() {
 	clear(q.items)
 	q.items = q.items[:0]
-	q.visited = false
+	clear(q.visited)
+	q.visited = q.visited[:0]
 }
 
 // Input is a handle to a registered host/platform input type. Host inputs are exempt from player
@@ -212,6 +223,7 @@ type Input[T any] struct {
 // schemas or client schema hashes, and may hold any Go type (including types with unexported fields).
 func NewInput[T any](reg *Registry, wireName string) Input[T] {
 	vt := reflect.TypeFor[T]()
+	reg.checkInputRegistration(wireName, vt)
 	tid := msgpack.TypeID(wireName)
 
 	q := &inputQueue[T]{

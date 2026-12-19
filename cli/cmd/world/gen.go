@@ -12,17 +12,18 @@ import (
 )
 
 type genOptions struct {
-	pkg         string
-	dir         string
-	binary      string
-	from        string
-	schemaPath  string
-	tsOut       string
-	csOut       string
-	csNamespace string
-	csClass     string
-	breaking    bool
-	check       bool
+	pkg           string
+	dir           string
+	binary        string
+	from          string
+	schemaPath    string
+	tsOut         string
+	csOut         string
+	csNamespace   string
+	csClass       string
+	breaking      bool
+	check         bool
+	recordRelease bool
 }
 
 func runGen(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -41,8 +42,24 @@ func runGen(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	fs.StringVar(&opts.csClass, "cs-class", "Game", "C# class prefix for generated bindings")
 	fs.BoolVar(&opts.breaking, "breaking", false, "allow breaking schema changes (resets acceptedHashes)")
 	fs.BoolVar(&opts.check, "check", false, "fail if schema.json or generated outputs are out of date")
+	fs.BoolVar(
+		&opts.recordRelease,
+		"record-release",
+		false,
+		"pin current schemaHash in releasedHashes so dev saves never evict it",
+	)
 
 	if err := fs.Parse(args); err != nil {
+		return errUsage
+	}
+
+	if fs.NArg() > 0 {
+		fmt.Fprintf(
+			stderr,
+			"world gen: unexpected positional arguments %v (use --pkg <path> before flags)\n",
+			fs.Args(),
+		)
+
 		return errUsage
 	}
 
@@ -56,7 +73,11 @@ func executeGen(ctx context.Context, opts genOptions, stdout io.Writer) error {
 	}
 
 	if opts.schemaPath != "" {
-		merged, changed, syncErr := gen.SyncSchema(opts.schemaPath, schema, opts.breaking, opts.check)
+		merged, changed, syncErr := gen.SyncSchemaWithOptions(opts.schemaPath, schema, gen.SyncSchemaOptions{
+			Breaking:      opts.breaking,
+			CheckOnly:     opts.check,
+			RecordRelease: opts.recordRelease,
+		})
 		if syncErr != nil {
 			return syncErr
 		}

@@ -138,13 +138,19 @@ func (f *cliFlags) toOptions(base []Option, log zerolog.Logger) ([]Option, error
 		merged = append(merged, WithSchemaJSON(raw))
 	}
 
-	if !f.devMode && f.authURL != "" && f.gameID != "" {
-		auth, err := session.NewArgusAuthenticator(f.authURL, f.gameID, log)
-		if err != nil {
-			return nil, fmt.Errorf("init argus auth: %w", err)
+	if !f.devMode {
+		if (f.authURL != "") != (f.gameID != "") {
+			return nil, fmt.Errorf("both --auth-url and --game-id are required when configuring Argus auth")
 		}
 
-		merged = append(merged, WithAuth(auth))
+		if f.authURL != "" && f.gameID != "" {
+			auth, err := session.NewArgusAuthenticator(f.authURL, f.gameID, log)
+			if err != nil {
+				return nil, fmt.Errorf("init argus auth: %w", err)
+			}
+
+			merged = append(merged, WithAuth(auth))
+		}
 	}
 
 	return merged, nil

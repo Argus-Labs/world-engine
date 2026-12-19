@@ -347,7 +347,8 @@ func (w *World) EncodeEngineState(wOut io.Writer) error {
 
 // DecodeEngineState restores the engine-owned snapshot section from raw bytes, then runs
 // [Registry.OnRestore] hooks and [Restorer.OnRestore]. If userRestore is non-nil it runs after
-// engine state is loaded and before OnRestore hooks.
+// engine state is loaded and before OnRestore hooks. On any failure or panic, engine stores and
+// metadata are reset back to a clean uninitialized state so a half-restored world never runs.
 func (w *World) DecodeEngineState(raw []byte, userRestore func() error) error {
 	r := msgpack.NewReader(raw)
 
@@ -370,6 +371,13 @@ func (w *World) DecodeEngineState(raw []byte, userRestore func() error) error {
 	if err != nil {
 		return fmt.Errorf("%w: initPending: %w", ErrCorruptSnapshot, err)
 	}
+
+	committed := false
+	defer func() {
+		if !committed {
+			w.resetFreshEngineState()
+		}
+	}()
 
 	if err := decodeSnapshotSections(&r, "syncMaps", w.syncMaps); err != nil {
 		return err
@@ -399,7 +407,28 @@ func (w *World) DecodeEngineState(raw []byte, userRestore func() error) error {
 		w.captureAudit()
 	}
 
+	committed = true
+
 	return nil
+}
+
+func (w *World) resetFreshEngineState() {
+	for _, m := range w.syncMaps {
+		m.reset()
+	}
+
+	for _, v := range w.syncVars {
+		v.reset()
+		v.commit()
+	}
+
+	for _, p := range w.syncPlayers {
+		p.reset()
+	}
+
+	w.tick = 0
+	w.nextID = 0
+	w.initPending = true
 }
 
 // Close closes the world and calls [Closer.Close] if the root Game implements it.
@@ -451,13 +480,14 @@ func (w *World) admitInputs(items []InputItem) {
 
 		w.replies = append(w.replies, Reply{
 			Sender: item.Sender,
+			ConnID: item.ConnID,
 			Seq:    item.Seq,
 			Code:   ReplyOK,
 		})
 		reply := &w.replies[len(w.replies)-1]
 
 		q := w.lookupCommand(item)
-		if q == nil || !q.enqueue(item, reply) {
+		if q == nil || !q.enqueue(item, reply, w, w.tick) {
 			reply.Code = ReplyBadRequest
 			reply.Message = "unknown or invalid command"
 		}
@@ -479,9 +509,16 @@ func (w *World) admitHostInput(item InputItem) {
 		q = w.inputByType[t]
 	}
 
-	if q != nil {
-		q.enqueue(item.Body)
+	if q == nil {
+		w.log.Warn("world: unregistered host input dropped",
+			"type_id", item.TypeID,
+			"go_type", fmt.Sprintf("%T", item.Body),
+		)
+
+		return
 	}
+
+	q.enqueue(item.Body)
 }
 
 func (w *World) lookupCommand(item InputItem) cmdQueueInternal {

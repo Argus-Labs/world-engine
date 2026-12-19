@@ -73,12 +73,20 @@ export class WebSocketTransport implements Transport {
   close(code?: number, reason?: string): void {
     const ws = this.ws;
     if (!ws) return;
-    this.detach();
+    this.ws = undefined;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.onerror = null;
     if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) {
-      if (code !== undefined && (code === 1000 || (code >= 3000 && code <= 4999))) {
-        ws.close(code, reason);
-      } else {
-        ws.close();
+      try {
+        if (code !== undefined && (code === 1000 || (code >= 3000 && code <= 4999))) {
+          ws.close(code, reason);
+        } else {
+          ws.close();
+        }
+      } catch {
+        // Ignore close errors while tearing down socket.
       }
     }
   }

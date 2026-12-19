@@ -110,12 +110,12 @@ func (s *syncVarStore[T]) reset() {
 
 	s.val = zero
 	s.coder.InitMaps(unsafe.Pointer(&s.val))
-	s.dirty = false
+	s.dirty = true
 	s.audit = nil
 }
 
 func (s *syncVarStore[T]) snapshotAudit(buf []byte) ([]byte, error) {
-	if !s.coder.HasRefFields() || s.audit == nil || s.dirty {
+	if s.audit == nil || s.dirty {
 		return buf, nil
 	}
 
@@ -128,9 +128,5 @@ func (s *syncVarStore[T]) snapshotAudit(buf []byte) ([]byte, error) {
 }
 
 func (s *syncVarStore[T]) captureAudit() {
-	if !s.coder.HasRefFields() {
-		return
-	}
-
 	s.audit = s.coder.Append(nil, unsafe.Pointer(&s.val))
 }

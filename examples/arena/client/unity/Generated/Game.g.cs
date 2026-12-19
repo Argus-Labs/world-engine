@@ -59,6 +59,8 @@ namespace Shard.Game
 
     public static class GameWire
     {
+        public static GameJoin DefaultGameJoin() => default;
+
         public static GameJoin ReadGameJoin(ref MsgPackReader r)
         {
             int _len = r.ReadArrayHeader();
@@ -70,6 +72,8 @@ namespace Shard.Game
         {
             w.WriteArrayHeader(0);
         }
+
+        public static GameLocal DefaultGameLocal() => new GameLocal(default, default);
 
         public static GameLocal ReadGameLocal(ref MsgPackReader r)
         {
@@ -95,6 +99,8 @@ namespace Shard.Game
             w.WriteInt64(v.Side);
         }
 
+        public static GameMove DefaultGameMove() => new GameMove(default);
+
         public static GameMove ReadGameMove(ref MsgPackReader r)
         {
             int _len = r.ReadArrayHeader();
@@ -113,6 +119,8 @@ namespace Shard.Game
             w.WriteInt64(v.Direction);
         }
 
+        public static GamePrize DefaultGamePrize() => new GamePrize(default);
+
         public static GamePrize ReadGamePrize(ref MsgPackReader r)
         {
             int _len = r.ReadArrayHeader();
@@ -130,6 +138,8 @@ namespace Shard.Game
             w.WriteArrayHeader(1);
             w.WriteInt64(v.Winner);
         }
+
+        public static GameRacer DefaultGameRacer() => new GameRacer(default, default);
 
         public static GameRacer ReadGameRacer(ref MsgPackReader r)
         {

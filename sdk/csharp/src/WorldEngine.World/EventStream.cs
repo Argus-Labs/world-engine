@@ -5,7 +5,7 @@ namespace WorldEngine.World
     internal interface IEventDispatcher
     {
         ITypeDescriptor Descriptor { get; }
-        void Dispatch(ReadOnlySpan<byte> payload, ulong tick);
+        void Dispatch(ReadOnlySpan<byte> payload, ulong tick, Action<Exception>? onError);
     }
 
     /// <summary>
@@ -28,7 +28,7 @@ namespace WorldEngine.World
         /// <summary>Raised in exact server emission order with the decoded event and tick number.</summary>
         public event Action<T, ulong>? Received;
 
-        void IEventDispatcher.Dispatch(ReadOnlySpan<byte> payload, ulong tick)
+        void IEventDispatcher.Dispatch(ReadOnlySpan<byte> payload, ulong tick, Action<Exception>? onError)
         {
             Action<T, ulong>? handlers = Received;
             if (handlers == null)
@@ -38,7 +38,14 @@ namespace WorldEngine.World
 
             var reader = new MsgPackReader(payload);
             T value = _type.ReadValue(ref reader);
-            handlers(value, tick);
+            try
+            {
+                handlers(value, tick);
+            }
+            catch (Exception ex)
+            {
+                onError?.Invoke(ex);
+            }
         }
     }
 }

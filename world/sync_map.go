@@ -431,7 +431,7 @@ func (s *syncMapStore[K, V]) reset() {
 }
 
 func (s *syncMapStore[K, V]) snapshotAudit(buf []byte) ([]byte, error) {
-	if !s.valCoder.HasRefFields() || s.audit == nil {
+	if s.audit == nil {
 		return buf, nil
 	}
 
@@ -457,10 +457,6 @@ func (s *syncMapStore[K, V]) snapshotAudit(buf []byte) ([]byte, error) {
 }
 
 func (s *syncMapStore[K, V]) captureAudit() {
-	if !s.valCoder.HasRefFields() {
-		return
-	}
-
 	if s.audit == nil {
 		s.audit = make(map[K][]byte, s.live)
 	} else {

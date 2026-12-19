@@ -201,6 +201,36 @@ func zeroField(c *Coder, ptr unsafe.Pointer) {
 	}
 }
 
+const (
+	// maxInitialSliceBytes bounds upfront slice allocation during decode so a small hostile
+	// payload with many 1-byte tolerant elements cannot amplify memory before elements decode.
+	maxInitialSliceBytes = 64 << 10
+	maxInitialSliceElems = 4096
+	maxInitialMapCap     = 1024
+)
+
+func initialSliceCap(n int, elemSize uintptr) int {
+	if n <= 0 {
+		return 0
+	}
+
+	limit := maxInitialSliceElems
+
+	if elemSize > 0 {
+		byBytes := max(int(maxInitialSliceBytes/elemSize), 1)
+
+		if byBytes < limit {
+			limit = byBytes
+		}
+	}
+
+	if n < limit {
+		return n
+	}
+
+	return limit
+}
+
 func (c *Coder) decodeSlice(r *Reader, ptr unsafe.Pointer) error {
 	n, err := r.ReadArrayLen()
 	if err != nil {
@@ -213,17 +243,26 @@ func (c *Coder) decodeSlice(r *Reader, ptr unsafe.Pointer) error {
 		return nil
 	}
 
-	s := reflect.MakeSlice(c.typ, n, n)
-	base := s.UnsafePointer()
+	initCap := initialSliceCap(n, c.elem.size)
+	s := reflect.MakeSlice(c.typ, initCap, initCap)
 	elemSize := c.elem.size
 
 	for i := range n {
+		if i == s.Len() {
+			nextCap := min(s.Cap()*2, n)
+
+			grown := reflect.MakeSlice(c.typ, nextCap, nextCap)
+			reflect.Copy(grown, s)
+			s = grown
+		}
+
+		base := s.UnsafePointer()
 		if err := c.elem.decodePtr(r, unsafe.Add(base, uintptr(i)*elemSize)); err != nil {
 			return err
 		}
 	}
 
-	sv.Set(s)
+	sv.Set(s.Slice(0, n))
 
 	return nil
 }
@@ -263,7 +302,7 @@ func (c *Coder) decodeMap(r *Reader, ptr unsafe.Pointer) error {
 	}
 
 	mv := reflect.NewAt(c.typ, ptr).Elem()
-	m := reflect.MakeMapWithSize(c.typ, n)
+	m := reflect.MakeMapWithSize(c.typ, min(n, maxInitialMapCap))
 	kv := reflect.New(c.typ.Key()).Elem()
 	vv := reflect.New(c.typ.Elem()).Elem()
 	kptr := kv.Addr().UnsafePointer()

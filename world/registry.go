@@ -12,6 +12,10 @@ type Registry struct {
 	w               *World
 	regs            []msgpack.Registration
 	nestedOverrides map[reflect.Type]string
+	seenWireNames   map[string]bool
+	seenInputNames  map[string]bool
+	seenCmdTypes    map[reflect.Type]string
+	seenInputTypes  map[reflect.Type]string
 	err             error
 }
 
@@ -53,9 +57,71 @@ func (r *Registry) fail(err error) {
 	}
 }
 
+func (r *Registry) checkWireName(name string, kind msgpack.Kind) {
+	if name == "" {
+		r.fail(fmt.Errorf("world: register %s: empty wire name", kind))
+		return
+	}
+
+	if r.seenWireNames == nil {
+		r.seenWireNames = make(map[string]bool)
+	}
+
+	if r.seenWireNames[name] {
+		r.fail(fmt.Errorf("world: register %s %q: %w", kind, name, msgpack.ErrDuplicateName))
+		return
+	}
+
+	r.seenWireNames[name] = true
+}
+
+func (r *Registry) checkCommandType(name string, vt reflect.Type) {
+	if r.seenCmdTypes == nil {
+		r.seenCmdTypes = make(map[reflect.Type]string)
+	}
+
+	if prev, exists := r.seenCmdTypes[vt]; exists {
+		r.fail(fmt.Errorf("world: register command %q: Go type %s already registered as %q", name, vt, prev))
+		return
+	}
+
+	r.seenCmdTypes[vt] = name
+}
+
+func (r *Registry) checkInputRegistration(name string, vt reflect.Type) {
+	if name == "" {
+		r.fail(fmt.Errorf("world: register input: empty wire name"))
+		return
+	}
+
+	if r.seenInputNames == nil {
+		r.seenInputNames = make(map[string]bool)
+	}
+
+	if r.seenInputNames[name] {
+		r.fail(fmt.Errorf("world: register input %q: %w", name, msgpack.ErrDuplicateName))
+		return
+	}
+
+	r.seenInputNames[name] = true
+
+	if r.seenInputTypes == nil {
+		r.seenInputTypes = make(map[reflect.Type]string)
+	}
+
+	if prev, exists := r.seenInputTypes[vt]; exists {
+		r.fail(fmt.Errorf("world: register input %q: Go type %s already registered as %q", name, vt, prev))
+		return
+	}
+
+	r.seenInputTypes[vt] = name
+}
+
 func (r *Registry) registerType(
 	name string, kind msgpack.Kind, vt reflect.Type,
 ) (*msgpack.Coder, uint32) {
+	r.checkWireName(name, kind)
+
 	vc, err := msgpack.Compile(vt)
 	if err != nil {
 		r.fail(fmt.Errorf("world: register %s %q: %w", kind, name, err))
@@ -74,6 +140,8 @@ func (r *Registry) registerType(
 func (r *Registry) registerSyncMap(
 	name string, kt, vt reflect.Type,
 ) (*msgpack.Coder, *msgpack.Coder, uint32) {
+	r.checkWireName(name, msgpack.KindSyncMap)
+
 	kc, err := msgpack.Compile(kt)
 	if err != nil {
 		r.fail(fmt.Errorf("world: register sync_map %q key: %w", name, err))

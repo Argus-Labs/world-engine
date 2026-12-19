@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
+	"github.com/argus-labs/world-engine/world"
 )
 
 // sync brings the Box2D world up to date with the tables: it gives a body to every entity that
@@ -47,8 +48,10 @@ func (s *Space) sync(log *slog.Logger) {
 			continue
 		}
 
-		if e.update(b, &en, log) && s.hasPublicTransforms {
-			s.publicTransforms.Set(entity, b.transform)
+		if e.update(b, &en, log) {
+			s.publishTransform(entity, b.transform)
+		} else if !b.live {
+			s.unpublishTransform(entity)
 		}
 	}
 
@@ -60,8 +63,22 @@ func (s *Space) sync(log *slog.Logger) {
 			continue
 		}
 
+		entity := b.entity
 		e.destroyBody(b)
 		e.untrack(b)
+		s.unpublishTransform(entity)
+	}
+}
+
+func (s *Space) publishTransform(entity world.ID, tr Transform2D) {
+	if s.hasPublicTransforms {
+		s.publicTransforms.Set(entity, tr)
+	}
+}
+
+func (s *Space) unpublishTransform(entity world.ID) {
+	if s.hasPublicTransforms && s.publicTransforms.Has(entity) {
+		s.publicTransforms.Delete(entity)
 	}
 }
 

@@ -27,21 +27,24 @@ const (
 	defaultDevAdminAddr     = "127.0.0.1:8081"
 	defaultProdAdminAddr    = ":8081"
 	defaultSnapshotInterval = 30 * time.Second
-	defaultShutdownBudget   = 5 * time.Second
+	sessionShutdownBudget   = 2 * time.Second
+	snapshotShutdownBudget  = 5 * time.Second
+	hostLinkShutdownBudget  = 3 * time.Second
 	maxDebugBodyBytes       = 1 << 20
 )
 
 // Server hosts one Slim v4 shard with public WebSocket + health probes and a private admin API.
 type Server struct {
-	opts       Options
-	w          *world.World
-	schema     *msgpack.Schema
-	schemaJSON []byte
-	builder    *worldsync.Builder
-	sessions   *session.Server
-	hostLink   HostLink
-	snapWriter *snapshot.Writer
-	startedAt  time.Time
+	opts            Options
+	w               *world.World
+	schema          *msgpack.Schema
+	schemaJSON      []byte
+	builder         *worldsync.Builder
+	sessions        *session.Server
+	hostLink        HostLink
+	snapWriter      *snapshot.Writer
+	lastDurableTick world.TickNum
+	startedAt       time.Time
 
 	publicLn   net.Listener
 	adminLn    net.Listener
@@ -63,7 +66,10 @@ type debugCmdCall struct {
 // New boots a Slim v4 [Server] from factory and opts. Call [Server.Serve] to run the tick loop
 // and HTTP listeners, or [Server.Close] to release listeners without serving.
 func New(factory world.Factory, opts ...Option) (*Server, error) {
-	cfg := applyDefaults(opts)
+	cfg, err := applyDefaults(opts)
+	if err != nil {
+		return nil, err
+	}
 
 	w, err := world.New(factory, world.Options{
 		TickRate: cfg.TickRate,
@@ -79,7 +85,14 @@ func New(factory world.Factory, opts ...Option) (*Server, error) {
 		return nil, err
 	}
 
-	restoreIfEnabled(w, cfg)
+	if cfg.BuildStamp == "" {
+		cfg.BuildStamp = defaultBuildStamp(schema.SchemaHash)
+	}
+
+	w, err = restoreOrFresh(w, factory, cfg)
+	if err != nil {
+		return nil, err
+	}
 
 	var hostLink HostLink
 	if cfg.hostLinkFn != nil {
@@ -119,12 +132,9 @@ func New(factory world.Factory, opts ...Option) (*Server, error) {
 	}
 
 	if w.HasSnapshotter() && cfg.SnapshotDir != "" {
-		var onDurable func(world.TickNum)
-		if dl, ok := hostLink.(DurableHostLink); ok {
-			onDurable = dl.Durable
-		}
-
-		s.snapWriter = snapshot.NewWriter(cfg.SnapshotDir, onDurable)
+		// Durable notifications are drained strictly on the tick-loop goroutine to honor the
+		// HostLink single-threaded contract.
+		s.snapWriter = snapshot.NewWriter(cfg.SnapshotDir, nil)
 	}
 
 	if err := s.bindListeners(); err != nil {
@@ -135,7 +145,7 @@ func New(factory world.Factory, opts ...Option) (*Server, error) {
 	return s, nil
 }
 
-func applyDefaults(opts []Option) Options {
+func applyDefaults(opts []Option) (Options, error) {
 	var cfg Options
 
 	for _, fn := range opts {
@@ -161,10 +171,35 @@ func applyDefaults(opts []Option) Options {
 	}
 
 	if cfg.Auth == nil {
+		if !cfg.DevMode {
+			return cfg, errors.New(
+				"server: authentication required outside dev mode (pass WithAuth or WithDevMode(true))",
+			)
+		}
+
 		cfg.Auth = session.DevAuthenticator{}
 	}
 
-	return cfg
+	return cfg, nil
+}
+
+func defaultBuildStamp(schemaHash string) string {
+	var version, vcsRev, vcsMod, goVer string
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		version = bi.Main.Version
+		goVer = bi.GoVersion
+
+		for _, s := range bi.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				vcsRev = s.Value
+			case "vcs.modified":
+				vcsMod = s.Value
+			}
+		}
+	}
+
+	return fmt.Sprintf("ver=%s;rev=%s;mod=%s;go=%s;schema=%s", version, vcsRev, vcsMod, goVer, schemaHash)
 }
 
 func resolveSchema(runtimeSchema *msgpack.Schema, checkedIn []byte) (*msgpack.Schema, []byte, error) {
@@ -192,24 +227,64 @@ func resolveSchema(runtimeSchema *msgpack.Schema, checkedIn []byte) (*msgpack.Sc
 	return schema, raw, nil
 }
 
-func restoreIfEnabled(w *world.World, cfg Options) {
+func restoreOrFresh(w *world.World, factory world.Factory, cfg Options) (*world.World, error) {
 	if !w.HasSnapshotter() || cfg.SnapshotDir == "" {
-		return
+		return w, nil
 	}
 
-	restored, err := snapshot.LoadLatest(cfg.SnapshotDir, w, cfg.BuildStamp)
-	if err != nil {
-		cfg.Log.Warn().Err(err).Msg("corrupt snapshot found; booting fresh")
-		_ = snapshot.Quarantine(cfg.SnapshotDir)
+	res := safeLoadLatest(cfg.SnapshotDir, w, cfg.BuildStamp)
+	if !res.panicked && res.err == nil {
+		if res.restored {
+			cfg.Log.Info().Uint64("tick", uint64(w.TickNum())).Msg("restored snapshot")
+		} else {
+			cfg.Log.Info().Msg("no matching snapshot found; starting fresh")
+		}
 
-		return
+		return w, nil
 	}
 
-	if restored {
-		cfg.Log.Info().Uint64("tick", uint64(w.TickNum())).Msg("restored snapshot")
+	if res.panicked {
+		cfg.Log.Warn().Interface("panic", res.panicVal).Msg("snapshot restore panicked; quarantining and booting fresh")
 	} else {
-		cfg.Log.Info().Msg("no matching snapshot found; starting fresh")
+		cfg.Log.Warn().Err(res.err).Msg("corrupt snapshot found; quarantining and booting fresh")
 	}
+
+	_ = snapshot.Quarantine(cfg.SnapshotDir)
+	_ = w.Close()
+
+	fresh, err := world.New(factory, world.Options{
+		TickRate: cfg.TickRate,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("server: recreate fresh world after failed restore: %w", err)
+	}
+
+	return fresh, nil
+}
+
+type snapshotLoadResult struct {
+	restored bool
+	panicked bool
+	panicVal any
+	err      error
+}
+
+func safeLoadLatest(dir string, w *world.World, buildStamp string) snapshotLoadResult {
+	var res snapshotLoadResult
+
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				res.panicked = true
+				res.panicVal = r
+			}
+		}()
+
+		res.restored, res.err = snapshot.LoadLatest(dir, w, buildStamp)
+	}()
+
+	return res
 }
 
 // World returns the underlying [*world.World].
@@ -221,12 +296,13 @@ func (s *Server) Schema() *msgpack.Schema { return s.schema }
 // SchemaHash returns the server's current public wire schema hash.
 func (s *Server) SchemaHash() string { return s.schema.SchemaHash }
 
-// AcceptedHashes returns all schema hashes this shard accepts (current hash plus ancestors)
-// for advertising in platform heartbeats (e.g. Rampage FleetHeartbeat).
+// AcceptedHashes returns all schema hashes this shard accepts (current hash plus rolling
+// ancestors and pinned released hashes) for advertising in platform heartbeats.
 func (s *Server) AcceptedHashes() []string {
-	out := make([]string, 0, 1+len(s.schema.AcceptedHashes))
+	extra := s.schema.AllAcceptedHashes()
+	out := make([]string, 0, 1+len(extra))
 	out = append(out, s.schema.SchemaHash)
-	out = append(out, s.schema.AcceptedHashes...)
+	out = append(out, extra...)
 
 	return out
 }
@@ -356,6 +432,7 @@ func (s *Server) runLoop(ctx context.Context) (bool, any) {
 	var (
 		snapTicker *time.Ticker
 		snapCh     <-chan time.Time
+		durableCh  <-chan struct{}
 	)
 
 	if s.snapWriter != nil {
@@ -363,6 +440,7 @@ func (s *Server) runLoop(ctx context.Context) (bool, any) {
 		defer snapTicker.Stop()
 
 		snapCh = snapTicker.C
+		durableCh = s.snapWriter.DurableCh()
 	}
 
 	var inputs []world.InputItem
@@ -371,13 +449,19 @@ func (s *Server) runLoop(ctx context.Context) (bool, any) {
 		select {
 		case <-ctx.Done():
 			return false, nil
+		case <-durableCh:
+			s.drainDurable(s.snapWriter)
 		case req := <-s.debugStateReq:
 			req <- s.captureDebugState()
 		case <-snapCh:
+			s.drainDurable(s.snapWriter)
+
 			if err := s.submitSnapshot(); err != nil {
 				return true, err
 			}
 		case <-ticker.C:
+			s.drainDurable(s.snapWriter)
+
 			halted, val := s.stepOne(&inputs)
 			if halted {
 				return true, val
@@ -425,6 +509,9 @@ func (s *Server) stepOne(inputs *[]world.InputItem) (bool, any) {
 
 	if panicked {
 		if s.snapWriter != nil {
+			// Abort and wait for any in-flight write BEFORE quarantining so latest.snap cannot reappear.
+			s.snapWriter.Abort()
+			s.snapWriter = nil
 			_ = snapshot.Quarantine(s.opts.SnapshotDir)
 		}
 
@@ -507,6 +594,22 @@ func (s *Server) submitSnapshot() error {
 	return s.snapWriter.Submit(s.w.TickNum(), data)
 }
 
+func (s *Server) drainDurable(writer *snapshot.Writer) {
+	if writer == nil || s.hostLink == nil {
+		return
+	}
+
+	dl, ok := s.hostLink.(DurableHostLink)
+	if !ok {
+		return
+	}
+
+	if tick := writer.DurableTick(); tick > s.lastDurableTick {
+		s.lastDurableTick = tick
+		dl.Durable(tick)
+	}
+}
+
 func (s *Server) closeSnapshots(ctx context.Context, halted bool) error {
 	if s.snapWriter == nil {
 		return nil
@@ -516,7 +619,7 @@ func (s *Server) closeSnapshots(ctx context.Context, halted bool) error {
 	s.snapWriter = nil
 
 	if halted {
-		_ = writer.Close(ctx)
+		writer.Abort()
 		return nil
 	}
 
@@ -528,6 +631,8 @@ func (s *Server) closeSnapshots(ctx context.Context, halted bool) error {
 	if err := writer.Close(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("server: final snapshot write: %w", err))
 	}
+
+	s.drainDurable(writer)
 
 	return errors.Join(errs...)
 }
@@ -541,35 +646,47 @@ func (s *Server) submitSnapshotWith(writer *snapshot.Writer) error {
 	return writer.Submit(s.w.TickNum(), data)
 }
 
-// Guaranteed clean shutdown order:
-// 1. Stop session intake, send Goodbye(STOPPING) + drain sessions.
-// 2. Final snapshot + Durable notification (skipped on halt).
-// 3. HostLink.Close.
-// 4. Close HTTP listeners & world.
+// Guaranteed clean shutdown order with isolated per-phase budgets:
+// 1. Stop accepting new HTTP/WS connections on the public listener.
+// 2. Abort pre-auth handshakes, send Goodbye(STOPPING) + WS 4006, and drain active sessions.
+// 3. Final snapshot write + tick-loop Durable notification (skipped on halt).
+// 4. HostLink.Close.
+// 5. Close admin HTTP listener, auth, & world.
 func (s *Server) shutdown(halted bool, pubDone, admDone <-chan error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultShutdownBudget)
-	defer cancel()
-
 	var errs []error
 
-	if err := s.sessions.Shutdown(ctx); err != nil {
+	// Step 1: stop accepting new connections immediately before draining sessions.
+	errs = append(errs, shutdownHTTP(s.publicSrv, pubDone))
+	s.publicLn = nil
+
+	// Step 2: drain active and pre-auth WS sessions under their own bounded budget.
+	sessCtx, sessCancel := context.WithTimeout(context.Background(), sessionShutdownBudget)
+	if err := s.sessions.Shutdown(sessCtx); err != nil {
 		errs = append(errs, fmt.Errorf("server: shutdown sessions: %w", err))
 	}
 
-	if err := s.closeSnapshots(ctx, halted); err != nil {
+	sessCancel()
+
+	// Step 3: final snapshot + Durable notification under a dedicated budget (never starved by sessions).
+	snapCtx, snapCancel := context.WithTimeout(context.Background(), snapshotShutdownBudget)
+	if err := s.closeSnapshots(snapCtx, halted); err != nil {
 		errs = append(errs, err)
 	}
 
+	snapCancel()
+
+	// Step 4: close HostLink under its own budget after Durable has been delivered.
 	if s.hostLink != nil {
-		if err := s.hostLink.Close(ctx); err != nil {
+		linkCtx, linkCancel := context.WithTimeout(context.Background(), hostLinkShutdownBudget)
+		if err := s.hostLink.Close(linkCtx); err != nil {
 			errs = append(errs, fmt.Errorf("server: close host link: %w", err))
 		}
+
+		linkCancel()
 	}
 
-	errs = append(errs, shutdownHTTP(s.publicSrv, pubDone))
+	// Step 5: close admin listener, authenticator, and world.
 	errs = append(errs, shutdownHTTP(s.adminSrv, admDone))
-
-	s.publicLn = nil
 	s.adminLn = nil
 
 	if closer, ok := s.opts.Auth.(interface{ Close() }); ok {
@@ -677,6 +794,11 @@ func (s *Server) handleDebugState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDebugCommand(w http.ResponseWriter, r *http.Request) {
+	if !s.opts.DevMode {
+		http.Error(w, "debug command is disabled outside dev mode", http.StatusForbidden)
+		return
+	}
+
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return

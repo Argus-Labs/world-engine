@@ -402,7 +402,7 @@ func (s *syncPlayerStore[T]) reset() {
 }
 
 func (s *syncPlayerStore[T]) snapshotAudit(buf []byte) ([]byte, error) {
-	if !s.coder.HasRefFields() || s.audit == nil {
+	if s.audit == nil {
 		return buf, nil
 	}
 
@@ -428,10 +428,6 @@ func (s *syncPlayerStore[T]) snapshotAudit(buf []byte) ([]byte, error) {
 }
 
 func (s *syncPlayerStore[T]) captureAudit() {
-	if !s.coder.HasRefFields() {
-		return
-	}
-
 	if s.audit == nil {
 		s.audit = make(map[Identity][]byte, s.live)
 	} else {

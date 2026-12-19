@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/argus-labs/world-engine/world"
@@ -236,18 +237,24 @@ type Writer struct {
 	tick    world.TickNum
 	hasWork bool
 	closed  bool
+	aborted bool
 	err     error
+
+	durableTick atomic.Uint64
+	durableCh   chan struct{}
 
 	notify chan struct{}
 	done   chan struct{}
 }
 
 // NewWriter starts an async snapshot writer targeting dir. onDurable (optional) is invoked
-// monotonically whenever a snapshot finishes fsyncing to disk.
+// monotonically whenever a snapshot finishes fsyncing to disk. For single-threaded delivery on
+// the tick-loop goroutine, pass nil for onDurable and poll [Writer.DurableCh] / [Writer.DurableTick].
 func NewWriter(dir string, onDurable func(world.TickNum)) *Writer {
 	w := &Writer{
 		dir:       dir,
 		onDurable: onDurable,
+		durableCh: make(chan struct{}, 1),
 		notify:    make(chan struct{}, 1),
 		done:      make(chan struct{}),
 	}
@@ -255,6 +262,14 @@ func NewWriter(dir string, onDurable func(world.TickNum)) *Writer {
 	go w.loop()
 
 	return w
+}
+
+// DurableCh returns a channel signaled whenever [Writer.DurableTick] advances.
+func (w *Writer) DurableCh() <-chan struct{} { return w.durableCh }
+
+// DurableTick returns the highest tick durably fsynced to disk so far.
+func (w *Writer) DurableTick() world.TickNum {
+	return world.TickNum(w.durableTick.Load())
 }
 
 // Submit queues data for tick, overwriting any older unstarted snapshot (latest wins).
@@ -268,7 +283,7 @@ func (w *Writer) Submit(tick world.TickNum, data []byte) error {
 		return err
 	}
 
-	if w.closed {
+	if w.closed || w.aborted {
 		w.mu.Unlock()
 		return nil
 	}
@@ -292,6 +307,23 @@ func (w *Writer) Err() error {
 	defer w.mu.Unlock()
 
 	return w.err
+}
+
+// Abort discards any queued snapshot, stops the background writer, and waits for any in-flight
+// disk write to finish so a subsequent [Quarantine] call cannot race with it.
+func (w *Writer) Abort() {
+	w.mu.Lock()
+	w.aborted = true
+	w.pending = nil
+
+	w.hasWork = false
+	if !w.closed {
+		w.closed = true
+		close(w.notify)
+	}
+	w.mu.Unlock()
+
+	<-w.done
 }
 
 // Close drains any latest pending snapshot and stops the background goroutine, bounded by ctx.
@@ -324,7 +356,7 @@ func (w *Writer) loop() {
 func (w *Writer) drainLatest() {
 	for {
 		w.mu.Lock()
-		if !w.hasWork || w.err != nil {
+		if w.aborted || !w.hasWork || w.err != nil {
 			w.mu.Unlock()
 			return
 		}
@@ -341,6 +373,21 @@ func (w *Writer) drainLatest() {
 			w.mu.Unlock()
 
 			return
+		}
+
+		w.mu.Lock()
+		aborted := w.aborted
+		w.mu.Unlock()
+
+		if aborted {
+			return
+		}
+
+		w.durableTick.Store(uint64(tick))
+
+		select {
+		case w.durableCh <- struct{}{}:
+		default:
 		}
 
 		if w.onDurable != nil {

@@ -28,6 +28,7 @@ namespace WorldEngine.World.Unity
     public sealed class WorldRunner : MonoBehaviour
     {
         private readonly List<ManagedSession> _sessions = new List<ManagedSession>();
+        private readonly Dictionary<ShardSession, ITransport> _ownedTransports = new Dictionary<ShardSession, ITransport>();
 
         public IReadOnlyList<ManagedSession> Sessions => _sessions;
 
@@ -84,6 +85,15 @@ namespace WorldEngine.World.Unity
             ConnectOptions opts = options ?? new ConnectOptions();
             if (opts.Transport == null)
             {
+                if (_ownedTransports.TryGetValue(session, out ITransport prevTransport))
+                {
+                    _ownedTransports.Remove(session);
+                    try { prevTransport.Dispose(); }
+                    catch (Exception ex) { Debug.LogException(ex); }
+                }
+
+                ITransport created = UnityWebSocketTransport.Create();
+                _ownedTransports[session] = created;
                 opts = new ConnectOptions
                 {
                     AuthToken = opts.AuthToken,
@@ -93,7 +103,7 @@ namespace WorldEngine.World.Unity
                     MaxMessagesPerPoll = opts.MaxMessagesPerPoll,
                     MaxCommandBatchSize = opts.MaxCommandBatchSize,
                     MaxPendingCommands = opts.MaxPendingCommands,
-                    Transport = UnityWebSocketTransport.Create(),
+                    Transport = created,
                 };
             }
 
@@ -154,9 +164,25 @@ namespace WorldEngine.World.Unity
             {
                 for (int i = 0; i < _sessions.Count; i++)
                 {
-                    try { _sessions[i].Session.Dispose(); }
+                    ShardSession session = _sessions[i].Session;
+                    try { session.Dispose(); }
+                    catch (Exception ex) { Debug.LogException(ex); }
+
+                    if (_ownedTransports.TryGetValue(session, out ITransport transport))
+                    {
+                        _ownedTransports.Remove(session);
+                        try { transport.Dispose(); }
+                        catch (Exception ex) { Debug.LogException(ex); }
+                    }
+                }
+
+                foreach (ITransport transport in _ownedTransports.Values)
+                {
+                    try { transport.Dispose(); }
                     catch (Exception ex) { Debug.LogException(ex); }
                 }
+
+                _ownedTransports.Clear();
 
                 _sessions.Clear();
             }

@@ -117,6 +117,9 @@ namespace WorldEngine.World
         private readonly Dictionary<uint, ISyncVarStore> _vars = new Dictionary<uint, ISyncVarStore>();
         private readonly Dictionary<uint, ISyncPlayerStore> _playerVars = new Dictionary<uint, ISyncPlayerStore>();
         private readonly Dictionary<uint, IEventDispatcher> _events = new Dictionary<uint, IEventDispatcher>();
+        private readonly Action<Exception> _onHandlerError;
+        private bool _statusNotifyPending;
+        private SessionStatus _statusNotifyValue;
 
         private readonly Dictionary<ulong, PendingCommand> _pending = new Dictionary<ulong, PendingCommand>();
         private readonly List<OutboundCommand> _outboundBatch = new List<OutboundCommand>();
@@ -201,6 +204,7 @@ namespace WorldEngine.World
         {
             Schema = schema ?? throw new ArgumentNullException(nameof(schema));
             Clock = new NetworkClock(milliseconds);
+            _onHandlerError = ReportHandlerError;
 
             for (int i = 0; i < schema.Descriptors.Count; i++)
             {
@@ -272,6 +276,8 @@ namespace WorldEngine.World
         public event Action? BaselineApplied;
         public event Action? RunReset;
         public event Action<StreamEnd>? Ended;
+        /// <summary>Raised when a user callback throws during <see cref="Poll"/> without aborting the tick.</summary>
+        public event Action<Exception>? HandlerError;
 
         public SyncMap<TKey, TValue> Map<TKey, TValue>(SyncMapType<TKey, TValue> type)
         {
@@ -408,7 +414,7 @@ namespace WorldEngine.World
                 if (_connGen == gen)
                 {
                     DetachCurrentTransport(dispose: true);
-                    SetStatus(SessionStatus.Disconnected);
+                    SetStatus(SessionStatus.Disconnected, deferNotify: true);
                 }
 
                 throw;
@@ -416,7 +422,7 @@ namespace WorldEngine.World
 
             if (_connGen == gen)
             {
-                SetStatus(SessionStatus.Connecting);
+                SetStatus(SessionStatus.Connecting, deferNotify: true);
             }
         }
 
@@ -519,7 +525,14 @@ namespace WorldEngine.World
                 throw new InvalidOperationException("Cannot call Poll recursively from a session callback.");
             }
 
-            if (_disposed || _transport == null)
+            if (_disposed)
+            {
+                return 0;
+            }
+
+            FlushPendingStatusNotification();
+
+            if (_transport == null)
             {
                 return 0;
             }
@@ -840,9 +853,9 @@ namespace WorldEngine.World
             {
                 var r = new MsgPackReader(raw);
                 int envLen = r.ReadArrayHeader();
-                if (envLen != 2)
+                if (envLen < 2)
                 {
-                    throw new InvalidDataException("Expected 2-element server frame envelope, got " + envLen + ".");
+                    throw new InvalidDataException("Expected at least 2-element server frame envelope, got " + envLen + ".");
                 }
 
                 uint kind = r.ReadUInt32();
@@ -850,21 +863,28 @@ namespace WorldEngine.World
                 {
                     case ServerFrameHello:
                         ApplyServerHello(ref r);
+                        for (int i = 2; i < envLen; i++) r.Skip();
                         break;
                     case ServerFrameBaseline:
                         ApplyBaselineBody(ref r);
+                        for (int i = 2; i < envLen; i++) r.Skip();
                         break;
                     case ServerFrameCompressedBaseline:
                         ApplyCompressedBaseline(ref r);
+                        for (int i = 2; i < envLen; i++) r.Skip();
                         break;
                     case ServerFrameTick:
                         ApplyTickBody(ref r);
+                        for (int i = 2; i < envLen; i++) r.Skip();
                         break;
                     case ServerFrameGoodbye:
                         ApplyGoodbye(ref r);
+                        for (int i = 2; i < envLen; i++) r.Skip();
                         break;
                     default:
-                        throw new InvalidDataException("Unknown server frame kind " + kind + ".");
+                        // Forward-compatible: skip unknown server frame kinds cleanly.
+                        for (int i = 1; i < envLen; i++) r.Skip();
+                        break;
                 }
             }
             catch (InvalidDataException ex)
@@ -962,7 +982,7 @@ namespace WorldEngine.World
 
             Ready = true;
             SetStatus(SessionStatus.Live);
-            BaselineApplied?.Invoke();
+            SafeInvoke(BaselineApplied);
         }
 
         private void ApplyTickBody(ref MsgPackReader r)
@@ -1076,7 +1096,7 @@ namespace WorldEngine.World
 
             if (reset)
             {
-                RunReset?.Invoke();
+                SafeInvoke(RunReset);
             }
 
             if (gen != _connGen)
@@ -1084,7 +1104,7 @@ namespace WorldEngine.World
                 return;
             }
 
-            FrameApplied?.Invoke(new FrameInfo(tick, prevTick, reset));
+            SafeInvoke(FrameApplied, new FrameInfo(tick, prevTick, reset));
         }
 
         private void ApplyGoodbye(ref MsgPackReader r)
@@ -1125,7 +1145,7 @@ namespace WorldEngine.World
 
                 if (_maps.TryGetValue(typeId, out ISyncMapStore? store))
                 {
-                    store.ApplyUpserts(section);
+                    store.ApplyUpserts(section, _onHandlerError);
                 }
             }
         }
@@ -1150,7 +1170,7 @@ namespace WorldEngine.World
 
                 if (_maps.TryGetValue(typeId, out ISyncMapStore? store))
                 {
-                    store.ApplyDeletes(section);
+                    store.ApplyDeletes(section, _onHandlerError);
                 }
             }
         }
@@ -1175,7 +1195,7 @@ namespace WorldEngine.World
 
                 if (_vars.TryGetValue(typeId, out ISyncVarStore? store))
                 {
-                    store.ApplyValue(valueBytes);
+                    store.ApplyValue(valueBytes, _onHandlerError);
                 }
             }
         }
@@ -1200,7 +1220,7 @@ namespace WorldEngine.World
 
                 if (_playerVars.TryGetValue(typeId, out ISyncPlayerStore? store))
                 {
-                    store.ApplyValue(valueBytes);
+                    store.ApplyValue(valueBytes, _onHandlerError);
                 }
             }
         }
@@ -1213,7 +1233,7 @@ namespace WorldEngine.World
                 uint typeId = r.ReadUInt32();
                 if (_playerVars.TryGetValue(typeId, out ISyncPlayerStore? store))
                 {
-                    store.Delete();
+                    store.Delete(_onHandlerError);
                 }
             }
         }
@@ -1245,7 +1265,7 @@ namespace WorldEngine.World
                 {
                     if (_events.TryGetValue(bHead.TypeId, out IEventDispatcher? stream))
                     {
-                        stream.Dispatch(bHead.Payload, tick);
+                        stream.Dispatch(bHead.Payload, tick, _onHandlerError);
                     }
 
                     if (bRem > 0)
@@ -1262,7 +1282,7 @@ namespace WorldEngine.World
                 {
                     if (_events.TryGetValue(tHead.TypeId, out IEventDispatcher? stream))
                     {
-                        stream.Dispatch(tHead.Payload, tick);
+                        stream.Dispatch(tHead.Payload, tick, _onHandlerError);
                     }
 
                     if (tRem > 0)
@@ -1332,7 +1352,7 @@ namespace WorldEngine.World
         {
             foreach (ISyncMapStore store in _maps.Values)
             {
-                store.Clear(notify);
+                store.Clear(notify, _onHandlerError);
             }
 
             foreach (ISyncVarStore store in _vars.Values)
@@ -1342,7 +1362,7 @@ namespace WorldEngine.World
 
             foreach (ISyncPlayerStore store in _playerVars.Values)
             {
-                store.Clear(notify);
+                store.Clear(notify, _onHandlerError);
             }
         }
 
@@ -1374,10 +1394,10 @@ namespace WorldEngine.World
 
             SetStatus(nextStatus);
             FailPendingCommands(string.IsNullOrEmpty(end.Message) ? end.Kind.ToString() : end.Message);
-            Ended?.Invoke(end);
+            SafeInvoke(Ended, end);
         }
 
-        private void SetStatus(SessionStatus status)
+        private void SetStatus(SessionStatus status, bool deferNotify = false)
         {
             if (Status == status)
             {
@@ -1385,7 +1405,92 @@ namespace WorldEngine.World
             }
 
             Status = status;
-            StatusChanged?.Invoke(status);
+            if (deferNotify)
+            {
+                lock (_inboundLock)
+                {
+                    _statusNotifyPending = true;
+                    _statusNotifyValue = status;
+                }
+
+                return;
+            }
+
+            lock (_inboundLock)
+            {
+                _statusNotifyPending = false;
+            }
+
+            SafeInvoke(StatusChanged, status);
+        }
+
+        private void FlushPendingStatusNotification()
+        {
+            SessionStatus pendingStatus;
+            lock (_inboundLock)
+            {
+                if (!_statusNotifyPending)
+                {
+                    return;
+                }
+
+                _statusNotifyPending = false;
+                pendingStatus = _statusNotifyValue;
+            }
+
+            SafeInvoke(StatusChanged, pendingStatus);
+        }
+
+        private void ReportHandlerError(Exception ex)
+        {
+            Action<Exception>? handler = HandlerError;
+            if (handler == null)
+            {
+                return;
+            }
+
+            try
+            {
+                handler(ex);
+            }
+            catch (Exception)
+            {
+                // Never allow HandlerError itself to abort Poll.
+            }
+        }
+
+        private void SafeInvoke(Action? handler)
+        {
+            if (handler == null)
+            {
+                return;
+            }
+
+            try
+            {
+                handler();
+            }
+            catch (Exception ex)
+            {
+                ReportHandlerError(ex);
+            }
+        }
+
+        private void SafeInvoke<TArg>(Action<TArg>? handler, TArg arg)
+        {
+            if (handler == null)
+            {
+                return;
+            }
+
+            try
+            {
+                handler(arg);
+            }
+            catch (Exception ex)
+            {
+                ReportHandlerError(ex);
+            }
         }
 
         private void FailPendingCommands(string reason)

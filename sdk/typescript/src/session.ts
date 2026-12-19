@@ -474,13 +474,21 @@ class SyncMapStore<K extends SyncKey, V> extends Map<K, V> implements SyncMapVie
     try {
       for (const [key, kind, value] of changes) {
         for (const fn of this.changeListeners) {
-          fn(key, kind, value);
+          try {
+            fn(key, kind, value);
+          } catch {
+            // Isolate user listener exceptions so replication continues uninterrupted.
+          }
         }
       }
       if (hasWatch) {
         const arg = replaced ? null : this.changed;
         for (const fn of this.watchListeners) {
-          fn(arg, reset);
+          try {
+            fn(arg, reset);
+          } catch {
+            // Isolate user watch exceptions so replication continues uninterrupted.
+          }
         }
       }
     } finally {
@@ -547,7 +555,13 @@ class SyncVarStore<T> implements SyncVarView<T> {
     if (!this.dirty || !this.present) return;
     this.dirty = false;
     const v = this.value as T;
-    for (const fn of this.listeners) fn(v);
+    for (const fn of this.listeners) {
+      try {
+        fn(v);
+      } catch {
+        // Isolate user listener exceptions so replication continues uninterrupted.
+      }
+    }
   }
 }
 
@@ -606,7 +620,13 @@ class SyncPlayerStore<T> implements SyncPlayerView<T> {
     if (!this.dirty) return;
     this.dirty = false;
     const v = this.present ? this.value : undefined;
-    for (const fn of this.listeners) fn(v);
+    for (const fn of this.listeners) {
+      try {
+        fn(v);
+      } catch {
+        // Isolate user listener exceptions so replication continues uninterrupted.
+      }
+    }
   }
 }
 
@@ -625,7 +645,13 @@ class EventStore<T> implements EventView<T> {
   }
 
   emit(value: T, tick: bigint): void {
-    for (const fn of this.listeners) fn(value, tick);
+    for (const fn of this.listeners) {
+      try {
+        fn(value, tick);
+      } catch {
+        // Isolate user listener exceptions so replication continues uninterrupted.
+      }
+    }
   }
 }
 
@@ -1227,7 +1253,7 @@ export class ShardSession implements SchemaBinder, SessionClockSource {
   private async handleFrame(raw: Uint8Array, attempt: number): Promise<void> {
     const r = new MsgPackReader(raw);
     const envelopeLen = r.readArrayHeader();
-    if (envelopeLen !== 2) {
+    if (envelopeLen < 2) {
       throw new Error(`Malformed server frame envelope length ${envelopeLen}`);
     }
     const kind = r.readUint();
@@ -1235,11 +1261,13 @@ export class ShardSession implements SchemaBinder, SessionClockSource {
     switch (kind) {
       case SERVER_FRAME_HELLO:
         this.handleServerHello(r, attempt);
+        for (let i = 2; i < envelopeLen; i++) r.skip();
         return;
 
       case SERVER_FRAME_BASELINE:
         if (!this.helloAccepted) throw new Error("Received Baseline before ServerHello");
         this.applyBaselineBody(r);
+        for (let i = 2; i < envelopeLen; i++) r.skip();
         return;
 
       case SERVER_FRAME_COMPRESSED_BASELINE: {
@@ -1248,6 +1276,7 @@ export class ShardSession implements SchemaBinder, SessionClockSource {
         if (fields < 1) throw new Error("Malformed CompressedBaseline body");
         const compressed = r.readBytesView();
         for (let i = 1; i < fields; i++) r.skip();
+        for (let i = 2; i < envelopeLen; i++) r.skip();
         const plain = await inflateRaw(compressed);
         if (attempt !== this.attemptId || this.closed) return;
         this.applyBaselineBody(new MsgPackReader(plain));
@@ -1259,14 +1288,18 @@ export class ShardSession implements SchemaBinder, SessionClockSource {
           throw new Error("Received Tick before initial Baseline");
         }
         this.applyTickBody(r);
+        for (let i = 2; i < envelopeLen; i++) r.skip();
         return;
 
       case SERVER_FRAME_GOODBYE:
         this.handleGoodbye(r, attempt);
+        for (let i = 2; i < envelopeLen; i++) r.skip();
         return;
 
       default:
-        throw new Error(`Unknown server frame kind ${kind}`);
+        // Forward-compatible: skip unknown server frame kinds cleanly instead of terminating.
+        for (let i = 1; i < envelopeLen; i++) r.skip();
+        return;
     }
   }
 
@@ -1373,7 +1406,13 @@ export class ShardSession implements SchemaBinder, SessionClockSource {
     for (const binding of this.mapBindings.values()) binding.publish(reset);
     for (const binding of this.varBindings.values()) binding.publish();
     for (const binding of this.playerVarBindings.values()) binding.publish();
-    for (const fn of this.baselineListeners) fn(tick, reset);
+    for (const fn of this.baselineListeners) {
+      try {
+        fn(tick, reset);
+      } catch {
+        // Isolate user listener exceptions.
+      }
+    }
   }
 
   private applyTickBody(r: MsgPackReader): void {
@@ -1464,7 +1503,13 @@ export class ShardSession implements SchemaBinder, SessionClockSource {
 
     // Publish notifications, ordered events, replies, and tick hook.
     if (reset) {
-      for (const fn of this.resetListeners) fn(tick);
+      for (const fn of this.resetListeners) {
+        try {
+          fn(tick);
+        } catch {
+          // Isolate user listener exceptions so replication continues uninterrupted.
+        }
+      }
     }
     for (const binding of this.mapBindings.values()) binding.publish(reset);
     for (const binding of this.varBindings.values()) binding.publish();
@@ -1478,7 +1523,13 @@ export class ShardSession implements SchemaBinder, SessionClockSource {
       this.settleReply(rep);
     }
 
-    for (const fn of this.tickListeners) fn(tick, reset);
+    for (const fn of this.tickListeners) {
+      try {
+        fn(tick, reset);
+      } catch {
+        // Isolate user listener exceptions so replication continues uninterrupted.
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1573,12 +1624,24 @@ export class ShardSession implements SchemaBinder, SessionClockSource {
       }
       this.settleReadyError(err);
       this.setStatus("closed");
-      for (const fn of this.endListeners) fn(end);
+      for (const fn of this.endListeners) {
+        try {
+          fn(end);
+        } catch {
+          // Isolate user listener exceptions.
+        }
+      }
       return;
     }
 
     this.setStatus("reconnecting");
-    for (const fn of this.endListeners) fn(end);
+    for (const fn of this.endListeners) {
+      try {
+        fn(end);
+      } catch {
+        // Isolate user listener exceptions.
+      }
+    }
     // An `onEnd` listener may have called `close()`.
     if (this.closed) return;
 
@@ -1605,7 +1668,13 @@ export class ShardSession implements SchemaBinder, SessionClockSource {
   private setStatus(next: SessionStatus): void {
     if (this._status === next) return;
     this._status = next;
-    for (const fn of this.statusListeners) fn(next);
+    for (const fn of this.statusListeners) {
+      try {
+        fn(next);
+      } catch {
+        // Isolate user listener exceptions.
+      }
+    }
   }
 
   private settleReadyOk(): void {

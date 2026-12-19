@@ -129,10 +129,28 @@ func LoadFromFile(path string) (*msgpack.Schema, error) {
 	return msgpack.ParseSchema(raw)
 }
 
+// SyncSchemaOptions configures [SyncSchemaWithOptions].
+type SyncSchemaOptions struct {
+	Breaking      bool
+	CheckOnly     bool
+	RecordRelease bool
+}
+
 // SyncSchema reconciles next against the checked-in schema at schemaPath, enforcing append-only
 // compatibility unless breaking is true. When checkOnly is true, no file is written and
 // [ErrSchemaDrift] is returned if schemaPath is missing or stale.
 func SyncSchema(schemaPath string, next *msgpack.Schema, breaking, checkOnly bool) (*msgpack.Schema, bool, error) {
+	return SyncSchemaWithOptions(schemaPath, next, SyncSchemaOptions{
+		Breaking:  breaking,
+		CheckOnly: checkOnly,
+	})
+}
+
+// SyncSchemaWithOptions reconciles next against the checked-in schema at schemaPath and optionally
+// pins the resulting schemaHash in ReleasedHashes so subsequent dev edits never evict it.
+func SyncSchemaWithOptions(
+	schemaPath string, next *msgpack.Schema, opts SyncSchemaOptions,
+) (*msgpack.Schema, bool, error) {
 	var prev *msgpack.Schema
 
 	if raw, err := os.ReadFile(schemaPath); err == nil {
@@ -144,9 +162,13 @@ func SyncSchema(schemaPath string, next *msgpack.Schema, breaking, checkOnly boo
 		return nil, false, fmt.Errorf("gen: read %s: %w", schemaPath, err)
 	}
 
-	merged, err := msgpack.CheckCompatibility(prev, next, breaking)
+	merged, err := msgpack.CheckCompatibility(prev, next, opts.Breaking)
 	if err != nil {
 		return nil, false, err
+	}
+
+	if opts.RecordRelease {
+		msgpack.RecordRelease(merged)
 	}
 
 	raw, err := merged.MarshalJSONIndent()
@@ -154,7 +176,7 @@ func SyncSchema(schemaPath string, next *msgpack.Schema, breaking, checkOnly boo
 		return nil, false, err
 	}
 
-	changed, err := WriteIfChanged(schemaPath, raw, checkOnly)
+	changed, err := WriteIfChanged(schemaPath, raw, opts.CheckOnly)
 	if err != nil {
 		return nil, false, err
 	}
@@ -265,26 +287,83 @@ func camelIdent(name string) string {
 	return string(runes)
 }
 
-// checkIdentCollisions validates that all emitted struct/nested type identifiers and per-category
-// member names are unique.
+// isReservedGeneratedTypeIdent reports whether id is a built-in TypeScript/C# runtime identifier
+// that would shadow generated types or trigger TS2315 / CS0101 compile errors.
+func isReservedGeneratedTypeIdent(id string) bool {
+	switch id {
+	case "Array", "BigInt", "Boolean", "Codec", "ConnectOptions",
+		"Date", "Error", "EventStream", "FrameInfo", "Function",
+		"Map", "MsgPackReader", "MsgPackWriter", "Number", "Object",
+		"Promise", "ReadonlyArray", "ReadonlyMap", "Record", "Result",
+		"SchemaDescriptor", "SessionStatus", "Set", "ShardSession",
+		"StreamEnd", "String", "Symbol", "SyncMap", "SyncPlayer",
+		"SyncVar", "Uint8Array", "WorldList", "WorldMap", "WorldSchema":
+		return true
+	default:
+		return false
+	}
+}
+
+func checkStructFields(structIdent string, fields []msgpack.FieldDef) error {
+	seenCS := make(map[string]string, len(fields))
+	seenTS := make(map[string]string, len(fields))
+
+	for _, f := range fields {
+		csName := pascalIdent(f.Name)
+		if csName == structIdent {
+			return fmt.Errorf("%w: struct %s has field %q matching enclosing type name (CS0542)",
+				ErrIdentCollision, structIdent, f.Name)
+		}
+
+		if prev, exists := seenCS[csName]; exists && prev != f.Name {
+			return fmt.Errorf("%w: struct %s fields %q and %q collide as %s",
+				ErrIdentCollision, structIdent, prev, f.Name, csName)
+		}
+
+		seenCS[csName] = f.Name
+
+		tsName := camelIdent(f.Name)
+		if prev, exists := seenTS[tsName]; exists && prev != f.Name {
+			return fmt.Errorf("%w: struct %s fields %q and %q collide in TS as %s",
+				ErrIdentCollision, structIdent, prev, f.Name, tsName)
+		}
+
+		seenTS[tsName] = f.Name
+	}
+
+	return nil
+}
+
+func registerGeneratedType(
+	wireName string,
+	fields []msgpack.FieldDef,
+	usedTypes map[string]string,
+	typeIdents map[string]string,
+) error {
+	id := pascalIdent(wireName)
+	if isReservedGeneratedTypeIdent(id) {
+		return fmt.Errorf("%w: type %q maps to reserved runtime identifier %s",
+			ErrIdentCollision, wireName, id)
+	}
+
+	if prev, exists := usedTypes[id]; exists && prev != wireName {
+		return fmt.Errorf("%w: %q and %q both map to type %s", ErrIdentCollision, prev, wireName, id)
+	}
+
+	usedTypes[id] = wireName
+	typeIdents[wireName] = id
+
+	return checkStructFields(id, fields)
+}
+
+// checkIdentCollisions validates that all emitted struct/nested type identifiers, struct fields,
+// and per-category member names are unique and do not collide with reserved runtime identifiers.
 func checkIdentCollisions(s *msgpack.Schema) (map[string]string, error) {
 	typeIdents := make(map[string]string, len(s.Nested)+len(s.Types))
 	usedTypes := make(map[string]string, len(s.Nested)+len(s.Types))
 
-	registerType := func(wireName string) error {
-		id := pascalIdent(wireName)
-		if prev, exists := usedTypes[id]; exists && prev != wireName {
-			return fmt.Errorf("%w: %q and %q both map to type %s", ErrIdentCollision, prev, wireName, id)
-		}
-
-		usedTypes[id] = wireName
-		typeIdents[wireName] = id
-
-		return nil
-	}
-
 	for _, nd := range s.Nested {
-		if err := registerType(nd.Name); err != nil {
+		if err := registerGeneratedType(nd.Name, nd.Fields, usedTypes, typeIdents); err != nil {
 			return nil, err
 		}
 	}
@@ -293,7 +372,7 @@ func checkIdentCollisions(s *msgpack.Schema) (map[string]string, error) {
 
 	for _, td := range s.Types {
 		if td.ValueType.Kind == refStruct {
-			if err := registerType(td.Name); err != nil {
+			if err := registerGeneratedType(td.Name, td.Fields, usedTypes, typeIdents); err != nil {
 				return nil, err
 			}
 		}

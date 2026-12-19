@@ -25,7 +25,7 @@ const (
 	DefaultMaxPreAuthBytes    = 16 << 10
 	DefaultMaxCommandBytes    = 1 << 20
 	DefaultMaxBatchSize       = 256
-	DefaultMaxPendingCommands = 128
+	DefaultMaxPendingCommands = 256
 	DefaultSendBufferBytes    = 8 << 20
 	DefaultLoadGrace          = 45 * time.Second
 	DefaultLagLimit           = 10 * time.Second
@@ -136,15 +136,21 @@ type Server struct {
 
 	nextSessID atomic.Uint64
 
-	// mu guards active, pendingJoin, pendingDrop, inbox, and stopping.
+	// mu guards active, preAuth, pendingJoin, pendingDrop, inbox, and stopping.
 	mu          sync.Mutex
 	active      map[world.Identity]*connSession
+	preAuth     map[Transport]struct{}
 	pendingJoin []*connSession
 	pendingDrop []dropNotice
-	inbox       []world.InputItem
+	inbox       []inboxItem
 	stopping    bool
 
 	wg sync.WaitGroup
+}
+
+type inboxItem struct {
+	item world.InputItem
+	sess *connSession
 }
 
 type dropNotice struct {
@@ -170,7 +176,8 @@ func NewServer(w *world.World, builder *worldsync.Builder, opts Options) *Server
 		upgrader: websocket.Upgrader{
 			CheckOrigin: o.CheckOrigin,
 		},
-		active: make(map[world.Identity]*connSession),
+		active:  make(map[world.Identity]*connSession),
+		preAuth: make(map[Transport]struct{}),
 	}
 }
 
@@ -189,11 +196,18 @@ func (s *Server) ServeTransport(ctx context.Context, tr Transport) {
 	s.wg.Add(1)
 	defer s.wg.Done()
 
+	untrackPreAuth, ok := s.trackPreAuth(tr)
+	if !ok {
+		return
+	}
+
+	defer untrackPreAuth()
+
 	tr.SetReadLimit(s.opts.MaxPreAuthBytes)
 
 	rawHello, err := tr.Recv(time.Now().Add(s.opts.HelloDeadline))
 	if err != nil {
-		_ = tr.Close(CloseRejected, "hello deadline or read failed")
+		_ = tr.Close(websocket.CloseGoingAway, "hello deadline or read failed")
 		return
 	}
 
@@ -239,7 +253,36 @@ func (s *Server) ServeTransport(ctx context.Context, tr Transport) {
 		return
 	}
 
+	untrackPreAuth()
 	s.runEstablished(tr, identity)
+}
+
+func (s *Server) trackPreAuth(tr Transport) (func(), bool) {
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		_ = tr.Send(worldsync.EncodeGoodbye(worldsync.GoodbyeStopping, "shard stopping"), s.opts.WriteTimeout)
+		_ = tr.Close(CloseStopping, "stopping")
+
+		return nil, false
+	}
+
+	s.preAuth[tr] = struct{}{}
+	s.mu.Unlock()
+
+	tracked := true
+
+	return func() {
+		if !tracked {
+			return
+		}
+
+		tracked = false
+
+		s.mu.Lock()
+		delete(s.preAuth, tr)
+		s.mu.Unlock()
+	}, true
 }
 
 func (s *Server) sendHelloAndClose(tr Transport, status worldsync.HelloStatus, msg string) error {
@@ -270,13 +313,12 @@ func (s *Server) runEstablished(tr Transport, id world.Identity) {
 
 		return
 	}
-
-	sessID := strconv.FormatUint(s.nextSessID.Add(1), 10)
-	sess := newConnSession(s, tr, id, sessID)
-	s.pendingJoin = append(s.pendingJoin, sess)
 	s.mu.Unlock()
 
 	tr.SetReadLimit(s.opts.MaxCommandBytes)
+
+	connID := s.nextSessID.Add(1)
+	sessID := strconv.FormatUint(connID, 10)
 
 	var (
 		hash string
@@ -290,9 +332,23 @@ func (s *Server) runEstablished(tr Transport, id world.Identity) {
 
 	helloBytes := worldsync.EncodeServerHello(worldsync.HelloOK, hash, rev, s.opts.TickRateHz, sessID, "")
 	if err := tr.Send(helloBytes, s.opts.WriteTimeout); err != nil {
-		sess.terminate(0, 0, "")
+		_ = tr.Close(0, "")
 		return
 	}
+
+	sess := newConnSession(s, tr, id, connID, sessID)
+
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		_ = tr.Send(worldsync.EncodeGoodbye(worldsync.GoodbyeStopping, "shard stopping"), s.opts.WriteTimeout)
+		_ = tr.Close(CloseStopping, "stopping")
+
+		return
+	}
+
+	s.pendingJoin = append(s.pendingJoin, sess)
+	s.mu.Unlock()
 
 	var writerWG sync.WaitGroup
 
@@ -370,9 +426,22 @@ func (s *Server) Poll() []world.InputItem {
 }
 
 // Inputs drains all player commands queued since the previous tick and appends them to dst.
+// Stale commands queued by a superseded connection are dropped so their replies never collide
+// with the replacement connection's sequence numbers.
 func (s *Server) Inputs(dst []world.InputItem) []world.InputItem {
 	s.mu.Lock()
-	dst = append(dst, s.inbox...)
+	for _, entry := range s.inbox {
+		if entry.sess != nil && entry.sess.pending > 0 {
+			entry.sess.pending--
+		}
+
+		if cur := s.active[entry.item.Sender]; cur != nil && cur.connID != entry.item.ConnID {
+			continue
+		}
+
+		dst = append(dst, entry.item)
+	}
+
 	clear(s.inbox)
 	s.inbox = s.inbox[:0]
 	s.mu.Unlock()
@@ -411,8 +480,9 @@ func (s *Server) ConnectedCount() int {
 	return len(s.active)
 }
 
-// Shutdown stops accepting new sessions, sends Goodbye(STOPPING) + WS 4006 to all active sessions,
-// and waits until all session goroutines finish or ctx expires.
+// Shutdown stops accepting new sessions, aborts in-flight pre-auth handshakes, sends
+// Goodbye(STOPPING) + WS 4006 to all active sessions, and waits until all session goroutines
+// finish or ctx expires.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	s.stopping = true
@@ -423,7 +493,16 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 
 	sessions = append(sessions, s.pendingJoin...)
+
+	preAuth := make([]Transport, 0, len(s.preAuth))
+	for tr := range s.preAuth {
+		preAuth = append(preAuth, tr)
+	}
 	s.mu.Unlock()
+
+	for _, tr := range preAuth {
+		_ = tr.Close(CloseStopping, "shard stopping")
+	}
 
 	for _, sess := range sessions {
 		sess.terminate(worldsync.GoodbyeStopping, CloseStopping, "shard stopping")
@@ -466,7 +545,11 @@ type connSession struct {
 	server *Server
 	tr     Transport
 	id     world.Identity
+	connID uint64
 	sessID string
+
+	// pending is guarded by server.mu and bounds per-session unconsumed inbox commands.
+	pending int
 
 	mu           sync.Mutex
 	ring         []queuedFrame
@@ -481,11 +564,12 @@ type connSession struct {
 	wake         chan struct{}
 }
 
-func newConnSession(server *Server, tr Transport, id world.Identity, sessID string) *connSession {
+func newConnSession(server *Server, tr Transport, id world.Identity, connID uint64, sessID string) *connSession {
 	return &connSession{
 		server: server,
 		tr:     tr,
 		id:     id,
+		connID: connID,
 		sessID: sessID,
 		wake:   make(chan struct{}, 1),
 	}
@@ -612,12 +696,33 @@ func (c *connSession) writeLoop() {
 	}
 }
 
-func (c *connSession) writeOne(f queuedFrame) error {
-	if f.prepared != nil {
-		return c.tr.SendPrepared(f.prepared, c.server.opts.WriteTimeout)
+func (c *connSession) writeTimeout() time.Duration {
+	wt := c.server.opts.WriteTimeout
+
+	c.mu.Lock()
+	baselineAt := c.baselineAt
+	c.mu.Unlock()
+
+	if !baselineAt.IsZero() {
+		if rem := c.server.opts.LoadGrace - time.Since(baselineAt); rem > wt {
+			return rem
+		}
 	}
 
-	return c.tr.Send(f.raw, c.server.opts.WriteTimeout)
+	if c.server.opts.LagLimit > wt {
+		return c.server.opts.LagLimit
+	}
+
+	return wt
+}
+
+func (c *connSession) writeOne(f queuedFrame) error {
+	wt := c.writeTimeout()
+	if f.prepared != nil {
+		return c.tr.SendPrepared(f.prepared, wt)
+	}
+
+	return c.tr.Send(f.raw, wt)
 }
 
 func (c *connSession) finishClose(bye worldsync.GoodbyeReason, code int, msg string) {
@@ -724,6 +829,7 @@ func (c *connSession) admitBatch(cmds []worldsync.WireCommand) bool {
 
 		decoded = append(decoded, world.InputItem{
 			Sender: c.id,
+			ConnID: c.connID,
 			Seq:    cmd.Seq,
 			TypeID: cmd.TypeID,
 			Body:   body,
@@ -734,15 +840,20 @@ func (c *connSession) admitBatch(cmds []worldsync.WireCommand) bool {
 		return true
 	}
 
+	limit := max(c.server.opts.MaxPendingCommands, c.server.opts.MaxBatchSize)
+
 	c.server.mu.Lock()
-	if len(c.server.inbox)+len(decoded) > c.server.opts.MaxPendingCommands*max(1, len(c.server.active)) {
+	if c.pending+len(decoded) > limit {
 		c.server.mu.Unlock()
 		c.terminate(worldsync.GoodbyeFlooded, CloseFlooded, "command flood")
 
 		return false
 	}
 
-	c.server.inbox = append(c.server.inbox, decoded...)
+	c.pending += len(decoded)
+	for _, item := range decoded {
+		c.server.inbox = append(c.server.inbox, inboxItem{item: item, sess: c})
+	}
 	c.server.mu.Unlock()
 
 	return true

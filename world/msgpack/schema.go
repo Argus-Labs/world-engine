@@ -88,6 +88,7 @@ type Schema struct {
 	SchemaHash      string      `json:"schemaHash"`
 	SchemaRevision  uint64      `json:"schemaRevision"`
 	AcceptedHashes  []string    `json:"acceptedHashes"`
+	ReleasedHashes  []string    `json:"releasedHashes,omitempty"`
 	Types           []TypeDef   `json:"types"`
 	Nested          []NestedDef `json:"nested,omitempty"`
 }
@@ -195,7 +196,38 @@ func (s *Schema) Accepts(clientHash string) bool {
 		return true
 	}
 
-	return slices.Contains(s.AcceptedHashes, clientHash)
+	return slices.Contains(s.AcceptedHashes, clientHash) || slices.Contains(s.ReleasedHashes, clientHash)
+}
+
+// AllAcceptedHashes returns all hashes recognized alongside SchemaHash (both rolling dev
+// AcceptedHashes and pinned ReleasedHashes), deduplicated and excluding SchemaHash itself.
+func (s *Schema) AllAcceptedHashes() []string {
+	out := make([]string, 0, len(s.AcceptedHashes)+len(s.ReleasedHashes))
+	for _, h := range s.AcceptedHashes {
+		if h != "" && h != s.SchemaHash && !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+
+	for _, h := range s.ReleasedHashes {
+		if h != "" && h != s.SchemaHash && !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+
+	return out
+}
+
+// RecordRelease pins s.SchemaHash in s.ReleasedHashes so subsequent dev iterations never evict it.
+// Returns true if s.ReleasedHashes was modified.
+func RecordRelease(s *Schema) bool {
+	if s == nil || s.SchemaHash == "" || slices.Contains(s.ReleasedHashes, s.SchemaHash) {
+		return false
+	}
+
+	s.ReleasedHashes = append(s.ReleasedHashes, s.SchemaHash)
+
+	return true
 }
 
 // CheckCompatibility compares next against prev (the checked-in schema.json) and returns an
@@ -213,6 +245,7 @@ func CheckCompatibility(prev, next *Schema, breaking bool) (*Schema, error) {
 	if prev == nil {
 		out.SchemaRevision = 1
 		out.AcceptedHashes = []string{}
+		out.ReleasedHashes = nil
 
 		return &out, nil
 	}
@@ -220,6 +253,7 @@ func CheckCompatibility(prev, next *Schema, breaking bool) (*Schema, error) {
 	if prev.SchemaHash == next.SchemaHash {
 		out.SchemaRevision = prev.SchemaRevision
 		out.AcceptedHashes = slices.Clone(prev.AcceptedHashes)
+		out.ReleasedHashes = slices.Clone(prev.ReleasedHashes)
 
 		return &out, nil
 	}
@@ -229,17 +263,19 @@ func CheckCompatibility(prev, next *Schema, breaking bool) (*Schema, error) {
 			return nil, err
 		}
 
-		// Intentional breaking change resets accepted history.
+		// Intentional breaking change resets accepted and released history.
 		out.SchemaRevision = prev.SchemaRevision + 1
 		out.AcceptedHashes = []string{}
+		out.ReleasedHashes = nil
 
 		return &out, nil
 	}
 
 	out.SchemaRevision = prev.SchemaRevision + 1
+	out.ReleasedHashes = slices.Clone(prev.ReleasedHashes)
 
 	accepted := slices.Clone(prev.AcceptedHashes)
-	if !slices.Contains(accepted, prev.SchemaHash) {
+	if !slices.Contains(accepted, prev.SchemaHash) && !slices.Contains(out.ReleasedHashes, prev.SchemaHash) {
 		accepted = append(accepted, prev.SchemaHash)
 	}
 

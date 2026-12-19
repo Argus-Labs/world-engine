@@ -16,24 +16,24 @@ namespace WorldEngine.World
     internal interface ISyncMapStore
     {
         ITypeDescriptor Descriptor { get; }
-        void ApplyUpserts(ReadOnlySpan<byte> sectionBytes);
-        void ApplyDeletes(ReadOnlySpan<byte> sectionBytes);
-        void Clear(bool notify);
+        void ApplyUpserts(ReadOnlySpan<byte> sectionBytes, Action<Exception>? onError);
+        void ApplyDeletes(ReadOnlySpan<byte> sectionBytes, Action<Exception>? onError);
+        void Clear(bool notify, Action<Exception>? onError);
     }
 
     internal interface ISyncVarStore
     {
         ITypeDescriptor Descriptor { get; }
-        void ApplyValue(ReadOnlySpan<byte> valueBytes);
+        void ApplyValue(ReadOnlySpan<byte> valueBytes, Action<Exception>? onError);
         void Clear();
     }
 
     internal interface ISyncPlayerStore
     {
         ITypeDescriptor Descriptor { get; }
-        void ApplyValue(ReadOnlySpan<byte> valueBytes);
-        void Delete();
-        void Clear(bool notify);
+        void ApplyValue(ReadOnlySpan<byte> valueBytes, Action<Exception>? onError);
+        void Delete(Action<Exception>? onError);
+        void Clear(bool notify, Action<Exception>? onError);
     }
 
     /// <summary>
@@ -107,12 +107,12 @@ namespace WorldEngine.World
             return false;
         }
 
-        internal void Upsert(TKey key, TValue value)
+        internal void Upsert(TKey key, TValue value, Action<Exception>? onError = null)
         {
             if (_index.TryGetValue(key, out int existing))
             {
                 _slots[existing].Value = value;
-                Changed?.Invoke(key, RowChange.Update);
+                NotifyChanged(key, RowChange.Update, onError);
                 return;
             }
 
@@ -136,10 +136,10 @@ namespace WorldEngine.World
             _index.Add(key, slot);
             _count++;
 
-            Changed?.Invoke(key, RowChange.Insert);
+            NotifyChanged(key, RowChange.Insert, onError);
         }
 
-        internal void Delete(TKey key)
+        internal void Delete(TKey key, Action<Exception>? onError = null)
         {
             if (!_index.TryGetValue(key, out int slot))
             {
@@ -150,10 +150,28 @@ namespace WorldEngine.World
             _index.Remove(key);
             _count--;
 
-            Changed?.Invoke(key, RowChange.Delete);
+            NotifyChanged(key, RowChange.Delete, onError);
         }
 
-        void ISyncMapStore.ApplyUpserts(ReadOnlySpan<byte> sectionBytes)
+        private void NotifyChanged(TKey key, RowChange change, Action<Exception>? onError)
+        {
+            Action<TKey, RowChange>? handlers = Changed;
+            if (handlers == null)
+            {
+                return;
+            }
+
+            try
+            {
+                handlers(key, change);
+            }
+            catch (Exception ex)
+            {
+                onError?.Invoke(ex);
+            }
+        }
+
+        void ISyncMapStore.ApplyUpserts(ReadOnlySpan<byte> sectionBytes, Action<Exception>? onError)
         {
             var r = new MsgPackReader(sectionBytes);
             int rows = r.ReadArrayHeader();
@@ -172,22 +190,22 @@ namespace WorldEngine.World
                     r.Skip();
                 }
 
-                Upsert(key, value);
+                Upsert(key, value, onError);
             }
         }
 
-        void ISyncMapStore.ApplyDeletes(ReadOnlySpan<byte> sectionBytes)
+        void ISyncMapStore.ApplyDeletes(ReadOnlySpan<byte> sectionBytes, Action<Exception>? onError)
         {
             var r = new MsgPackReader(sectionBytes);
             int keys = r.ReadArrayHeader();
             for (int i = 0; i < keys; i++)
             {
                 TKey key = _type.ReadKey(ref r);
-                Delete(key);
+                Delete(key, onError);
             }
         }
 
-        void ISyncMapStore.Clear(bool notify)
+        void ISyncMapStore.Clear(bool notify, Action<Exception>? onError)
         {
             if (_count == 0)
             {
@@ -213,7 +231,7 @@ namespace WorldEngine.World
                 UnlinkSlot(slot);
                 _index.Remove(key);
                 _count--;
-                Changed?.Invoke(key, RowChange.Delete);
+                NotifyChanged(key, RowChange.Delete, onError);
             }
 
             _slotUsed = 0;
@@ -413,12 +431,23 @@ namespace WorldEngine.World
             return false;
         }
 
-        void ISyncVarStore.ApplyValue(ReadOnlySpan<byte> valueBytes)
+        void ISyncVarStore.ApplyValue(ReadOnlySpan<byte> valueBytes, Action<Exception>? onError)
         {
             var r = new MsgPackReader(valueBytes);
             _value = _type.ReadValue(ref r);
             HasValue = true;
-            Changed?.Invoke(_value);
+            Action<T>? handlers = Changed;
+            if (handlers != null)
+            {
+                try
+                {
+                    handlers(_value);
+                }
+                catch (Exception ex)
+                {
+                    onError?.Invoke(ex);
+                }
+            }
         }
 
         void ISyncVarStore.Clear()
@@ -463,15 +492,15 @@ namespace WorldEngine.World
             return false;
         }
 
-        void ISyncPlayerStore.ApplyValue(ReadOnlySpan<byte> valueBytes)
+        void ISyncPlayerStore.ApplyValue(ReadOnlySpan<byte> valueBytes, Action<Exception>? onError)
         {
             var r = new MsgPackReader(valueBytes);
             _value = _type.ReadValue(ref r);
             HasValue = true;
-            Changed?.Invoke(true);
+            NotifyChanged(true, onError);
         }
 
-        void ISyncPlayerStore.Delete()
+        void ISyncPlayerStore.Delete(Action<Exception>? onError)
         {
             if (!HasValue)
             {
@@ -480,10 +509,10 @@ namespace WorldEngine.World
 
             HasValue = false;
             _value = default!;
-            Changed?.Invoke(false);
+            NotifyChanged(false, onError);
         }
 
-        void ISyncPlayerStore.Clear(bool notify)
+        void ISyncPlayerStore.Clear(bool notify, Action<Exception>? onError)
         {
             if (!HasValue)
             {
@@ -494,7 +523,25 @@ namespace WorldEngine.World
             _value = default!;
             if (notify)
             {
-                Changed?.Invoke(false);
+                NotifyChanged(false, onError);
+            }
+        }
+
+        private void NotifyChanged(bool present, Action<Exception>? onError)
+        {
+            Action<bool>? handlers = Changed;
+            if (handlers == null)
+            {
+                return;
+            }
+
+            try
+            {
+                handlers(present);
+            }
+            catch (Exception ex)
+            {
+                onError?.Invoke(ex);
             }
         }
     }

@@ -61,7 +61,7 @@ func writeTSSchemaConst(b *bytes.Buffer, s *msgpack.Schema) {
 	fmt.Fprintf(b, "  schemaRevision: %dn,\n", s.SchemaRevision)
 	b.WriteString("  acceptedHashes: [")
 
-	for i, h := range s.AcceptedHashes {
+	for i, h := range s.AllAcceptedHashes() {
 		if i > 0 {
 			b.WriteString(", ")
 		}
@@ -101,8 +101,9 @@ func writeTSStruct(b *bytes.Buffer, ident string, fields []msgpack.FieldDef, typ
 	fmt.Fprintf(b, "export function write%s(w: MsgPackWriter, v: %s): void {\n", ident, ident)
 	fmt.Fprintf(b, "  w.writeArrayHeader(%d);\n", len(fields))
 
+	seq := 0
 	for _, f := range fields {
-		writeTSWriteStmt(b, "  ", f.Type, "v."+tsFieldName(f.Name), typeIdents, 0)
+		writeTSWriteStmt(b, "  ", f.Type, "v."+tsFieldName(f.Name), typeIdents, &seq)
 	}
 
 	b.WriteString("}\n\n")
@@ -304,7 +305,7 @@ func writeTSWriteStmt(
 	ref msgpack.TypeRef,
 	valExpr string,
 	typeIdents map[string]string,
-	depth int,
+	seq *int,
 ) {
 	switch ref.Kind {
 	case refBool:
@@ -326,14 +327,18 @@ func writeTSWriteStmt(
 	case refBytes:
 		fmt.Fprintf(b, "%sw.writeBytes(%s);\n", indent, valExpr)
 	case refSlice:
-		el := fmt.Sprintf("_e%d", depth)
+		id := *seq
+		*seq++
+		el := fmt.Sprintf("_e%d", id)
 
 		fmt.Fprintf(b, "%sw.writeArrayHeader(%s.length);\n", indent, valExpr)
 		fmt.Fprintf(b, "%sfor (const %s of %s) {\n", indent, el, valExpr)
-		writeTSWriteStmt(b, indent+"  ", *ref.Elem, el, typeIdents, depth+1)
+		writeTSWriteStmt(b, indent+"  ", *ref.Elem, el, typeIdents, seq)
 		fmt.Fprintf(b, "%s}\n", indent)
 	case refArray:
-		idx := fmt.Sprintf("_i%d", depth)
+		id := *seq
+		*seq++
+		idx := fmt.Sprintf("_i%d", id)
 
 		fmt.Fprintf(b, "%sw.writeArrayHeader(%d);\n", indent, ref.Length)
 		fmt.Fprintf(b, "%sfor (let %s = 0; %s < %d; %s++) {\n", indent, idx, idx, ref.Length, idx)
@@ -350,12 +355,14 @@ func writeTSWriteStmt(
 				tsZeroExpr(*ref.Elem, typeIdents),
 			),
 			typeIdents,
-			depth+1,
+			seq,
 		)
 		fmt.Fprintf(b, "%s}\n", indent)
 	case refMap:
-		ent := fmt.Sprintf("_entries%d", depth)
-		kv := fmt.Sprintf("_kv%d", depth)
+		id := *seq
+		*seq++
+		ent := fmt.Sprintf("_entries%d", id)
+		kv := fmt.Sprintf("_kv%d", id)
 
 		fmt.Fprintf(
 			b,
@@ -366,8 +373,8 @@ func writeTSWriteStmt(
 		)
 		fmt.Fprintf(b, "%sw.writeMapHeader(%s.length);\n", indent, ent)
 		fmt.Fprintf(b, "%sfor (const %s of %s) {\n", indent, kv, ent)
-		writeTSWriteStmt(b, indent+"  ", *ref.Key, kv+"[0]", typeIdents, depth+1)
-		writeTSWriteStmt(b, indent+"  ", *ref.Elem, kv+"[1]", typeIdents, depth+1)
+		writeTSWriteStmt(b, indent+"  ", *ref.Key, kv+"[0]", typeIdents, seq)
+		writeTSWriteStmt(b, indent+"  ", *ref.Elem, kv+"[1]", typeIdents, seq)
 		fmt.Fprintf(b, "%s}\n", indent)
 	case refStruct:
 		fmt.Fprintf(b, "%swrite%s(w, %s);\n", indent, tsType(ref, typeIdents), valExpr)
@@ -380,7 +387,9 @@ func tsCodecExpr(ref msgpack.TypeRef, typeIdents map[string]string) string {
 	}
 
 	var wBuf bytes.Buffer
-	writeTSWriteStmt(&wBuf, "", ref, "v", typeIdents, 0)
+
+	seq := 0
+	writeTSWriteStmt(&wBuf, "", ref, "v", typeIdents, &seq)
 	writeBody := strings.TrimSpace(wBuf.String())
 
 	return fmt.Sprintf("{ read: (r) => %s, write: (w, v) => { %s } }",
