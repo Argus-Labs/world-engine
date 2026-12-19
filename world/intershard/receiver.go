@@ -679,10 +679,12 @@ func (l *Link) acknowledge(ctx context.Context) {
 				return
 			}
 
-			flushCtx, cancel := context.WithTimeout(ctx, l.opts.PublishTimeout)
-			_ = l.opts.Conn.FlushWithContext(flushCtx)
+			if l.opts.Conn.IsConnected() {
+				flushCtx, cancel := context.WithTimeout(ctx, l.opts.PublishTimeout)
+				_ = l.opts.Conn.FlushWithContext(flushCtx)
 
-			cancel()
+				cancel()
+			}
 
 			if ctx.Err() == nil {
 				l.acks.drained.Store(true)
