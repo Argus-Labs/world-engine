@@ -23,13 +23,13 @@ import (
 )
 
 // -------------------------------------------------------------------------------------------------
-// The children: this test binary, run as a shard, as the broker, or as a replay
+// The children: this test binary, run as a shard or as the broker
 // -------------------------------------------------------------------------------------------------
 
 const (
 	// envChild, when set, makes the test binary a child of the given kind: it runs none of its tests.
 	envChild = "ISC_HOSTTEST_CHILD"
-	// envSide is the shard a child is, envLife the life of its journal, and envNATS the broker's URL.
+	// envSide is the shard a child is, envLife the life of its snapshots, and envNATS the broker's URL.
 	envSide = "ISC_HOSTTEST_SIDE"
 	envLife = "ISC_HOSTTEST_LIFE"
 	envNATS = "ISC_HOSTTEST_NATS"
@@ -108,41 +108,32 @@ func shardMain() {
 		g.life = uint32(life)
 	}
 
-	mods := g.modules()
+	factory := g.factory()
 
-	lock, catalog, err := wireOf(mods)
+	catalog, err := wireOf(factory)
 	if err != nil {
-		refuse("the game's wire lock", err)
+		refuse("the game's wire catalog", err)
 	}
 
 	opts := server.FromEnv()
-	opts.Lock = lock
-
-	// A replay serves nothing: it has no link, and nobody to report to.
-	serving := len(os.Args) == 1
+	opts.Catalog = catalog
 
 	// Whatever the environment says, a test's servers take ports the system picks: the link
 	// offers its operations, so the shard has a management listener too.
 	opts.Listen = "127.0.0.1:0"
 	opts.ManagementListen = "127.0.0.1:0"
 
-	// In every mode: the limits are part of the config hash a replay checks the journal with.
-	limitOutbox(&opts, g.address())
+	limitOutbox(&opts)
 
-	// The link is built here, where the host's meter provider is known.
-	var f *fixture
-
-	if serving {
-		f = childFixture(g, catalog, linkMeter(&opts))
-		opts.Links = f.links()
-		opts.WrapStorage = f.wrapStorage
-	}
+	f := childFixture(g, catalog, linkMeter(&opts))
+	opts.Links = f.links()
+	opts.BeforeSnapshotWrite = f.beforeSnapshotWrite
 
 	go control(os.Stdin, f)
 
 	time.AfterFunc(childLifetime, func() { os.Exit(exitOrphaned) })
 
-	server.Main(opts, mods...)
+	server.Main(opts, factory)
 }
 
 // connect connects to the broker at url, as a shard's process does: for as long as it takes, and

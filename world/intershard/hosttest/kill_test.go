@@ -140,7 +140,7 @@ func (m *matrix) count(s *shard, point string, last, recovered report) {
 	m.total++
 	m.byVictim[s.name()]++
 
-	// The journal's promise, whatever the kill: a recovery reaches every tick it called durable.
+	// The snapshot writer's promise, whatever the kill: a recovery reaches every tick it called durable.
 	require.GreaterOrEqual(m.t, recovered.Tick, last.Durable,
 		"%s was told tick %d was durable, and came back at tick %d after a kill at %q", s.name(), last.Durable,
 		recovered.Tick, point)
@@ -249,19 +249,19 @@ func (m *matrix) certain(s, peer *shard, point string, killed, recovered, peerBe
 
 	switch point {
 	case pointLostPosted, pointLostApplied:
-		// The storage hung after StalledAt. The process went on for many ticks that posted, or
-		// applied, and the host called none of them durable; the log holds none of them. What they
+		// The snapshot writer hung after StalledAt. The process went on for many ticks that posted,
+		// or applied, and the host called none of them durable; no snapshot holds them. What they
 		// posted must not have left, and what they applied must not have been acknowledged: the
 		// process that follows runs those ticks again and posts something else, under another salt,
 		// so either would show at the end of the scenario.
 		require.GreaterOrEqual(m.t, killed.Lost, uint64(lostTicksBeforeKill), "%s", point)
 		require.GreaterOrEqual(m.t, killed.Tick-killed.StalledAt, uint64(lostTicksBeforeKill), "%s", point)
 		require.LessOrEqual(m.t, killed.Durable, killed.StalledAt,
-			"%s: the host called tick %d durable, and %s's storage had hung after tick %d", point, killed.Durable,
-			s.name(), killed.StalledAt)
+			"%s: the host called tick %d durable, and %s's snapshot writer had hung after tick %d", point,
+			killed.Durable, s.name(), killed.StalledAt)
 		require.LessOrEqual(m.t, recovered.Tick, killed.StalledAt,
-			"%s: %s came back at tick %d, and its storage had hung after tick %d", point, s.name(), recovered.Tick,
-			killed.StalledAt)
+			"%s: %s came back at tick %d, and its snapshot writer had hung after tick %d", point, s.name(),
+			recovered.Tick, killed.StalledAt)
 	case pointPostedDurable:
 		// The tick that posted was durable and nothing of it was published: it is in the outbox.
 		require.Positive(m.t, recovered.Outbox, "%s: %s came back with an empty outbox", point, s.name())
@@ -408,7 +408,7 @@ func seedOf(t *testing.T) uint64 {
 }
 
 // TestKillMatrix kills the processes of two shards that post to each other, each kill a real
-// SIGKILL followed by a new process on the same journal directory: each shard at every kill point
+// SIGKILL followed by a new process on the same snapshot directory: each shard at every kill point
 // (see the package documentation), during its restart, at times the seed picks, and both at once.
 // After every kill the exchange must go on in both directions, and at the end the claim must
 // hold: every message of a tick that survived was applied exactly once, in the order its sender

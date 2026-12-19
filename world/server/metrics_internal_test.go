@@ -3,7 +3,6 @@ package server
 import (
 	"testing"
 
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -11,14 +10,13 @@ import (
 	"github.com/argus-labs/world-engine/world"
 )
 
-// BenchmarkObserver measures what the host's observer adds to a tick for each system it runs: two
-// readings of the clock and one value in a histogram. One iteration is one tick of a shard with
-// 29 systems, which is how many the combat example has, that do nothing.
+// BenchmarkObserver measures what the host's observer adds to a tick for each phase it runs: two
+// readings of the clock and one value in a histogram.
 //
 //   - NoExporter is a host whose process exports no metrics: the meter provider is the no-op one.
 //   - SDK is a host whose metrics are collected, by an exporter or by a test's reader.
 func BenchmarkObserver(b *testing.B) {
-	const systems = 29
+	phaseNames := []string{"input", "combat", "attacks", "movement", "physics", "timers", "cleanup"}
 
 	for _, c := range []struct {
 		name   string
@@ -35,16 +33,9 @@ func BenchmarkObserver(b *testing.B) {
 				b.Fatal(err)
 			}
 
-			o := &observer{m: m, ctx: b.Context(), live: true, systems: make([]observed, systems)}
-			for i := range o.systems {
-				name := string(rune('a' + i))
-				o.systems[i] = observed{
-					name: name,
-					record: []metric.RecordOption{
-						metric.WithAttributeSet(attribute.NewSet(attrSystemName.String(name))),
-					},
-				}
-			}
+			o := newObserver(m)
+			o.ctx = b.Context()
+			o.live = true
 
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -52,14 +43,15 @@ func BenchmarkObserver(b *testing.B) {
 			for tick := range b.N {
 				o.TickBegin(world.TickNum(tick))
 
-				for i := range systems {
-					o.SystemBegin(i, false)
-					o.SystemEnd(i, false)
+				for _, name := range phaseNames {
+					o.PhaseBegin(name)
+					o.PhaseEnd(name)
 				}
 
 				o.CommitBegin()
 				o.CommitEnd()
 				o.TickEnd(world.TickNum(tick), world.TickCommitted)
+				o.flush()
 			}
 		})
 	}

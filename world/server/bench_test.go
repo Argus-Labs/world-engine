@@ -13,32 +13,18 @@ import (
 	"go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
-	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
-	"github.com/argus-labs/world-engine/world/session"
 )
 
-// Synthetic workload of replicated positions and player commands.
 const (
 	tierSPlayers = 4
 	tierSMobs    = 200
 	tierSHits    = 10
 )
 
-type SeedTierS struct {
-	Entities  world.Entities
-	Positions world.Write[combat.Position]
-}
-
-func (s SeedTierS) Run(world.Tick) {
-	for i := range tierSMobs {
-		s.Positions.Set(s.Entities.Spawn(world.HostIdentity), combat.Position{X: float64(i)})
-	}
-}
-
 type tierSLink struct {
-	hits    [tierSHits]combat.Pulse
+	hits    [tierSHits]Pulse
 	tick    int
 	mu      sync.Mutex
 	ran     int
@@ -48,20 +34,20 @@ type tierSLink struct {
 
 var _ server.Link = (*tierSLink)(nil)
 
-func (l *tierSLink) Recovered(*world.World, uint64, world.TickNum) error { return nil }
+func (l *tierSLink) Recovered(*world.World, uint64, world.TickNum, []string) error { return nil }
 
-func (l *tierSLink) Admit(dst []world.Input) []world.Input {
+func (l *tierSLink) Admit(dst []world.InputItem) ([]world.InputItem, []string) {
 	for k := range l.hits {
-		l.hits[k] = combat.Pulse{Value: l.tick + k}
-		dst = append(dst, world.Input{Sender: world.HostIdentity, Body: &l.hits[k]})
+		l.hits[k] = Pulse{Value: l.tick + k}
+		dst = append(dst, world.InputItem{Sender: world.HostIdentity, Body: &l.hits[k]})
 	}
 
 	l.tick++
 
-	return dst
+	return dst, nil
 }
 
-func (l *tierSLink) Committed(*world.TickResult, []world.Reply) {
+func (l *tierSLink) Committed(*world.TickResult, []world.Reply) []world.OutboxID {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -71,12 +57,14 @@ func (l *tierSLink) Committed(*world.TickResult, []world.Reply) {
 		close(l.reached)
 		l.reached = nil
 	}
+
+	return nil
 }
 
 func (l *tierSLink) Durable(world.TickNum)       {}
+func (l *tierSLink) Flush(context.Context) error { return nil }
 func (l *tierSLink) Close(context.Context) error { return nil }
 
-// after returns a channel that is closed when the shard has run ticks more ticks.
 func (l *tierSLink) after(ticks int) <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -91,7 +79,6 @@ func (l *tierSLink) after(ticks int) <-chan struct{} {
 // The benchmark
 // -------------------------------------------------------------------------------------------------
 
-// tierSMeasured is what the host's metrics, and the process, say at one moment.
 type tierSMeasured struct {
 	phases map[string]series
 	whole  series
@@ -116,48 +103,19 @@ func measureTierS(tb testing.TB, reader *sdkmetric.ManualReader) tierSMeasured {
 	}
 }
 
-// BenchmarkTierSHost measures what the host costs around a Tier S combat tick: a real host on a
-// loopback port with a file journal that syncs every batch, four clients that each mirror the
-// shard over the real transport and send one command a tick, and ten input signals a tick from a
-// link. One iteration is one tick. The numbers are the host's own phase metrics over the measured
-// ticks, in nanoseconds a tick:
-//
-//   - admit-ns: taking what the sessions received and asking the link;
-//   - tick-ns: the shard's systems and commit;
-//   - journal-ns: encoding the tick's record and handing it to the journal's writer, and on a
-//     snapshot tick encoding the snapshot;
-//   - build-ns: building the four sessions' frames;
-//   - write-ns: copying each frame to its session's queue and handing out the replies;
-//   - host-ns: the whole boundary, which is the sum of the five;
-//   - around-ns: host-ns less tick-ns, the cost of being a server;
-//   - release-ns: the time per tick spent telling links about the journal watermark.
-//
-// These are the tick loop's goroutine alone. The sessions' writers put the frames on their sockets
-// and the journal's writer syncs the log on goroutines of their own: cpu-ns is the processor time
-// of the whole process a tick, which has those in it, and the four clients too, since they run in
-// the benchmark's process. frame-B is the size of a tick's four frames together.
-//
-// The 20Hz case is a paced shard. Between two ticks the processor has gone on to
-// other things, and every tick starts cold. The 2000Hz case leaves it no time to.
-//
-//	taskset -c 0-5 go test ./world/server -run '^$' -bench TierSHost -benchtime 600x
+func tierSGame() (world.Factory, *tierSLink) {
+	return game(tierSPlayers, withSignals, func(c *gameConfig) { c.mobs = tierSMobs }), &tierSLink{}
+}
+
+// BenchmarkTierSHost measures what the host costs around a Tier S tick with real clients and
+// periodic snapshots.
 func BenchmarkTierSHost(b *testing.B) {
 	for _, rate := range []int{20, 2000} {
 		b.Run(fmt.Sprintf("%dHz", rate), func(b *testing.B) { benchTierSHost(b, rate) })
 	}
 }
 
-func tierSGame() ([]world.ModuleDef, *tierSLink) {
-	return game(tierSPlayers, world.Module("load", world.Init(SeedTierS{})), session.Module()), &tierSLink{}
-}
-
-// BenchmarkTierSLoop is the tick loop alone at Tier S: a host with its file journal and its
-// telemetry and no session, ticked back to back on the benchmark's goroutine. One iteration is one
-// tick boundary: taking the link's ten input signals, the tick through the journal's driver, a
-// frame build with no connected clients. Allocation counts include the journal writer.
-//
-//   - NoExporter is a host whose process exports no metrics.
-//   - SDK is a host whose metrics are collected.
+// BenchmarkTierSLoop measures the tick loop alone at Tier S without connected sessions.
 func BenchmarkTierSLoop(b *testing.B) {
 	for _, c := range []struct {
 		name   string
@@ -169,13 +127,13 @@ func BenchmarkTierSLoop(b *testing.B) {
 		}},
 	} {
 		b.Run(c.name, func(b *testing.B) {
-			mods, link := tierSGame()
+			factory, link := tierSGame()
 
-			opts := options(b, b.TempDir(), mods)
+			opts := options(b, b.TempDir(), factory)
 			opts.MeterProvider = c.meters()
 			opts.Links = []server.Link{link}
 
-			h, err := server.New(opts, mods...)
+			h, err := server.New(opts, factory)
 			require.NoError(b, err)
 
 			b.Cleanup(func() { require.NoError(b, h.Close()) })
@@ -198,7 +156,6 @@ func BenchmarkTierSLoop(b *testing.B) {
 func benchTierSHost(b *testing.B, rate int) {
 	b.Helper()
 
-	// The measured ticks follow a second of warm-up: the sessions' baselines, and the pools filling.
 	warmUp := rate
 
 	reader := sdkmetric.NewManualReader()
@@ -206,23 +163,22 @@ func benchTierSHost(b *testing.B, rate int) {
 
 	b.Cleanup(func() { _ = meters.Shutdown(context.Background()) })
 
-	mods, link := tierSGame()
+	factory, link := tierSGame()
 
-	opts := options(b, b.TempDir(), mods)
+	opts := options(b, b.TempDir(), factory)
 	opts.TickRate = rate
 	opts.MeterProvider = meters
 	opts.Links = []server.Link{link}
 	opts.Sessions.CommandRate = 1_000_000
 	opts.Sessions.CommandBurst = 1_000_000
 
-	r := serve(b, opts, mods)
+	r := serve(b, opts, factory)
 	catalog := r.host.Catalog()
 
 	streams := make([]*stream, tierSPlayers)
 
 	for i := range streams {
 		p := newPlayer(b, i, r.url, catalog)
-		// One command for every message the session receives: one a tick.
 		p.eachMessage = func(l *stream) { p.hit(l) }
 
 		b.Cleanup(p.closeIdle)
@@ -259,7 +215,7 @@ func benchTierSHost(b *testing.B, rate int) {
 	ticks := float64(after.whole.count - before.whole.count)
 	perTick := func(now, then series) float64 { return (now.sum - then.sum) * 1e9 / ticks }
 
-	for _, phase := range []string{"admit", "tick", "journal", "build", "write"} {
+	for _, phase := range []string{"admit", "tick", "build", "write", "snapshot"} {
 		b.ReportMetric(perTick(after.phases[phase], before.phases[phase]), phase+"-ns/op")
 	}
 

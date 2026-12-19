@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
@@ -30,11 +30,12 @@ type operable struct {
 
 var _ server.OperableLink = (*operable)(nil)
 
-func (*operable) Recovered(*world.World, uint64, world.TickNum) error { return nil }
-func (*operable) Admit(dst []world.Input) []world.Input               { return dst }
-func (*operable) Committed(*world.TickResult, []world.Reply)          {}
-func (*operable) Durable(world.TickNum)                               {}
-func (*operable) Close(context.Context) error                         { return nil }
+func (*operable) Recovered(*world.World, uint64, world.TickNum, []string) error { return nil }
+func (*operable) Admit(dst []world.InputItem) ([]world.InputItem, []string)     { return dst, nil }
+func (*operable) Committed(*world.TickResult, []world.Reply) []world.OutboxID   { return nil }
+func (*operable) Durable(world.TickNum)                                         {}
+func (*operable) Flush(context.Context) error                                   { return nil }
+func (*operable) Close(context.Context) error                                   { return nil }
 
 func (o *operable) Parked() []server.ParkedDestination {
 	o.mu.Lock()
@@ -77,39 +78,37 @@ func (o *operable) done() ([]world.Address, []world.Address) {
 
 // linkClient returns a client of a host's link service on its management listener, and the
 // function that closes its connections.
-func linkClient(r *running, opts ...connect.ClientOption) (worldv2connect.LinkServiceClient, func()) {
+func linkClient(r *running, opts ...connect.ClientOption) (worldv3connect.LinkServiceClient, func()) {
 	httpClient, closeIdle := session.NewH2CClient()
 
-	return worldv2connect.NewLinkServiceClient(httpClient, "http://"+r.host.ManagementAddr().String(), opts...),
+	return worldv3connect.NewLinkServiceClient(httpClient, "http://"+r.host.ManagementAddr().String(), opts...),
 		closeIdle
 }
 
 // TestTheLinkServiceServesAnOperableLink: a host whose link is a server.OperableLink binds the
 // management listener without Options.Debug and serves the link service on it, and only there:
-// Parked lists what the links have parked, in address order, and Retry and Drop reach the link
-// that parked the address and no other; an address nobody parked is not found. The debug service
-// is not served without Options.Debug, and a host whose links offer nothing binds no management
-// listener (review F12).
+// Parked lists what the links have parked (including Epoch), in address order, and Retry and Drop
+// reach the link that parked the address and no other.
 func TestTheLinkServiceServesAnOperableLink(t *testing.T) {
 	t.Parallel()
 
 	since := time.Date(2031, 2, 3, 4, 5, 6, 0, time.UTC)
 	first := &operable{parked: []server.ParkedDestination{
 		{
-			To: "game.west", Refused: world.OutboxID{Tick: 7, Seq: 2}, Reason: "maximum payload exceeded",
-			Since: since, Messages: 3, Bytes: 300,
+			To: "game.west", Refused: world.OutboxID{Epoch: 42, Tick: 7, Seq: 2},
+			Reason: "maximum payload exceeded", Since: since, Messages: 3, Bytes: 300,
 		},
-		{To: "game.zeta", Refused: world.OutboxID{Tick: 9}, Reason: "too large", Since: since},
+		{To: "game.zeta", Refused: world.OutboxID{Epoch: 42, Tick: 9}, Reason: "too large", Since: since},
 	}}
 	second := &operable{parked: []server.ParkedDestination{
-		{To: "game.east", Refused: world.OutboxID{Tick: 8}, Reason: "too large", Since: since},
+		{To: "game.east", Refused: world.OutboxID{Epoch: 43, Tick: 8}, Reason: "too large", Since: since},
 	}}
 
-	mods := game(1)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(1)
+	opts := options(t, t.TempDir(), factory)
 	opts.Links = []server.Link{first, &recordingLink{}, second}
 
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 	require.NotNil(t, r.host.ManagementAddr(), "an operable link needs the management listener")
 
 	links, closeLinks := linkClient(r)
@@ -117,7 +116,7 @@ func TestTheLinkServiceServesAnOperableLink(t *testing.T) {
 
 	ctx := t.Context()
 
-	got, err := links.Parked(ctx, request(&worldv2.ParkedRequest{}))
+	got, err := links.Parked(ctx, request(&worldv3.ParkedRequest{}))
 	require.NoError(t, err)
 
 	addresses := make([]string, 0, len(got.Msg.GetDestinations()))
@@ -129,6 +128,7 @@ func TestTheLinkServiceServesAnOperableLink(t *testing.T) {
 
 	west := got.Msg.GetDestinations()[1]
 	assert.Equal(t, "maximum payload exceeded", west.GetReason())
+	assert.Equal(t, uint64(42), west.GetEpoch())
 	assert.Equal(t, uint64(7), west.GetTick())
 	assert.Equal(t, uint32(2), west.GetSeq())
 	assert.Equal(t, since.UnixNano(), west.GetParkedAtUnixNano())
@@ -136,10 +136,10 @@ func TestTheLinkServiceServesAnOperableLink(t *testing.T) {
 	assert.Equal(t, uint64(300), west.GetBytes())
 
 	// Each operation reaches the link that parked the address.
-	_, err = links.Retry(ctx, request(&worldv2.RetryRequest{Address: "game.west"}))
+	_, err = links.Retry(ctx, request(&worldv3.RetryRequest{Address: "game.west"}))
 	require.NoError(t, err)
 
-	_, err = links.Drop(ctx, request(&worldv2.DropRequest{Address: "game.east"}))
+	_, err = links.Drop(ctx, request(&worldv3.DropRequest{Address: "game.east"}))
 	require.NoError(t, err)
 
 	retried, dropped := first.done()
@@ -150,17 +150,17 @@ func TestTheLinkServiceServesAnOperableLink(t *testing.T) {
 	assert.Empty(t, retried)
 	assert.Equal(t, []world.Address{"game.east"}, dropped)
 
-	// An address no link has parked, any more or ever, is not found; an empty one is invalid.
-	_, err = links.Retry(ctx, request(&worldv2.RetryRequest{Address: "game.west"}))
+	// An address no link has parked is not found; an empty one is invalid.
+	_, err = links.Retry(ctx, request(&worldv3.RetryRequest{Address: "game.west"}))
 	requireCode(t, connect.CodeNotFound, err)
 
-	_, err = links.Drop(ctx, request(&worldv2.DropRequest{Address: "game.nowhere"}))
+	_, err = links.Drop(ctx, request(&worldv3.DropRequest{Address: "game.nowhere"}))
 	requireCode(t, connect.CodeNotFound, err)
 
-	_, err = links.Retry(ctx, request(&worldv2.RetryRequest{}))
+	_, err = links.Retry(ctx, request(&worldv3.RetryRequest{}))
 	requireCode(t, connect.CodeInvalidArgument, err)
 
-	got, err = links.Parked(ctx, request(&worldv2.ParkedRequest{}))
+	got, err = links.Parked(ctx, request(&worldv3.ParkedRequest{}))
 	require.NoError(t, err)
 	require.Len(t, got.Msg.GetDestinations(), 1)
 	assert.Equal(t, "game.zeta", got.Msg.GetDestinations()[0].GetAddress())
@@ -169,26 +169,25 @@ func TestTheLinkServiceServesAnOperableLink(t *testing.T) {
 	httpClient, closeIdle := session.NewH2CClient()
 	defer closeIdle()
 
-	_, err = worldv2connect.NewLinkServiceClient(httpClient, r.url).
-		Parked(ctx, request(&worldv2.ParkedRequest{}))
+	_, err = worldv3connect.NewLinkServiceClient(httpClient, r.url).
+		Parked(ctx, request(&worldv3.ParkedRequest{}))
 	requireCode(t, connect.CodeUnimplemented, err)
 
 	debug, closeDebug := debugClient(r)
 	defer closeDebug()
 
-	_, err = debug.Pause(ctx, request(&worldv2.PauseRequest{}))
+	_, err = debug.Pause(ctx, request(&worldv3.PauseRequest{}))
 	requireCode(t, connect.CodeUnimplemented, err)
 
 	// Links that offer nothing need no management listener.
-	plain := options(t, t.TempDir(), mods)
+	plain := options(t, t.TempDir(), factory)
 	plain.Links = []server.Link{&recordingLink{}}
 
-	assert.Nil(t, serve(t, plain, mods).host.ManagementAddr())
+	assert.Nil(t, serve(t, plain, factory).host.ManagementAddr())
 }
 
 // TestTheLinkServiceNeedsTheToken: with an operator token, every call of the link service must
-// carry it, before anything reaches a link; a host whose link service is all it manages still
-// refuses an address off the loopback interface without a token (review F12, F17).
+// carry it before anything reaches a link.
 func TestTheLinkServiceNeedsTheToken(t *testing.T) {
 	t.Parallel()
 
@@ -196,26 +195,26 @@ func TestTheLinkServiceNeedsTheToken(t *testing.T) {
 
 	link := &operable{parked: []server.ParkedDestination{{To: "game.west", Reason: "too large"}}}
 
-	mods := game(1)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(1)
+	opts := options(t, t.TempDir(), factory)
 	opts.Links = []server.Link{link}
 	opts.ManagementToken = token
 
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 
 	anonymous, closeAnonymous := linkClient(r)
 	defer closeAnonymous()
 
 	ctx := t.Context()
 
-	_, err := anonymous.Parked(ctx, request(&worldv2.ParkedRequest{}))
+	_, err := anonymous.Parked(ctx, request(&worldv3.ParkedRequest{}))
 	requireCode(t, connect.CodeUnauthenticated, err)
 	require.ErrorContains(t, err, "WORLD_MANAGEMENT_TOKEN")
 
-	_, err = anonymous.Retry(ctx, request(&worldv2.RetryRequest{Address: "game.west"}))
+	_, err = anonymous.Retry(ctx, request(&worldv3.RetryRequest{Address: "game.west"}))
 	requireCode(t, connect.CodeUnauthenticated, err)
 
-	_, err = anonymous.Drop(ctx, request(&worldv2.DropRequest{Address: "game.west"}))
+	_, err = anonymous.Drop(ctx, request(&worldv3.DropRequest{Address: "game.west"}))
 	requireCode(t, connect.CodeUnauthenticated, err)
 
 	retried, dropped := link.done()
@@ -225,34 +224,33 @@ func TestTheLinkServiceNeedsTheToken(t *testing.T) {
 	operator, closeOperator := linkClient(r, connect.WithInterceptors(bearer(token)))
 	defer closeOperator()
 
-	_, err = operator.Retry(ctx, request(&worldv2.RetryRequest{Address: "game.west"}))
+	_, err = operator.Retry(ctx, request(&worldv3.RetryRequest{Address: "game.west"}))
 	require.NoError(t, err)
 
 	retried, _ = link.done()
 	assert.Equal(t, []world.Address{"game.west"}, retried)
 
 	// Off the loopback interface, a host with an operable link and no Debug needs a token too.
-	public := options(t, t.TempDir(), mods)
+	public := options(t, t.TempDir(), factory)
 	public.Links = []server.Link{&operable{}}
 	public.ManagementListen = "0.0.0.0:0"
 
-	_, err = server.New(public, mods...)
+	_, err = server.New(public, factory)
 	require.ErrorContains(t, err, "WORLD_MANAGEMENT_TOKEN")
 }
 
 // TestTheLinkServiceAnswersUnavailableOnceTheShardStops: a call that reaches the link service
-// after the tick loop has stopped reaches no link, which may be closed, and says the shard is
-// unavailable.
+// after the tick loop has stopped reaches no link and says the shard is unavailable.
 func TestTheLinkServiceAnswersUnavailableOnceTheShardStops(t *testing.T) {
 	t.Parallel()
 
 	link := &operable{parked: []server.ParkedDestination{{To: "game.west", Reason: "too large"}}}
 
-	mods := game(1)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(1)
+	opts := options(t, t.TempDir(), factory)
 	opts.Links = []server.Link{link}
 
-	h, err := server.New(opts, mods...)
+	h, err := server.New(opts, factory)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -260,13 +258,12 @@ func TestTheLinkServiceAnswersUnavailableOnceTheShardStops(t *testing.T) {
 
 	go func() { done <- h.Serve(ctx) }()
 
-	// The loop runs a request once it ticks.
 	require.NoError(t, h.Between(t.Context(), func() {}))
 	cancel()
 	require.NoError(t, <-done)
 
-	err = server.CallLinkService(h, func(s worldv2connect.LinkServiceHandler) error {
-		_, err := s.Retry(t.Context(), request(&worldv2.RetryRequest{Address: "game.west"}))
+	err = server.CallLinkService(h, func(s worldv3connect.LinkServiceHandler) error {
+		_, err := s.Retry(t.Context(), request(&worldv3.RetryRequest{Address: "game.west"}))
 
 		return err
 	})

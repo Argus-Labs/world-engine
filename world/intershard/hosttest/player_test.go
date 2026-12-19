@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world/session"
 	"github.com/argus-labs/world-engine/world/wire"
 )
@@ -46,7 +46,7 @@ func openPlayer(url string, catalog *wire.Catalog, name string) (*player, error)
 	ctx, cancel := context.WithCancel(context.Background())
 
 	hash := catalog.SchemaHash()
-	hello := &worldv2.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
+	hello := &worldv3.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
 
 	header := http.Header{}
 	header.Set(session.DevPlayerIDHeader, name)
@@ -103,7 +103,7 @@ func (w *testWorld) play() {
 	c := &crowd{stop: make(chan struct{})}
 
 	for _, s := range w.shards() {
-		_, catalog, err := wireOf(s.game.modules())
+		catalog, err := wireOf(s.game.factory())
 		require.NoError(w.t, err)
 
 		c.wg.Go(func() { c.run(s, catalog) })

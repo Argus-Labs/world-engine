@@ -17,13 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/journal"
 )
 
 const (
 	// testTickRate is fast, so that a test covers thousands of ticks in seconds.
 	testTickRate = 400
-	// testSnapshotEvery is short, so that a recovery starts from a snapshot and replays a log.
+	// testSnapshotEvery is the periodic snapshot interval in ticks.
 	testSnapshotEvery = 100
 )
 
@@ -31,18 +30,18 @@ const (
 // A shard in a process of its own
 // -------------------------------------------------------------------------------------------------
 
-// shard is one of the two shards, as its parent sees it: a journal directory, and the process
+// shard is one of the two shards, as its parent sees it: a snapshot directory, and the process
 // that serves it now.
 type shard struct {
 	w    *testWorld
 	game game
 	dir  string
-	// snapshotEvery is the journal's snapshot interval.
+	// snapshotEvery is the periodic snapshot interval.
 	snapshotEvery uint64
-	// inProcess makes the shard's host run in the test's own process, and wrapStorage, for such a
-	// shard, wraps its journal's storage.
-	inProcess   bool
-	wrapStorage func(journal.Storage) journal.Storage
+	// inProcess makes the shard's host run in the test's own process, and beforeSnapshotWrite, for
+	// such a shard, gates its async snapshot writer.
+	inProcess           bool
+	beforeSnapshotWrite func(world.TickNum, []byte) error
 
 	mu sync.Mutex
 	// p is the process that serves the shard, or local the host in this process that does.
@@ -52,7 +51,7 @@ type shard struct {
 	watch func(report)
 	// lives counts the processes started on the directory.
 	lives int
-	// history is the journal's history, as the first process on the directory reported it.
+	// history is the snapshot directory's history, as the first process on the directory reported it.
 	history string
 	// rate is the posting rate the test last asked for, which every new process is told again.
 	rate *Rate
@@ -118,7 +117,7 @@ func (s *shard) onReport(r report) {
 			s.history = r.History
 		} else if s.history != r.History {
 			problems = append(problems,
-				fmt.Sprintf("the journal's history was %s and a later process was given %s", s.history, r.History))
+				fmt.Sprintf("the snapshot history was %s and a later process was given %s", s.history, r.History))
 		}
 	}
 
@@ -140,7 +139,7 @@ func (s *shard) onReport(r report) {
 	}
 
 	if r.Ledger.Probes.Bad > 0 {
-		problems = append(problems, fmt.Sprintf("the probe's signals came out of turn: %+v", r.Ledger.Probes))
+		problems = append(problems, fmt.Sprintf("the probe's inputs came out of turn: %+v", r.Ledger.Probes))
 	}
 
 	// An operator's drop is a dead letter, and only an operator makes one.
@@ -192,7 +191,7 @@ type worldOptions struct {
 	duplicates time.Duration
 	// rate is the tick rate of both shards. Zero means testTickRate.
 	rate int
-	// env is added to the environment of every shard's process, the replays' too.
+	// env is added to the environment of every shard's process.
 	env []string
 	// refusals is set when the test expects the outbox limits to refuse posts.
 	refusals bool
@@ -329,10 +328,9 @@ func (w *testWorld) env(s *shard, kill string) []string {
 		// Never the defaults, which are fixed ports. The fixture sets the same in code.
 		"WORLD_LISTEN=127.0.0.1:0",
 		"WORLD_MANAGEMENT_LISTEN=127.0.0.1:0",
-		"WORLD_JOURNAL_DIR=" + s.dir,
+		"WORLD_SNAPSHOT_DIR=" + s.dir,
 		"WORLD_SNAPSHOT_RATE=" + strconv.FormatUint(s.snapshotEvery, 10),
-		// Every snapshot is kept, so that a replay covers the journal from its first tick.
-		"WORLD_SNAPSHOT_KEEP=-1",
+		"WORLD_SNAPSHOT_KEEP=2",
 		"WORLD_AUTH_MODE=DEV",
 		"OTEL_EXPORTER_OTLP_ENDPOINT=",
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=",
@@ -356,7 +354,7 @@ func (w *testWorld) env(s *shard, kill string) []string {
 	return env
 }
 
-// launch starts a process on the shard's journal directory and does not wait for it. kill arms a
+// launch starts a process on the shard's snapshot directory and does not wait for it. kill arms a
 // kill point from the start: "<point>:<nth>", or nothing.
 func (w *testWorld) launch(s *shard, kill string) {
 	w.t.Helper()
@@ -393,7 +391,7 @@ func (w *testWorld) launch(s *shard, kill string) {
 	}
 }
 
-// start starts a process on the shard's journal directory and waits until it serves.
+// start starts a process on the shard's snapshot directory and waits until it serves.
 func (w *testWorld) start(s *shard) {
 	w.t.Helper()
 
@@ -500,6 +498,7 @@ func (w *testWorld) stop(s *shard) report {
 	require.Equal(w.t, closed.Tick, closed.Durable,
 		"%s: the links were closed before the last tick was durable", s.name())
 	require.Equal(w.t, uint64(1), closed.Calls.Recovered, "%s: the link was recovered once", s.name())
+	require.Equal(w.t, uint64(1), closed.Calls.Flush, "%s: the link was flushed once", s.name())
 	require.Equal(w.t, uint64(1), closed.Calls.Close, "%s: the link was closed once", s.name())
 	require.Equal(w.t, closed.Calls.Admit, closed.Calls.Committed, "%s: every Admit had its Committed", s.name())
 
@@ -508,9 +507,9 @@ func (w *testWorld) stop(s *shard) report {
 	return *closed
 }
 
-// wipe removes the journal of a shard whose process has gone: its log, its snapshots and, unless
-// it is kept, the host's own file beside them. The process that follows starts a journal from
-// nothing, which is another life of the shard.
+// wipe removes the snapshots of a shard whose process has gone and, unless it is kept, the host's
+// own file beside them. The process that follows starts a snapshot directory from nothing, which
+// is another life of the shard.
 func (w *testWorld) wipe(s *shard, keepMeta bool) {
 	w.t.Helper()
 
@@ -529,21 +528,6 @@ func (w *testWorld) wipe(s *shard, keepMeta bool) {
 	s.game.life++
 	s.history = ""
 	s.mu.Unlock()
-}
-
-// replay replays the shard's journal in a process of its own, from its first tick to its last,
-// and returns the line the replay ends with.
-func (w *testWorld) replay(s *shard) string {
-	w.t.Helper()
-
-	p := spawn(w.t, s.name()+"-replay", w.env(s, ""), []string{"replay", "--journal", s.dir}, procHooks{doomed: true})
-
-	require.NoError(w.t, p.wait(), "%s: the replay of the journal failed\n%s", s.name(), p.logs.text())
-	require.True(w.t, p.logs.contains("replay ok"), "%s", p.logs.text())
-
-	text := p.logs.text()
-
-	return text[strings.LastIndex(text, "replay ok"):]
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -611,8 +595,7 @@ func matched(from, to *shard) bool {
 // finish ends a scenario and checks what every scenario must leave behind: each message of a
 // tick that survived was applied exactly once, in the order its sender posted it; both outboxes
 // are empty; both inboxes are empty at the broker; no message was ever dead-lettered; both
-// processes stop cleanly; the journals give back the same state to the next processes; and both
-// journals replay.
+// processes stop cleanly; and the snapshots give back the same state to the next processes.
 func (w *testWorld) finish() outcome {
 	w.t.Helper()
 
@@ -659,7 +642,7 @@ func (w *testWorld) finish() outcome {
 
 	require.True(w.t, w.streamsEmpty(), "a clean stop left messages in an inbox")
 
-	// The journals' own account: what the next processes recover is what the last ones had.
+	// The snapshots' own account: what the next processes recover is what the last ones had.
 	for _, s := range w.shards() {
 		w.launch(s, "")
 	}
@@ -673,8 +656,8 @@ func (w *testWorld) finish() outcome {
 
 		want := []report{out.east, out.west}[i]
 
-		require.Equal(w.t, want.Ledger, recovered.Ledger, "%s: the journal gave back another ledger", s.name())
-		require.Zero(w.t, recovered.Outbox, "%s: the journal holds messages in the outbox", s.name())
+		require.Equal(w.t, want.Ledger, recovered.Ledger, "%s: the snapshot gave back another ledger", s.name())
+		require.Zero(w.t, recovered.Outbox, "%s: the snapshot holds messages in the outbox", s.name())
 		require.Zero(w.t, recovered.Link.Posted, "%s: the link found messages to publish", s.name())
 	}
 
@@ -683,10 +666,6 @@ func (w *testWorld) finish() outcome {
 	}
 
 	require.True(w.t, w.streamsEmpty(), "the last start left messages in an inbox")
-
-	for _, s := range w.shards() {
-		w.t.Logf("%s: %s", s.name(), w.replay(s))
-	}
 
 	w.check()
 

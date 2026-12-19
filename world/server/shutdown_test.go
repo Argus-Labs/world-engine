@@ -3,53 +3,207 @@ package server_test
 import (
 	"context"
 	"fmt"
-	"math"
+	"sync"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"connectrpc.com/connect"
-
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
-	"github.com/argus-labs/world-engine/world/journal"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
+	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
-	"github.com/argus-labs/world-engine/world/sync"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
 )
 
-// TestSlowDrainLeavesTheJournalItsBudget: a client that stops reading holds its session's last
+// TestGracefulShutdownOrder verifies the exact RFC §2.6 graceful shutdown sequence:
+//  1. Sessions receive GOODBYE_REASON_STOPPING and close.
+//  2. Final snapshot is synchronously encoded & fsynced to disk.
+//  3. Link.Durable(finalTick) and Link.Flush(flushCtx) run.
+//  4. Link.Close(closeCtx) runs, then Game.Close() runs.
+func TestGracefulShutdownOrder(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu     sync.Mutex
+		events []string
+	)
+
+	record := func(e string) {
+		mu.Lock()
+
+		events = append(events, e)
+		mu.Unlock()
+	}
+
+	dir := t.TempDir()
+	factory := game(1, func(c *gameConfig) {
+		c.onClose = func() { record("game.close") }
+	})
+
+	var (
+		finalSnapTick world.TickNum
+		durableAt     world.TickNum
+	)
+
+	link := &recordingLink{}
+	link.onFlush = func() { record("link.flush") }
+	link.onClose = func(*world.World) { record("link.close") }
+
+	// Wrap link so we can also record Durable calls once shutdown begins.
+	wrapped := &orderLink{
+		recordingLink: link,
+		record:        record,
+		onDurable:     func(tick world.TickNum) { durableAt = tick },
+	}
+
+	opts := options(t, dir, factory)
+	opts.SnapshotRate = 0 // Only the shutdown snapshot is written.
+	opts.Links = []server.Link{wrapped}
+	opts.BeforeSnapshotWrite = func(tick world.TickNum, _ []byte) error {
+		finalSnapTick = tick
+
+		record("snapshot.write")
+
+		return nil
+	}
+
+	r := serve(t, opts, factory)
+
+	p := newPlayer(t, 0, r.url, r.host.Catalog())
+	t.Cleanup(p.closeIdle)
+
+	l, err := p.open(nil)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool { return l.tick() >= 15 }, 30*time.Second, time.Millisecond)
+
+	// Record when the client sees the stream close with GOODBYE_REASON_STOPPING.
+	sessionClosed := make(chan struct{})
+	go func() {
+		defer close(sessionClosed)
+
+		_ = l.ended()
+
+		record("session.closed")
+	}()
+
+	// Ignore any events recorded while building the scratch schema for wire binding.
+	mu.Lock()
+	events = nil
+	mu.Unlock()
+
+	wrapped.armShutdownRecord()
+	require.NoError(t, r.stop())
+	<-sessionClosed
+
+	mu.Lock()
+
+	got := append([]string(nil), events...)
+	mu.Unlock()
+
+	t.Logf("shutdown events: %v", got)
+
+	require.Equal(t, link.committed(), finalSnapTick, "final snapshot must capture the last committed tick")
+	require.Equal(t, finalSnapTick, durableAt, "link.Durable must report the final snapshot tick")
+
+	// Assert exact causal ordering of the shutdown steps.
+	idx := func(name string) int {
+		for i, e := range got {
+			if e == name {
+				return i
+			}
+		}
+
+		return -1
+	}
+
+	iSnap := idx("snapshot.write")
+	iDurable := idx("link.durable")
+	iFlush := idx("link.flush")
+	iLinkClose := idx("link.close")
+	iGameClose := idx("game.close")
+
+	require.NotEqual(t, -1, iSnap, "events: %v", got)
+	require.NotEqual(t, -1, iDurable, "events: %v", got)
+	require.NotEqual(t, -1, iFlush, "events: %v", got)
+	require.NotEqual(t, -1, iLinkClose, "events: %v", got)
+	require.NotEqual(t, -1, iGameClose, "events: %v", got)
+
+	assert.Less(t, iSnap, iDurable, "final snapshot must be written before link.Durable: %v", got)
+	assert.Less(t, iDurable, iFlush, "link.Durable must precede link.Flush: %v", got)
+	assert.Less(t, iFlush, iLinkClose, "link.Flush must precede link.Close: %v", got)
+	assert.Less(t, iLinkClose, iGameClose, "link.Close must precede game.Close: %v", got)
+
+	// Next boot restores cleanly at finalSnapTick.
+	next := boot(t, options(t, dir, factory), factory)
+	rec := next.host.Recovery()
+	require.NoError(t, next.host.Close())
+
+	assert.False(t, rec.Fresh)
+	assert.Equal(t, finalSnapTick, rec.Tick)
+	assert.Equal(t, finalSnapTick, rec.Snapshot)
+}
+
+type orderLink struct {
+	*recordingLink
+
+	record    func(string)
+	onDurable func(world.TickNum)
+
+	mu    sync.Mutex
+	armed bool
+}
+
+func (l *orderLink) armShutdownRecord() {
+	l.mu.Lock()
+	l.armed = true
+	l.mu.Unlock()
+}
+
+func (l *orderLink) Durable(through world.TickNum) {
+	l.recordingLink.Durable(through)
+
+	l.mu.Lock()
+	armed := l.armed
+	l.mu.Unlock()
+
+	if armed {
+		l.onDurable(through)
+		l.record("link.durable")
+	}
+}
+
+// TestSlowDrainLeavesTheSnapshotItsBudget: a client that stops reading holds its session's last
 // frames for as long as the shutdown lets it, which is the whole of the sessions' budget. The
-// journal's close has a budget of its own all the same: the shard stops cleanly, and the last
-// snapshot is written, so that the next start replays nothing. Clients that read the shard's
-// goodbye and never answer it are let go well before the sessions are cut off.
-func TestSlowDrainLeavesTheJournalItsBudget(t *testing.T) {
+// final snapshot has a budget of its own all the same: the shard stops cleanly, and the last
+// snapshot is written, so that the next start restores at the last tick.
+func TestSlowDrainLeavesTheSnapshotItsBudget(t *testing.T) {
 	t.Parallel()
 
 	const timeout = 9 * time.Second
 
 	dir := t.TempDir()
-	mods := game(1)
+	factory := game(1)
 
-	opts := options(t, dir, mods)
+	opts := options(t, dir, factory)
 	opts.ShutdownTimeout = timeout
-	// The only snapshots are the first one and the shutdown's, so no other can pass for the last.
-	opts.SnapshotEvery = math.MaxUint32
+	// No periodic snapshots, so only the shutdown snapshot can exist.
+	opts.SnapshotRate = 0
 	// Neither the lag policy nor the queue's bound ends the session: only the shutdown does.
 	opts.Sessions.LagLimit = time.Hour
 	opts.Sessions.QueueBytes = 1 << 30
 
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 
 	p := newPlayer(t, 0, r.url, r.host.Catalog())
 	p.window = 1 << 10
 
 	t.Cleanup(p.closeIdle)
 
-	// The client stops reading once its session is live: its reader waits here, between two
-	// messages, until the shard has stopped.
 	parked, release := make(chan struct{}), make(chan struct{})
 	p.eachMessage = func(l *stream) {
 		select {
@@ -71,9 +225,6 @@ func TestSlowDrainLeavesTheJournalItsBudget(t *testing.T) {
 		require.FailNow(t, "the session never went live")
 	}
 
-	// The replies to the client's commands, and the damage they do, fill its stream until the
-	// session's writer is stuck in a write: the client's window and the server's buffer hold a few
-	// KiB of it.
 	queued := r.host.SessionStats().FrameBytes
 
 	for range 200 {
@@ -87,8 +238,6 @@ func TestSlowDrainLeavesTheJournalItsBudget(t *testing.T) {
 	require.Zero(t, r.host.SessionStats().Lagged)
 	require.True(t, l.open())
 
-	// The clients that never answer a goodbye join once the slow reader is stuck: the frames
-	// counted above are its own.
 	silent := make([]*silentSession, 3)
 	for i := range silent {
 		silent[i] = openSilent(t, r, fmt.Sprintf("silent-%d", i))
@@ -102,13 +251,9 @@ func TestSlowDrainLeavesTheJournalItsBudget(t *testing.T) {
 
 	t.Logf("the shutdown took %v", took)
 
-	// The session held out until it was cut off, and the shutdown kept to its bound all the same.
 	assert.GreaterOrEqual(t, took, server.SessionsDrain(opts))
 	assert.LessOrEqual(t, took, timeout)
 
-	// The clients that did not answer were told the shard is stopping, and were waited for no
-	// longer than the teardown grace: none of them was still waiting when the sessions were cut
-	// off. The slow reader's goodbye could not be written, or found the waits cut off.
 	for _, c := range silent {
 		assert.Equal(t, byeStopping, c.awaitGoodbye(t).GetReason(), "%s", c.name)
 	}
@@ -118,34 +263,32 @@ func TestSlowDrainLeavesTheJournalItsBudget(t *testing.T) {
 	assert.Equal(t, uint64(len(silent)), byes.Unanswered, "goodbyes: %s", byes)
 	assert.Equal(t, uint64(1), byes.Unwritten+byes.Cut, "goodbyes: %s", byes)
 
-	// The next start finds the shutdown's snapshot at the last tick, and nothing to replay.
-	next := boot(t, options(t, dir, mods), mods)
+	// The next start finds the shutdown's snapshot at the last tick.
+	next := boot(t, options(t, dir, factory), factory)
 	rec := next.host.Recovery()
 	require.NoError(t, next.host.Close())
 
-	t.Logf("recovery: snapshot %d, tick %d, replayed %d", rec.Snapshot, rec.Tick, rec.Replayed)
+	t.Logf("recovery: snapshot %d, tick %d", rec.Snapshot, rec.Tick)
 	assert.Positive(t, rec.Tick)
 	assert.Equal(t, rec.Tick, rec.Snapshot, "the last snapshot was not written")
-	assert.Zero(t, rec.Replayed)
 
 	require.NoError(t, stopped, "the shard did not stop cleanly")
 }
 
 // TestAShutdownWaitsBrieflyForClientsThatDoNotAnswer: a client that reads the shard's goodbye and
 // does not close its half of the stream is waited for no longer than the teardown grace when the
-// shard is stopping. It is told to come back, which is what a client that missed the goodbye does
-// too, so a longer wait would only delay the stop: with the default bound the shutdown is over
-// well before Options.GoodbyeWait.
+// shard is stopping.
 func TestAShutdownWaitsBrieflyForClientsThatDoNotAnswer(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	mods := game(1)
+	factory := game(1)
 
-	opts := options(t, dir, mods)
+	opts := options(t, dir, factory)
 	opts.ShutdownTimeout = server.DefaultShutdownTimeout
+	opts.SnapshotRate = 0
 
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 
 	silent := make([]*silentSession, 3)
 	for i := range silent {
@@ -165,24 +308,24 @@ func TestAShutdownWaitsBrieflyForClientsThatDoNotAnswer(t *testing.T) {
 	assert.Less(t, took, session.DefaultGoodbyeWait, "the shutdown waited out the goodbye wait")
 	assert.Equal(t, uint64(len(silent)), r.host.Goodbyes().Unanswered, "goodbyes: %s", r.host.Goodbyes())
 
-	next := boot(t, options(t, dir, mods), mods)
+	next := boot(t, options(t, dir, factory), factory)
 	rec := next.host.Recovery()
 	require.NoError(t, next.host.Close())
 
+	assert.Positive(t, rec.Tick)
 	assert.Equal(t, rec.Tick, rec.Snapshot, "the last snapshot was not written")
-	assert.Zero(t, rec.Replayed)
 
 	require.NoError(t, stopped, "the shard did not stop cleanly")
 }
 
 // byeStopping is the reason of the goodbye a stopping shard says.
-const byeStopping = worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING
+const byeStopping = worldv3.GoodbyeReason_GOODBYE_REASON_STOPPING
 
 // silentSession is a client that opens a session, reads everything the shard sends, and never
 // closes its half of the stream, not even after the shard's goodbye.
 type silentSession struct {
 	name    string
-	goodbye chan *worldv2.Goodbye
+	goodbye chan *worldv3.Goodbye
 }
 
 // openSilent opens a silent session as the named identity and waits for its baseline.
@@ -195,13 +338,13 @@ func openSilent(t *testing.T, r *running, name string) *silentSession {
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
-	stream := worldv2connect.NewSessionServiceClient(httpClient, r.url).Open(ctx)
+	stream := worldv3connect.NewSessionServiceClient(httpClient, r.url).Open(ctx)
 	stream.RequestHeader().Set(session.DevPlayerIDHeader, name)
 
-	hello := sync.NewMirror(r.host.Catalog()).Hello()
-	require.NoError(t, stream.Send(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}}))
+	hello := worldsync.NewMirror(r.host.Catalog()).Hello()
+	require.NoError(t, stream.Send(&worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Hello{Hello: hello}}))
 
-	c := &silentSession{name: name, goodbye: make(chan *worldv2.Goodbye, 1)}
+	c := &silentSession{name: name, goodbye: make(chan *worldv3.Goodbye, 1)}
 	live := make(chan struct{})
 
 	go func() {
@@ -232,7 +375,7 @@ func openSilent(t *testing.T, r *running, name string) *silentSession {
 }
 
 // awaitGoodbye returns the goodbye the session read.
-func (c *silentSession) awaitGoodbye(t *testing.T) *worldv2.Goodbye {
+func (c *silentSession) awaitGoodbye(t *testing.T) *worldv3.Goodbye {
 	t.Helper()
 
 	select {
@@ -248,31 +391,29 @@ func (c *silentSession) awaitGoodbye(t *testing.T) *worldv2.Goodbye {
 }
 
 // TestShortShutdownTimeoutClampsTeardownAndFinishesCleanly: when ShutdownTimeout is smaller than
-// Sessions.TeardownGrace, even a session stuck in a flow-controlled write is forced closed under the
-// clamped teardown grace so shutdown finishes cleanly well under TeardownGrace.
+// Sessions.TeardownGrace, even a session stuck in a flow-controlled write is forced closed under
+// the clamped teardown grace so shutdown finishes cleanly well under TeardownGrace.
 func TestShortShutdownTimeoutClampsTeardownAndFinishesCleanly(t *testing.T) {
 	t.Parallel()
 
-	mods := game(1)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(1)
+	opts := options(t, t.TempDir(), factory)
 	opts.Debug = true
 	opts.ShutdownTimeout = 900 * time.Millisecond
 	opts.Sessions.TeardownGrace = 5 * time.Second
-	opts.SnapshotEvery = math.MaxUint32
-	opts.Sync = journal.SyncNone
+	opts.SnapshotRate = 0
 	opts.Sessions.LagLimit = time.Hour
 	opts.Sessions.QueueBytes = 1 << 30
 
 	assert.Zero(t, server.SessionsDrain(opts), "clamped teardown leaves zero pre-cutoff drain")
 
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 
 	p := newPlayer(t, 0, r.url, r.host.Catalog())
 	p.window = 1 << 10
 
 	t.Cleanup(p.closeIdle)
 
-	// Stop reading once the session is live so its server-side writer stalls on HTTP/2 flow control.
 	parked, release := make(chan struct{}), make(chan struct{})
 	p.eachMessage = func(l *stream) {
 		select {
@@ -318,23 +459,19 @@ func TestShortShutdownTimeoutClampsTeardownAndFinishesCleanly(t *testing.T) {
 }
 
 // TestNormalOpKeepsConfiguredTeardownGraceUnderShortShutdownTimeout verifies that clamping
-// teardown grace for a short ShutdownTimeout only applies during shutdown: during normal
-// operation, a superseded session whose writer is blocked still gets the full configured
-// Sessions.TeardownGrace so a client resuming inside it receives CodeAborted ("superseded")
-// rather than an HTTP/2 stream reset.
+// teardown grace for a short ShutdownTimeout only applies during shutdown.
 func TestNormalOpKeepsConfiguredTeardownGraceUnderShortShutdownTimeout(t *testing.T) {
 	t.Parallel()
 
-	mods := game(1)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(1)
+	opts := options(t, t.TempDir(), factory)
 	opts.ShutdownTimeout = 900 * time.Millisecond
 	opts.Sessions.TeardownGrace = 5 * time.Second
-	opts.SnapshotEvery = math.MaxUint32
-	opts.Sync = journal.SyncNone
+	opts.SnapshotRate = 0
 	opts.Sessions.LagLimit = time.Hour
 	opts.Sessions.QueueBytes = 1 << 30
 
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 
 	p := newPlayer(t, 0, r.url, r.host.Catalog())
 	p.window = 1 << 10
@@ -372,7 +509,6 @@ func TestNormalOpKeepsConfiguredTeardownGraceUnderShortShutdownTimeout(t *testin
 		return r.host.SessionStats().FrameBytes-queued > 16<<10
 	}, 30*time.Second, time.Millisecond)
 
-	// Open a replacement session for the same identity while the first session's writer is blocked.
 	before := r.host.SessionStats().Superseded
 	p.window = 0
 
@@ -385,8 +521,6 @@ func TestNormalOpKeepsConfiguredTeardownGraceUnderShortShutdownTimeout(t *testin
 		return r.host.SessionStats().Superseded > before
 	}, 30*time.Second, time.Millisecond)
 
-	// Resume reading after 1.5s: well past ShutdownTimeout (900ms) and its 300ms shutdown clamp,
-	// but well inside the configured Sessions.TeardownGrace (5s).
 	time.Sleep(1500 * time.Millisecond)
 	close(release)
 

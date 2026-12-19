@@ -38,7 +38,7 @@ func TestSteadyExchange(t *testing.T) {
 
 	for _, s := range w.shards() {
 		w.await(s.name()+" to serve", s.serving)
-		t.Logf("%s serves on %s, journal %s", s.name(), s.url, s.dir)
+		t.Logf("%s serves on %s, snapshots %s", s.name(), s.url, s.dir)
 	}
 
 	// Between none and three messages a tick, each way, and a player on each shard whose commands

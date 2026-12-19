@@ -9,29 +9,29 @@ import (
 
 	"connectrpc.com/connect"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world"
 )
 
-// linkService is the v2 link service: an operator's view of what the shard's links wait on them
+// linkService is the v3 link service: an operator's view of what the shard's links wait on them
 // for, and the means to resolve it. It is served on the management listener when a link in
 // Options.Links is an OperableLink.
 //
-// Every call runs between two ticks, on the tick loop's goroutine, although the links' operations
-// may be called from anywhere: so a call never reaches a link before it has recovered or after it
-// has been closed, and a shard that is stopping answers it with CodeUnavailable.
+// Every call runs between two ticks, on the tick loop's goroutine, so a call never reaches a link
+// before it has recovered or after it has been closed, and a shard that is stopping answers it
+// with CodeUnavailable.
 type linkService struct {
 	host  *Server
 	links []OperableLink
 }
 
-var _ worldv2connect.LinkServiceHandler = (*linkService)(nil)
+var _ worldv3connect.LinkServiceHandler = (*linkService)(nil)
 
 // Parked implements the link service.
 func (s *linkService) Parked(
-	ctx context.Context, _ *connect.Request[worldv2.ParkedRequest],
-) (*connect.Response[worldv2.ParkedResponse], error) {
+	ctx context.Context, _ *connect.Request[worldv3.ParkedRequest],
+) (*connect.Response[worldv3.ParkedResponse], error) {
 	var parked []ParkedDestination
 
 	err := s.host.serveBetween(ctx, func() {
@@ -46,13 +46,14 @@ func (s *linkService) Parked(
 	// Each link lists its own in address order; together they are listed the same way.
 	slices.SortStableFunc(parked, func(a, b ParkedDestination) int { return cmp.Compare(a.To, b.To) })
 
-	resp := &worldv2.ParkedResponse{Destinations: make([]*worldv2.ParkedDestination, len(parked))}
+	resp := &worldv3.ParkedResponse{Destinations: make([]*worldv3.ParkedDestination, len(parked))}
 
 	for i := range parked {
 		p := &parked[i]
-		resp.Destinations[i] = &worldv2.ParkedDestination{
+		resp.Destinations[i] = &worldv3.ParkedDestination{
 			Address:          string(p.To),
 			Reason:           p.Reason,
+			Epoch:            p.Refused.Epoch,
 			Tick:             uint64(p.Refused.Tick),
 			Seq:              p.Refused.Seq,
 			ParkedAtUnixNano: p.Since.UnixNano(),
@@ -66,24 +67,24 @@ func (s *linkService) Parked(
 
 // Retry implements the link service.
 func (s *linkService) Retry(
-	ctx context.Context, req *connect.Request[worldv2.RetryRequest],
-) (*connect.Response[worldv2.RetryResponse], error) {
+	ctx context.Context, req *connect.Request[worldv3.RetryRequest],
+) (*connect.Response[worldv3.RetryResponse], error) {
 	if err := s.resolve(ctx, req.Msg.GetAddress(), "retried", OperableLink.Retry); err != nil {
 		return nil, err
 	}
 
-	return connect.NewResponse(&worldv2.RetryResponse{}), nil
+	return connect.NewResponse(&worldv3.RetryResponse{}), nil
 }
 
 // Drop implements the link service.
 func (s *linkService) Drop(
-	ctx context.Context, req *connect.Request[worldv2.DropRequest],
-) (*connect.Response[worldv2.DropResponse], error) {
+	ctx context.Context, req *connect.Request[worldv3.DropRequest],
+) (*connect.Response[worldv3.DropResponse], error) {
 	if err := s.resolve(ctx, req.Msg.GetAddress(), "dropped the refused message of", OperableLink.Drop); err != nil {
 		return nil, err
 	}
 
-	return connect.NewResponse(&worldv2.DropResponse{}), nil
+	return connect.NewResponse(&worldv3.DropResponse{}), nil
 }
 
 // errNotParked reports an address no link has parked.

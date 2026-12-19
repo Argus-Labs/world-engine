@@ -6,30 +6,29 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world"
 )
 
 // RunMain is Main without the process: it takes the arguments and the options Main would read
 // from the command line and the environment, and returns the exit code.
-func RunMain(args []string, stdout, stderr io.Writer, opts Options, mods ...world.ModuleDef) int {
-	return run(args, stdout, stderr, opts, mods)
+func RunMain(args []string, stdout, stderr io.Writer, opts Options, factory world.Factory) int {
+	return run(args, stdout, stderr, opts, factory)
 }
 
 // StartPaused makes a host that is not being served yet start its tick loop paused, as the debug
 // service's Pause leaves it, before its first tick: a test's way to decide every tick the shard
-// runs. A Pause that is sent to a host that serves finds it some ticks on.
+// runs.
 func (h *Server) StartPaused() {
 	h.loop.paused = true
 }
 
-// Durable returns the tick through which the host's journal is durable: what a process started
-// on the journal directory as it is now would find, at least. The tick loop reads it, between two
-// ticks: no other goroutine may ask the journal.
+// Durable returns the tick through which the host's snapshot writer is durable: what a process
+// started on the snapshot directory as it is now would find, at least.
 func (h *Server) Durable(ctx context.Context) (world.TickNum, error) {
 	var tick world.TickNum
 
-	err := h.between(ctx, func() { tick = h.journal.Durable() })
+	err := h.between(ctx, func() { tick = world.TickNum(h.durableTick.Load()) })
 
 	return tick, err
 }
@@ -39,7 +38,8 @@ func (h *Server) Durable(ctx context.Context) (world.TickNum, error) {
 // its clock. The links are not told that the shard recovered.
 func (h *Server) Ticker() func() {
 	h.loop.ends = make([]int, len(h.opts.Links))
-	h.loop.durable = h.journal.Durable()
+	h.loop.durable = h.recovery.Snapshot
+	h.loop.lastSubmitted = h.recovery.Snapshot
 	h.observer.live = true
 
 	return func() { h.boundary(time.Hour) }
@@ -83,7 +83,7 @@ func (h *Server) State(ctx context.Context, read func(shard *world.World)) error
 
 // CallLinkService calls the link service of a host directly, without its listener: a test's way
 // to reach it after the listener has closed.
-func CallLinkService(h *Server, call func(worldv2connect.LinkServiceHandler) error) error {
+func CallLinkService(h *Server, call func(worldv3connect.LinkServiceHandler) error) error {
 	return call(&linkService{host: h, links: h.opts.operable()})
 }
 

@@ -18,7 +18,6 @@ import (
 
 	"github.com/argus-labs/world-engine/internal/telemetry"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/journal"
 	"github.com/argus-labs/world-engine/world/session"
 	worldsync "github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
@@ -31,28 +30,32 @@ const (
 	serverClosed
 )
 
-// Server runs one shard. It owns the world, journal, session service and tick loop.
+// Server runs one shard. It owns the world, snapshot writer, session service and tick loop.
 // [New] builds the server and [Server.Serve] runs it.
 type Server struct {
 	opts Options
 	log  zerolog.Logger
 
-	meta    meta
-	world   *world.World
-	catalog *wire.Catalog
-	journal *journal.Journal
-	driver  *journal.Driver
-	builder *worldsync.Builder
-	// storage is the journal's storage until the journal is opened on it.
-	storage journal.Storage
-	// recovery is what the journal found at boot.
-	recovery journal.Recovery
-	// simVersion is the simulation version the journal records for this binary.
-	simVersion [32]byte
+	dirLock   *dirLock
+	meta      meta
+	world     *world.World
+	catalog   *wire.Catalog
+	writer    snapshotWriter
+	snapshots *snapshotTracker
+	builder   *worldsync.Builder
 
-	// memory is what the session service remembers of its clients' commands. The journal's
-	// recovery rebuilds it, and from then on it is the session service's: only the tick loop's
-	// goroutine touches it.
+	// recovery is what boot found in the snapshot directory.
+	recovery Recovery
+	// poisoned holds link message IDs from halt.json to hand to links on Recovered.
+	poisoned []string
+
+	// durableTick is updated monotonically by the snapshot writer goroutine.
+	durableTick atomic.Uint64
+	writerErrMu sync.Mutex
+	writerErr   error
+
+	// memory is what the session service remembers of its clients' commands. Restored from the
+	// snapshot at boot, and mutated only on the tick loop goroutine while serving.
 	memory *session.Memory
 	// nextSpace is the lowest sequence space number not reserved yet: host.json's next_space.
 	spaceMu   sync.Mutex
@@ -61,20 +64,18 @@ type Server struct {
 	sessions *session.Server
 	auth     *session.ArgusAuthenticator
 	listener net.Listener
+	addr     net.Addr
 	server   *http.Server
 
-	// managementServer and managementListener serve the operators' services, such as the debug
-	// service, on a listener of their own. managementDone closes when managementServer has stopped
-	// serving.
+	// managementServer and managementListener serve the operators' services (debug and link
+	// services) on a listener of their own. managementDone closes when managementServer stops.
 	managementServer   *http.Server
 	managementListener net.Listener
+	managementAddr     net.Addr
 	managementDone     chan struct{}
 
 	metrics  *metrics
 	observer *observer
-
-	// hasDebugModule is set when the shard's manifest includes DebugModule.
-	hasDebugModule bool
 
 	lifecycle atomic.Uint32
 	health    health
@@ -82,15 +83,15 @@ type Server struct {
 	loop loop
 }
 
-// Run boots a shard from opts and the game's modules, serves it until the process is told to stop
-// with SIGINT or SIGTERM, and shuts it down cleanly: the sessions get their last frames, the
-// journal its last snapshot. It returns nil after a clean stop, and an error when the shard could
-// not start or stopped by itself, which a shard that halted on a tick that aborted twice does.
-func Run(opts Options, mods ...world.ModuleDef) error {
-	return runServer(opts, mods, serveOutput{})
+// Run boots a shard from opts and factory, serves it until SIGINT or SIGTERM, and shuts it down
+// cleanly: sessions drain their final frames, the final snapshot is fsynced, and links are flushed
+// and closed. It returns nil after a clean stop, and an error when the shard could not start or
+// halted (e.g. a mid-tick panic or snapshot write failure).
+func Run(opts Options, factory world.Factory) error {
+	return runServer(opts, factory, serveOutput{})
 }
 
-func runServer(opts Options, mods []world.ModuleDef, out serveOutput) error {
+func runServer(opts Options, factory world.Factory, out serveOutput) error {
 	tel, err := telemetry.New(telemetry.Options{
 		ServiceName: serviceName(opts),
 		LogOutput:   out.logs,
@@ -118,7 +119,7 @@ func runServer(opts Options, mods []world.ModuleDef, out serveOutput) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	h, err := New(opts, mods...)
+	h, err := New(opts, factory)
 	if err != nil {
 		opts.Log.Error().Err(err).Msg("the shard did not start")
 		tel.CaptureException(ctx, err)
@@ -126,9 +127,8 @@ func runServer(opts Options, mods []world.ModuleDef, out serveOutput) error {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 
-	// The process owns the final OTLP collection. Keep the session and
-	// journal observers registered through that flush. Embedded servers
-	// and caller-provided meters still unregister when Serve returns.
+	// The process owns the final OTLP collection. Keep observers registered through that flush.
+	// Embedded servers and caller-provided meters still unregister when Serve returns.
 	if opts.MeterProvider == nil {
 		finalMetrics, h.metrics.registration = h.metrics.registration, nil
 	}
@@ -151,16 +151,13 @@ func serviceName(opts Options) string {
 	return "world." + opts.Project + "." + opts.ShardID
 }
 
-// ErrJournalInUse is returned by New for a journal directory that another host has open, in this
-// process or in another. It wraps journal.ErrLocked.
-var ErrJournalInUse = errors.New("host: the journal directory is in use by another host")
-
-// New boots a shard: it takes the journal directory, builds the world from the modules, checks
-// the shard's schema against the game's wire lock, opens the journal and recovers the shard from
-// it, and binds the listener. Nothing ticks and nothing is served until Serve.
+// New boots a shard: it locks the snapshot directory, constructs the world from factory, binds the
+// wire schema strictly against Lock and Codecs, restores the latest valid snapshot and checks
+// halt.json, starts the async snapshot writer, and binds the listeners. Nothing ticks and nothing
+// is served until Serve.
 //
 // Close a host that is never served.
-func New(opts Options, mods ...world.ModuleDef) (*Server, error) {
+func New(opts Options, factory world.Factory) (*Server, error) {
 	if err := opts.normalize(); err != nil {
 		return nil, err
 	}
@@ -170,7 +167,7 @@ func New(opts Options, mods ...world.ModuleDef) (*Server, error) {
 	h.loop.stopped = make(chan struct{})
 	h.loop.wake = make(chan struct{}, 1)
 
-	if err := h.boot(mods); err != nil {
+	if err := h.boot(factory); err != nil {
 		return nil, errors.Join(err, h.release())
 	}
 
@@ -180,7 +177,7 @@ func New(opts Options, mods ...world.ModuleDef) (*Server, error) {
 // Addr returns the address the shard listens on, which is how a caller that asked for port 0
 // learns the port.
 func (h *Server) Addr() net.Addr {
-	return h.listener.Addr()
+	return h.addr
 }
 
 // Catalog returns the shard's bound wire catalog. It is immutable.
@@ -193,8 +190,7 @@ func (h *Server) SessionStats() session.Stats {
 	return h.sessions.Stats()
 }
 
-// Goodbyes returns what became of the goodbyes the session service said since this start: see
-// session.GoodbyeStats.
+// Goodbyes returns what became of the goodbyes the session service said since this start.
 func (h *Server) Goodbyes() session.GoodbyeStats {
 	return h.sessions.Goodbyes()
 }
@@ -204,26 +200,19 @@ func (h *Server) StreamEpoch() uint64 {
 	return h.meta.StreamEpoch
 }
 
-// History returns the name of the journal's history: see Link.
+// History returns the name of this snapshot directory's durable history.
 func (h *Server) History() uint64 {
 	return h.meta.History
 }
 
-// Recovery returns what the journal found when the shard was booted.
-func (h *Server) Recovery() journal.Recovery {
+// Recovery returns what boot found in the snapshot directory.
+func (h *Server) Recovery() Recovery {
 	return h.recovery
 }
 
-// SimVersion returns the simulation version the journal records for this binary: Options.SimVersion,
-// or the one derived from the executable.
-func (h *Server) SimVersion() [32]byte {
-	return h.simVersion
-}
-
 // Serve serves the shard and ticks it until ctx ends, then shuts it down cleanly. It returns nil
-// after a clean stop. It returns the error that stopped the shard otherwise: a tick that aborted
-// twice, which matches world.ErrShardHalted, a journal that failed, a link that could not
-// recover. A host is served once.
+// after a clean stop, or the error that halted the shard (such as *world.PanicError,
+// snapshot.ErrWriterFailed, or a link recovery error). A host is served once.
 func (h *Server) Serve(ctx context.Context) error {
 	return h.serve(ctx, serveOutput{})
 }
@@ -241,9 +230,11 @@ func (h *Server) serve(ctx context.Context, out serveOutput) error {
 	defer cancel()
 
 	h.health.start, h.health.done = time.Now(), ctx.Done()
+
+	httpSrv, httpLn := h.server, h.listener
 	serverDone := make(chan error, 1)
 
-	go func() { serverDone <- h.server.Serve(h.listener) }()
+	go func() { serverDone <- httpSrv.Serve(httpLn) }()
 
 	h.serveManagement()
 
@@ -252,13 +243,14 @@ func (h *Server) serve(ctx context.Context, out serveOutput) error {
 	first := make(chan struct{})
 	go func() { loopDone <- h.run(ctx, first) }()
 
+	waitServer := serverDone
+
 	var err error
 
 	for {
 		select {
 		case <-first:
-			// Output belongs to the serving goroutine. A slow log or pipe
-			// must never hold the simulation between two ticks.
+			// Output belongs to the serving goroutine so a slow pipe never blocks ticks.
 			first = nil
 
 			if ctx.Err() != nil {
@@ -274,7 +266,8 @@ func (h *Server) serve(ctx context.Context, out serveOutput) error {
 			err = errors.Join(err, <-loopDone)
 		case err = <-loopDone:
 		case serverErr := <-serverDone:
-			// Nothing has closed the HTTP server yet.
+			waitServer = nil
+
 			cancel()
 
 			err = errors.Join(fmt.Errorf("host: the HTTP server stopped: %w", serverErr), <-loopDone)
@@ -287,7 +280,9 @@ func (h *Server) serve(ctx context.Context, out serveOutput) error {
 		h.log.Error().Err(err).Msg("the tick loop stopped")
 	}
 
-	return errors.Join(err, h.shutdown())
+	halted := err != nil || h.loop.failed != nil || h.world.Halted() != nil
+
+	return errors.Join(err, h.shutdown(halted, waitServer))
 }
 
 func (h *Server) announce(out serveOutput) error {
@@ -307,47 +302,67 @@ func (h *Server) announce(out serveOutput) error {
 	return nil
 }
 
-// shutdown ends the sessions, the server and the journal, once the tick loop has stopped.
-//
-// Options.ShutdownTimeout is split so that no step can spend another's time: see
-// shutdownBudget.
-func (h *Server) shutdown() error {
+// shutdown executes the graceful shutdown order once the tick loop goroutine has exited:
+//  1. Stop session intake, drain final client frames, send GOODBYE_REASON_STOPPING, close HTTP
+//     and management servers.
+//  2. On clean shutdown (not halted): synchronously encode the final snapshot (including latest
+//     session.Memory) and submit + Close the snapshot writer to fsync it to disk. On a halt, do
+//     NOT write a shutdown snapshot.
+//  3. On clean shutdown: notify links Durable(finalTick) and Flush them within the shutdown budget.
+//  4. Close all recovered links, call sim.Close(), and release listeners/lock/telemetry.
+func (h *Server) shutdown(halted bool, serverDone <-chan error) error {
 	budget := h.opts.shutdownBudget()
 
-	// The sessions and the HTTP server share the drain. The sessions are cut off a teardown
-	// before its end, which leaves the server time to close their connections.
 	drain, cancelDrain := context.WithTimeout(context.Background(), budget.drain)
 	defer cancelDrain()
 
-	sessions, cancelSessions := context.WithTimeout(drain, budget.drain-budget.teardown)
+	sessionsCtx, cancelSessions := context.WithTimeout(drain, budget.drain-budget.teardown)
 	defer cancelSessions()
 
 	var errs []error
 
-	// The operators' services have nothing left to do once the loop has stopped. The management
-	// listener stops beside the rest, within a teardown, and takes none of the sessions' time.
+	// Step 1: stop management server and sessions (stops intake, drains final frames, sends
+	// GOODBYE_REASON_STOPPING). Keep h.server serving /livez (200) and /readyz (503) while the
+	// final snapshot and link teardown complete.
 	managementStopped := h.stopManagement(budget.teardown)
 
-	// The sessions first: each gets the frames still queued for it, and then the end of its
-	// stream. The server can only shut down once they are gone.
-	if err := h.sessions.ShutdownWithGrace(sessions, budget.teardownGrace); err != nil {
+	if err := h.sessions.ShutdownWithGrace(sessionsCtx, budget.teardownGrace); err != nil {
 		errs = append(errs, err)
 	}
 
-	if err := h.server.Shutdown(drain); err != nil {
+	finalTick := h.world.TickNum()
+	recoveredLinks := h.opts.Links[:h.loop.recovered]
+
+	persistCtx, cancelPersist := context.WithTimeout(context.Background(), budget.persist)
+	defer cancelPersist()
+
+	// Steps 2 & 3: on clean shutdown, flush the final snapshot, report durability, and flush links.
+	// On a halt, stop any writer without writing a shutdown snapshot.
+	if halted {
+		h.stopHaltedWriter()
+	} else {
+		errs = append(errs, h.persistCleanShutdown(persistCtx, finalTick, recoveredLinks)...)
+	}
+
+	// Step 4: close recovered links, shut down the HTTP server, then close world & release resources.
+	for i, link := range recoveredLinks {
+		if err := link.Close(persistCtx); err != nil {
+			errs = append(errs, fmt.Errorf("host: close link %d: %w", i, err))
+		}
+	}
+
+	serverCtx, cancelServer := context.WithTimeout(context.Background(), min(budget.teardown, time.Second))
+	defer cancelServer()
+
+	if err := h.server.Shutdown(serverCtx); err != nil {
 		errs = append(errs, fmt.Errorf("host: shut the HTTP server down: %w", err), h.server.Close())
 	}
 
-	// The last snapshot, so that the next start has nothing to replay. Its context starts now:
-	// however long the drain took, the journal has the whole of its own budget.
-	closing, cancelClosing := context.WithTimeout(context.Background(), budget.journal)
-	defer cancelClosing()
-
-	if err := h.driver.Close(closing); err != nil && !errors.Is(err, world.ErrShardHalted) {
-		errs = append(errs, fmt.Errorf("host: close the journal: %w", err))
+	if serverDone != nil {
+		if err := <-serverDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errs = append(errs, fmt.Errorf("host: the HTTP server stopped: %w", err))
+		}
 	}
-
-	h.driver, h.journal = nil, nil
 
 	managementStopped()
 
@@ -357,9 +372,59 @@ func (h *Server) shutdown() error {
 		return err
 	}
 
-	h.log.Info().Uint64("tick", uint64(h.world.TickNum())).Msg("the shard stopped cleanly")
+	if !halted {
+		h.log.Info().Uint64("tick", uint64(finalTick)).Msg("the shard stopped cleanly")
+	}
 
 	return nil
+}
+
+func (h *Server) persistCleanShutdown(
+	ctx context.Context, finalTick world.TickNum, recoveredLinks []Link,
+) []error {
+	var errs []error
+
+	if finalTick > 0 && finalTick > h.loop.lastSubmitted {
+		if err := h.submitSnapshot(context.Background(), finalTick); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	if h.writer != nil {
+		if err := h.writer.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("host: flush final snapshot: %w", err))
+		}
+
+		h.writer = nil
+	}
+
+	if durable := world.TickNum(h.durableTick.Load()); durable > h.loop.durable {
+		h.loop.durable = durable
+		for _, link := range recoveredLinks {
+			link.Durable(durable)
+		}
+	}
+
+	if finalTick >= h.loop.durable {
+		h.metrics.lagTicks.Store(int64(finalTick - h.loop.durable)) //nolint:gosec // a small difference
+	}
+
+	for i, link := range recoveredLinks {
+		if err := link.Flush(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("host: flush link %d: %w", i, err))
+		}
+	}
+
+	return errs
+}
+
+func (h *Server) stopHaltedWriter() {
+	if h.writer == nil {
+		return
+	}
+
+	_ = h.writer.Close()
+	h.writer = nil
 }
 
 // Close releases what a host that was booted and never served holds. Serve does the same when it
@@ -383,35 +448,52 @@ func (h *Server) release() error {
 	var errs []error
 
 	if h.listener != nil {
-		// Closing a listener the server has already closed is the usual case after Serve.
 		if err := h.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
 		}
+
+		h.listener = nil
 	}
 
 	if h.managementListener != nil {
 		if err := h.managementListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
 		}
+
+		h.managementListener = nil
 	}
 
 	if h.auth != nil {
 		h.auth.Close()
+		h.auth = nil
 	}
 
 	if h.metrics != nil {
 		h.metrics.close()
 	}
 
-	if h.journal != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), h.opts.ShutdownTimeout)
-		errs = append(errs, h.journal.Close(ctx))
+	if h.writer != nil {
+		if err := h.writer.Close(); err != nil {
+			errs = append(errs, err)
+		}
 
-		cancel()
+		h.writer = nil
 	}
 
-	if h.storage != nil {
-		errs = append(errs, h.storage.Close())
+	if h.world != nil {
+		if err := h.world.Close(); err != nil {
+			errs = append(errs, err)
+		}
+
+		h.world = nil
+	}
+
+	if h.dirLock != nil {
+		if err := h.dirLock.Close(); err != nil {
+			errs = append(errs, err)
+		}
+
+		h.dirLock = nil
 	}
 
 	return errors.Join(errs...)

@@ -10,9 +10,10 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/world/journal"
+	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/wire"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -20,8 +21,8 @@ import (
 // -------------------------------------------------------------------------------------------------
 
 // local is a host that serves a shard in the test's own process, where a test can hold its
-// storage and read its host. It is built in code, with server.New and Host.Serve, from the options
-// a child's environment gives it.
+// snapshot writer and read its host. It is built in code, with server.New and Server.Serve, from
+// the options a child's environment gives it.
 type local struct {
 	fixture *fixture
 	host    *server.Server
@@ -35,7 +36,7 @@ type local struct {
 
 // hostOptions returns the options of a host of the shard in this process: what world.env gives
 // a child through its environment, and what the game adds in code.
-func (w *testWorld) hostOptions(s *shard, lock string) server.Options {
+func (w *testWorld) hostOptions(s *shard, catalog *wire.Catalog) server.Options {
 	opts := server.Options{
 		Project:  projectName,
 		ShardID:  s.name(),
@@ -43,33 +44,33 @@ func (w *testWorld) hostOptions(s *shard, lock string) server.Options {
 		Listen:   "127.0.0.1:0",
 		// The link offers its operations, so the shard has a management listener.
 		ManagementListen: "127.0.0.1:0",
-		JournalDir:       s.dir,
-		SnapshotEvery:    s.snapshotEvery,
-		KeepSnapshots:    -1,
-		Lock:             lock,
+		SnapshotDir:      s.dir,
+		SnapshotRate:     s.snapshotEvery,
+		KeepSnapshots:    2,
+		Catalog:          catalog,
 		Authenticator:    session.DevAuthenticator{},
 		Log:              zerolog.New(zerolog.NewTestWriter(w.t)).Level(zerolog.WarnLevel),
 	}
 
-	limitOutbox(&opts, s.game.address())
+	limitOutbox(&opts)
 
 	return opts
 }
 
-// serveLocal starts a host on the shard's journal directory in this process, and does not wait
+// serveLocal starts a host on the shard's snapshot directory in this process, and does not wait
 // for it to tick.
 func (w *testWorld) serveLocal(s *shard, rate *Rate) {
 	w.t.Helper()
 
-	mods := s.game.modules()
+	factory := s.game.factory()
 
-	lock, catalog, err := wireOf(mods)
+	catalog, err := wireOf(factory)
 	require.NoError(w.t, err)
 
 	conn, err := connect(w.broker.url(), string(s.game.address()))
 	require.NoError(w.t, err)
 
-	opts := w.hostOptions(s, lock)
+	opts := w.hostOptions(s, catalog)
 
 	f, err := newFixture(fixtureOptions{
 		game: s.game, catalog: catalog, conn: conn, meter: linkMeter(&opts), tickRate: opts.TickRate,
@@ -83,11 +84,11 @@ func (w *testWorld) serveLocal(s *shard, rate *Rate) {
 
 	opts.Links = f.links()
 
-	if s.wrapStorage != nil {
-		opts.WrapStorage = func(inner journal.Storage) journal.Storage { return s.wrapStorage(inner) }
+	if s.beforeSnapshotWrite != nil {
+		opts.BeforeSnapshotWrite = s.beforeSnapshotWrite
 	}
 
-	h, err := server.New(opts, mods...)
+	h, err := server.New(opts, factory)
 	require.NoError(w.t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -120,19 +121,16 @@ func (l *local) stop() error {
 }
 
 // -------------------------------------------------------------------------------------------------
-// Storage that can withhold sync
+// Snapshot writer gate that can withhold snapshot persistence
 // -------------------------------------------------------------------------------------------------
 
-// syncGate holds back a journal's syncs. While it is held, what the journal's writer appends is
-// written, as the bytes a process has handed to the operating system are, and is not synced: the
-// journal's durable watermark cannot pass it, whatever commits.
+// syncGate holds back snapshot writes before they reach disk. While it is held, the tick loop
+// keeps committing and submitting snapshots into the writer's single pending slot, while no
+// snapshot after the gate closes is written or fsynced: the durable watermark cannot advance.
 type syncGate struct {
-	mu   sync.Mutex
-	cond *sync.Cond
-	held bool
-	// unsynced counts the appends that returned since a sync last began, and withheld the appends
-	// a sync that waits at the gate would have covered.
-	unsynced int
+	mu       sync.Mutex
+	cond     *sync.Cond
+	held     bool
 	withheld int
 }
 
@@ -143,9 +141,20 @@ func newSyncGate() *syncGate {
 	return g
 }
 
-// wrap is the gate as a server.Options.WrapStorage.
-func (g *syncGate) wrap(inner journal.Storage) journal.Storage {
-	return &gatedStorage{Storage: inner, gate: g}
+// beforeSnapshotWrite is the gate as server.Options.BeforeSnapshotWrite.
+func (g *syncGate) beforeSnapshotWrite(_ world.TickNum, _ []byte) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.held {
+		g.withheld++
+
+		for g.held {
+			g.cond.Wait()
+		}
+	}
+
+	return nil
 }
 
 func (g *syncGate) hold() {
@@ -161,53 +170,10 @@ func (g *syncGate) open() {
 	g.mu.Unlock()
 }
 
-// writtenNotSynced reports whether a sync waits at the gate over something that was appended:
-// the log then holds records that are written and not synced.
-func (g *syncGate) writtenNotSynced() bool {
+// waiting reports whether a snapshot write is waiting at the gate before reaching disk.
+func (g *syncGate) waiting() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	return g.withheld > 0
-}
-
-// gatedStorage is a journal storage behind a syncGate.
-type gatedStorage struct {
-	journal.Storage
-
-	gate *syncGate
-}
-
-func (s *gatedStorage) AppendSegment(ctx context.Context, id uint64, data []byte) error {
-	err := s.Storage.AppendSegment(ctx, id, data)
-
-	s.gate.mu.Lock()
-	s.gate.unsynced++
-	s.gate.mu.Unlock()
-
-	return err
-}
-
-func (s *gatedStorage) SyncSegment(ctx context.Context, id uint64) error {
-	g := s.gate
-
-	g.mu.Lock()
-
-	covers := g.unsynced
-	g.unsynced = 0
-
-	if g.held {
-		g.withheld += covers
-
-		for g.held {
-			g.cond.Wait()
-		}
-
-		// The wait is the test's, not the storage's: the journal's deadline for the call does not
-		// count it.
-		ctx = context.WithoutCancel(ctx)
-	}
-
-	g.mu.Unlock()
-
-	return s.Storage.SyncSegment(ctx, id)
 }

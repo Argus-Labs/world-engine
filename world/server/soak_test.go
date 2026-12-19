@@ -21,46 +21,29 @@ import (
 
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
-	"github.com/argus-labs/world-engine/world/session"
 	worldsync "github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/sync/synctest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
 const (
-	// soakEnv sets how long TestSoak runs, as a Go duration: "10m", "1h". Unset, the test runs for
-	// soakDefault, which shows that it works and little else.
-	soakEnv     = "WORLD_SOAK_DURATION"
-	soakDefault = 3 * time.Second
-	// soakProfilesEnv names a directory. Set, the test writes the goroutine and heap profiles of
-	// the last sample of the first tenth of the run and of the last sample there, for whoever has
-	// to find what grew.
+	soakEnv         = "WORLD_SOAK_DURATION"
+	soakDefault     = 3 * time.Second
 	soakProfilesEnv = "WORLD_SOAK_PROFILES"
-	// soakLong is the duration from which the heap is held to the strict bound: a shorter run
-	// ends before the process's caches have filled.
-	soakLong = time.Minute
+	soakLong        = time.Minute
 
-	// soakSteady players keep one session for the whole soak, and soakChurners clients come and
-	// go around them.
 	soakSteady   = 4
 	soakChurners = 8
-	// soakWait is how long a client waits for something the shard owes it.
-	soakWait = time.Minute
+	soakWait     = time.Minute
 )
 
-// roundKind is what a churning client does with one visit.
 type roundKind int
 
 const (
-	// roundPlain opens a session, sends commands, has them answered, and leaves.
 	roundPlain roundKind = iota
-	// roundSupersede opens a second session while the first is open, and finishes on it.
 	roundSupersede
-	// roundSever has its connection cut under its session, comes back, and finishes.
 	roundSever
-	// roundFresh is a plain round by an identity the shard has never seen.
 	roundFresh
-	// roundLag stops reading until the shard ends the session as lagged.
 	roundLag
 
 	roundKinds
@@ -70,8 +53,6 @@ func (k roundKind) String() string {
 	return [...]string{"plain", "supersede", "sever", "fresh", "lag"}[k]
 }
 
-// soakSample is the process at one quiet moment of the soak: no client has anything in flight, the
-// shard has its steady sessions and no other, and the garbage has been collected.
 type soakSample struct {
 	at         time.Duration
 	tick       world.TickNum
@@ -82,36 +63,24 @@ type soakSample struct {
 	commands   uint64
 }
 
-// soak is a soak test in progress.
 type soak struct {
 	t       *testing.T
 	r       *running
 	ref     *reference
 	catalog *wire.Catalog
 
-	// gate is held for reading by a client for as long as it has anything in flight, and for
-	// writing by the sampler.
-	gate sync.RWMutex
-	stop chan struct{}
-	once sync.Once
-	// failed is set when a client found something wrong, and ends the soak early.
-	failed atomic.Bool
-	// lagEvery is how often the first churner makes a visit that lags.
+	gate     sync.RWMutex
+	stop     chan struct{}
+	once     sync.Once
+	failed   atomic.Bool
 	lagEvery time.Duration
 
 	fresh      atomic.Int64
 	rounds     [roundKinds]atomic.Int64
 	unexpected atomic.Int64
-	// counts holds, for each churner, the last sequence number its own identity has used. A
-	// command's number is its identity's, whatever session carries it, so a churner that comes
-	// back as the identity it was goes on counting where it stopped. unread holds the last number
-	// it used on a visit that lagged, whose replies it did not read: one of those may still come
-	// on a later visit. Only the churner touches its entries.
-	counts [soakChurners]uint64
-	unread [soakChurners]uint64
+	counts     [soakChurners]uint64
+	unread     [soakChurners]uint64
 
-	// players are the steady players, and streams the session each has now. A player's stream is
-	// its own while it holds the gate for reading, and the sampler's while that holds it.
 	players []*player
 	streams []*stream
 }
@@ -135,7 +104,6 @@ func (s *soak) stopped() bool {
 	}
 }
 
-// await polls cond until it holds, and reports whether it did in time.
 func await(cond func() bool, within time.Duration) bool {
 	deadline := time.Now().Add(within)
 
@@ -150,14 +118,12 @@ func await(cond func() bool, within time.Duration) bool {
 	return true
 }
 
-// session opens a session for p and waits for its first frames.
 func (s *soak) session(p *player, mirror *worldsync.Mirror) (*stream, error) {
 	var (
 		l   *stream
 		err error
 	)
 
-	// A shard under load may end a session before it has begun; the client tries again.
 	for attempt := 0; ; attempt++ {
 		if l, err = p.open(mirror); err != nil {
 			return nil, fmt.Errorf("open a session: %w", err)
@@ -179,8 +145,6 @@ func (s *soak) session(p *player, mirror *worldsync.Mirror) (*stream, error) {
 	}
 }
 
-// finish waits until every command of p has its reply. A session the shard ended on the way, as
-// a shard under load may, is replaced, and the commands without a reply go out again.
 func (s *soak) finish(p *player, l *stream) (*stream, error) {
 	deadline := time.Now().Add(soakWait)
 
@@ -208,9 +172,6 @@ func (s *soak) finish(p *player, l *stream) (*stream, error) {
 	return l, nil
 }
 
-// churn is one churning client: visit after visit until the soak stops, the four ordinary kinds
-// in turn. The first churner also lags, once at the start and then every lagEvery: a visit that
-// lags takes seconds, most of them the lag limit.
 func (s *soak) churn(worker int) {
 	var lagged time.Time
 
@@ -235,9 +196,7 @@ func (s *soak) churn(worker int) {
 	}
 }
 
-// round is one visit of a churning client. Whatever it opened is closed when it returns.
 func (s *soak) round(worker int, kind roundKind) error {
-	// A churner has an identity of its own, which has no hero: it hits one of the steady players'.
 	identity := soakSteady + worker
 	if kind == roundFresh {
 		identity = 1_000_000 + int(s.fresh.Add(1))
@@ -277,7 +236,6 @@ func (s *soak) round(worker int, kind roundKind) error {
 
 	switch kind {
 	case roundSupersede:
-		// A second device: the shard ends the first session when the second opens.
 		second, err := s.session(p, nil)
 		if err != nil {
 			return err
@@ -293,8 +251,6 @@ func (s *soak) round(worker int, kind roundKind) error {
 
 		p.resend(l)
 	case roundSever:
-		// The network goes away under the session, and the client comes back on a new connection
-		// with the mirror it had.
 		p.sever()
 
 		if !l.endsWithin(soakWait) {
@@ -320,10 +276,6 @@ func (s *soak) round(worker int, kind roundKind) error {
 	return p.settle()
 }
 
-// lag is a visit that stops reading: the shard queues frames for it until the oldest is past the
-// lag limit, and ends the session. The client goes on sending all the while, so that its frames
-// are not empty and its window fills, whatever the other clients are doing. None of those commands
-// is checked for a reply: the client is not reading.
 func (s *soak) lag(p *player) error {
 	p.window = 64 << 10
 
@@ -335,10 +287,6 @@ func (s *soak) lag(p *player) error {
 	before := s.r.host.SessionStats()
 
 	l.hold.Lock()
-	// The count may be another session's: a shard under load may find any client lagging. Either
-	// way the visit is over. So it is if the shard ends the session for sending too much: this
-	// client sends faster than its rate limit allows, and is answered THROTTLED for every command
-	// over it.
 	await(func() bool {
 		for range 8 {
 			p.hit(l)
@@ -355,8 +303,6 @@ func (s *soak) lag(p *player) error {
 	return nil
 }
 
-// steady is one of the players that stay: it hits its hero, a few commands at a time, for as long
-// as the soak runs, on one session unless the shard ends it.
 func (s *soak) steady(index int) {
 	p := s.players[index]
 
@@ -382,9 +328,6 @@ func (s *soak) steady(index int) {
 	}
 }
 
-// connected sees to it that every steady player has an open session, which a shard under load may
-// have ended while the player was waiting at the gate, and reports whether the shard has the
-// steady sessions and no other. The caller holds the gate.
 func (s *soak) connected() (bool, error) {
 	for i, l := range s.streams {
 		if l.open() {
@@ -406,9 +349,6 @@ func (s *soak) connected() (bool, error) {
 	return stats.Opened-stats.Closed == soakSteady, nil
 }
 
-// quietGoroutines waits for the goroutines of the clients that left to end, and returns how many
-// are running: at most floor, when that many is known to be possible, or a count that has stopped
-// changing.
 func quietGoroutines(floor int) int {
 	deadline := time.Now().Add(5 * time.Second)
 	last, same := runtime.NumGoroutine(), 0
@@ -435,8 +375,6 @@ func quietGoroutines(floor int) int {
 	return runtime.NumGoroutine()
 }
 
-// writeProfiles writes the process's goroutine and heap profiles to dir, under names that end in
-// label.
 func writeProfiles(dir, label string) error {
 	for _, profile := range []struct {
 		name  string
@@ -462,30 +400,23 @@ func writeProfiles(dir, label string) error {
 	return nil
 }
 
-// sample takes a sample: it waits for every client to have nothing in flight, holds them there,
-// and measures. With a label it also writes the process's profiles.
 func (s *soak) sample(
 	start time.Time, floor int, reader *sdkmetric.ManualReader, label string,
 ) (soakSample, error) {
 	s.gate.Lock()
 	defer s.gate.Unlock()
 
-	// Every command the steady players have sent was answered once. They forget them here, so
-	// that what the test itself remembers does not grow with the soak.
 	for _, p := range s.players {
 		if err := p.settle(); err != nil {
 			return soakSample{}, err
 		}
 
-		// Retained map capacity in a load generator would otherwise
-		// count as server heap, even after the replies have been cleared.
 		p.mu.Lock()
 		p.replies = make(map[uint64]int)
 		p.told = make(map[uint64]world.TickNum)
 		p.mu.Unlock()
 	}
 
-	// The shard has the steady sessions and no other.
 	var failed error
 
 	quiet := await(func() bool {
@@ -505,7 +436,6 @@ func (s *soak) sample(
 			stats.Opened-stats.Closed, soakSteady)
 	}
 
-	// An exporter collects the metrics now and then; so does the soak.
 	var collected metricdata.ResourceMetrics
 	if err := reader.Collect(s.t.Context(), &collected); err != nil {
 		return soakSample{}, fmt.Errorf("collect the metrics: %w", err)
@@ -535,13 +465,12 @@ func (s *soak) sample(
 	}, nil
 }
 
-// dirSize returns the size of the files under dir.
 func dirSize(dir string) int64 {
 	total := int64(0)
 
 	_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
-			return nil //nolint:nilerr // a file the journal removed meanwhile is not counted
+			return nil //nolint:nilerr // a file removed concurrently is not counted
 		}
 
 		if info, err := entry.Info(); err == nil {
@@ -554,23 +483,8 @@ func dirSize(dir string) int64 {
 	return total
 }
 
-// TestSoak runs a shard with clients that come and go, for the duration WORLD_SOAK_DURATION
-// gives, and checks that the process does not grow: the number of goroutines and the heap after a
-// collection are the same in the last tenth of the run as in the first.
-//
-// Four players keep a session and play for the whole run. Eight clients churn around them: each
-// visit opens a session, sends commands and has every one answered exactly once, and on the way is
-// replaced by a second session of its identity, or has its connection cut and comes back, or
-// arrives as an identity the shard has never seen. Now and then one of them stops reading, and
-// sends faster than its rate limit, until it is dropped as lagged.
-// Each sample is taken with the churners between two visits, so that it measures what the shard
-// keeps and not what is passing through.
-//
-// The clients run in the test's process, so the numbers are the shard's and its clients' together.
-// The test is not parallel: goroutines and heap are the process's, and another test's would be
-// counted.
-//
-//	WORLD_SOAK_DURATION=10m go test ./world/server -run '^TestSoak$' -v -timeout 20m
+// TestSoak runs a shard with steady and churning clients for WORLD_SOAK_DURATION and verifies
+// goroutine and heap counts remain bounded.
 func TestSoak(t *testing.T) {
 	duration := soakDefault
 
@@ -581,8 +495,6 @@ func TestSoak(t *testing.T) {
 		duration = parsed
 	}
 
-	// A short run takes ten samples and has one visit that lags. A long one takes fifty, and has
-	// a visit lag every twenty seconds.
 	samples, lagEvery := 10, 24*time.Hour
 	if duration >= soakLong {
 		samples, lagEvery = 50, 20*time.Second
@@ -593,26 +505,22 @@ func TestSoak(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	meters := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
-	mods := game(soakSteady, session.Module())
+	factory := game(soakSteady, withSignals)
 	ref := &reference{players: soakSteady}
 	dir := t.TempDir()
 
-	opts := options(t, dir, mods)
+	opts := options(t, dir, factory)
 	opts.Links = []server.Link{ref}
 	opts.MeterProvider = meters
-	// What the shard logs about a client that lagged is not kept: over an hour it would be the
-	// test's own growth.
 	opts.Log = zerolog.Nop()
-	opts.SnapshotEvery = testTickRate
+	opts.SnapshotRate = testTickRate
 	opts.Sessions.LagLimit = time.Second
 	opts.Sessions.TeardownGrace = 200 * time.Millisecond
 	opts.Sessions.CommandRate = 5000
 	opts.Sessions.CommandBurst = 5000
-	// An identity that left is forgotten well within the first tenth of the run, so that the
-	// identities the shard remembers are as many at the end as at the start.
 	opts.Sessions.Retention = 2 * time.Second
 
-	r := boot(t, opts, mods)
+	r := boot(t, opts, factory)
 	ref.catalog = r.host.Catalog()
 	r.start()
 
@@ -632,11 +540,6 @@ func TestSoak(t *testing.T) {
 
 	var clients sync.WaitGroup
 
-	// The floor of the goroutine count is the shard with its steady sessions and every client
-	// waiting at the gate, which is what each sample waits to see again. It is taken once, before
-	// any churner has made a visit. A sample that had to find it, by waiting for the count to stop
-	// moving, held the clients long enough for the shard to forget the identities that had left,
-	// and read its heap low.
 	s.gate.Lock()
 
 	for i := range s.players {
@@ -652,8 +555,6 @@ func TestSoak(t *testing.T) {
 	s.gate.Unlock()
 	t.Logf("soak: %d goroutines with the steady sessions open and the clients waiting", floor)
 
-	// The samples: one after every stretch of churning. Taking one waits for the visits in
-	// progress, so the run lasts somewhat longer than the duration asked for.
 	start := time.Now()
 	series := make([]soakSample, 0, samples)
 
@@ -691,12 +592,11 @@ func TestSoak(t *testing.T) {
 	require.False(t, s.failed.Load(), "the soak failed")
 	require.Len(t, series, samples)
 
-	// The run ends as any other: the steady players' mirrors hold what the shard holds.
 	for _, p := range s.players {
 		require.NoError(t, p.settle())
 	}
 
-	journalBytes := dirSize(dir)
+	snapBytes := dirSize(dir)
 	stats := r.host.SessionStats()
 
 	require.NoError(t, r.stop())
@@ -712,7 +612,6 @@ func TestSoak(t *testing.T) {
 	require.NoError(t, meters.Shutdown(t.Context()))
 	requireNoGoroutineLeak(t, base)
 
-	// Flat: the last tenth of the run against the first.
 	tenth := samples / 10
 	first, last := series[:tenth], series[samples-tenth:]
 
@@ -733,9 +632,6 @@ func TestSoak(t *testing.T) {
 		return sum / float64(len(of))
 	}
 
-	// A long run's heap may end a tenth above where it began, and a megabyte: what a collection
-	// leaves varies by about that. A short run is held to less, since its first sample is taken
-	// before the process has warmed up.
 	ratio, slack := 1.10, float64(1<<20)
 	if duration < soakLong {
 		ratio, slack = 1.5, float64(16<<20)
@@ -749,14 +645,12 @@ func TestSoak(t *testing.T) {
 	}
 
 	t.Logf("soak of %s: %d ticks; visits: %s; %d sessions (%d superseded, %d lagged, %d ended unexpectedly); "+
-		"%d commands run, %d repeats of which %d were answered again; journal %0.1f MiB on disk",
+		"%d commands run, %d repeats of which %d were answered again; snapshots %0.1f MiB on disk",
 		duration, ref.tick(), strings.Join(rounds, ", "), stats.Opened, stats.Superseded, stats.Lagged,
-		s.unexpected.Load(), stats.Admitted, stats.Duplicate, stats.Replayed, float64(journalBytes)/(1<<20))
+		s.unexpected.Load(), stats.Admitted, stats.Duplicate, stats.Replayed, float64(snapBytes)/(1<<20))
 	t.Logf("first tenth: %d goroutines, heap %.3f MiB; last tenth: %d goroutines, heap %.3f MiB (%+.1f%%)",
 		goroutines(first), firstHeap/(1<<20), goroutines(last), lastHeap/(1<<20), 100*(lastHeap-firstHeap)/firstHeap)
 
-	// No client reused a number or fell out of the shard's window: every command either ran or was
-	// a repeat of one that had.
 	assert.Zero(t, stats.Stale, "commands dropped as older than the dedupe window")
 
 	assert.LessOrEqual(t, goroutines(last), goroutines(first),

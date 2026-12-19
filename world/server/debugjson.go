@@ -1,25 +1,24 @@
 package server
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
-
-	"github.com/argus-labs/world-engine/world/wire"
 )
 
 // appendJSON renders a value of a registered type for display, by the rules debug.proto gives for
 // GetStateResponse:
 //
 //   - a struct is an object keyed by its Go field names, with every field written, zero or not;
-//   - an integer of 64 bits, which an entity ID is, is a decimal string, because the tools that
-//     read JSON numbers as floats would round it;
+//   - an integer of 64 bits, which an entity ID is, is a decimal string, because tools that read
+//     JSON numbers as floats would round it;
 //   - bytes are base64;
-//   - a List is an array, and a Map an array of {"key", "value"} objects in key order, since a
+//   - a slice is an array, and a map is an array of {"key", "value"} objects in key order, since a
 //     JSON object's keys are strings and unordered;
 //   - a float that is not finite is the string "NaN", "Infinity" or "-Infinity".
 //
@@ -54,6 +53,8 @@ func appendJSON(dst []byte, v reflect.Value) ([]byte, error) {
 		return appendArray(dst, v.Len(), v.Index)
 	case reflect.Array:
 		return appendArray(dst, v.Len(), v.Index)
+	case reflect.Map:
+		return appendMap(dst, v)
 	case reflect.Struct:
 		return appendStruct(dst, v)
 	case reflect.Pointer, reflect.Interface:
@@ -62,7 +63,7 @@ func appendJSON(dst []byte, v reflect.Value) ([]byte, error) {
 		}
 
 		return appendJSON(dst, v.Elem())
-	case reflect.Invalid, reflect.Complex64, reflect.Complex128, reflect.Chan, reflect.Func, reflect.Map,
+	case reflect.Invalid, reflect.Complex64, reflect.Complex128, reflect.Chan, reflect.Func,
 		reflect.UnsafePointer:
 		return dst, fmt.Errorf("a %s has no rendering", v.Kind())
 	default:
@@ -174,15 +175,6 @@ func appendArray(dst []byte, n int, at func(int) reflect.Value) ([]byte, error) 
 func appendStruct(dst []byte, v reflect.Value) ([]byte, error) {
 	t := v.Type()
 
-	if t.PkgPath() == wire.ImmutablePkgPath() {
-		switch {
-		case strings.HasPrefix(t.Name(), "Slice["):
-			return appendList(dst, v)
-		case strings.HasPrefix(t.Name(), "Map["):
-			return appendMap(dst, v)
-		}
-	}
-
 	dst = append(dst, '{')
 	first := true
 
@@ -210,60 +202,76 @@ func appendStruct(dst []byte, v reflect.Value) ([]byte, error) {
 	return append(dst, '}'), nil
 }
 
-// appendList renders a world.List, which is read through its methods: its fields are its own.
-func appendList(dst []byte, v reflect.Value) ([]byte, error) {
-	n, at := v.MethodByName("Len"), v.MethodByName("At")
-	if !n.IsValid() || !at.IsValid() {
-		return dst, fmt.Errorf("%s is not a List", v.Type())
-	}
-
-	length := int(n.Call(nil)[0].Int())
-
-	var args [1]reflect.Value
-
-	return appendArray(dst, length, func(i int) reflect.Value {
-		args[0] = reflect.ValueOf(i)
-
-		return at.Call(args[:])[0]
-	})
-}
-
-// appendMap renders a world.Map as its entries, in the key order it iterates in.
+// appendMap renders a Go map as an array of {"key":..., "value":...} objects sorted by key.
 func appendMap(dst []byte, v reflect.Value) ([]byte, error) {
-	all := v.MethodByName("All")
-	if !all.IsValid() {
-		return dst, fmt.Errorf("%s is not a Map", v.Type())
+	keys := v.MapKeys()
+	if len(keys) > 1 {
+		if !comparableMapKeyKind(v.Type().Key().Kind()) {
+			return dst, fmt.Errorf("a map with %s keys has no key ordering", v.Type().Key().Kind())
+		}
+
+		slices.SortFunc(keys, compareMapKey)
 	}
-
-	seq := all.Call(nil)[0]
-
-	var (
-		err   error
-		count int
-	)
 
 	dst = append(dst, '[')
 
-	yield := reflect.MakeFunc(seq.Type().In(0), func(entry []reflect.Value) []reflect.Value {
-		if count > 0 {
+	for i, k := range keys {
+		if i > 0 {
 			dst = append(dst, ',')
 		}
 
-		count++
-
 		dst = append(dst, `{"key":`...)
 
-		if dst, err = appendJSON(dst, entry[0]); err == nil {
-			dst = append(dst, `,"value":`...)
-			dst, err = appendJSON(dst, entry[1])
+		var err error
+		if dst, err = appendJSON(dst, k); err != nil {
+			return dst, err
+		}
+
+		dst = append(dst, `,"value":`...)
+
+		if dst, err = appendJSON(dst, v.MapIndex(k)); err != nil {
+			return dst, err
 		}
 
 		dst = append(dst, '}')
+	}
 
-		return []reflect.Value{reflect.ValueOf(err == nil)}
-	})
+	return append(dst, ']'), nil
+}
 
-	seq.Call([]reflect.Value{yield})
+func comparableMapKeyKind(k reflect.Kind) bool {
+	switch k { //nolint:exhaustive // only scalar map key kinds supported on the wire are ordered
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64,
+		reflect.String:
+		return true
+	default:
+		return false
+	}
+}
 
-	return append(dst, ']'), err
+func compareMapKey(a, b reflect.Value) int {
+	switch a.Kind() { //nolint:exhaustive // checked by comparableMapKeyKind
+	case reflect.Bool:
+		switch {
+		case a.Bool() == b.Bool():
+			return 0
+		case !a.Bool():
+			return -1
+		default:
+			return 1
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return cmp.Compare(a.Int(), b.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return cmp.Compare(a.Uint(), b.Uint())
+	case reflect.Float32, reflect.Float64:
+		return cmp.Compare(a.Float(), b.Float())
+	case reflect.String:
+		return cmp.Compare(a.String(), b.String())
+	default:
+		return 0
+	}
 }

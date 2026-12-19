@@ -88,20 +88,6 @@ func (l *tail) text() string {
 	return strings.Join(lines, "\n")
 }
 
-// contains reports whether a line of the output kept holds text.
-func (l *tail) contains(text string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	for _, line := range l.lines {
-		if strings.Contains(line, text) {
-			return true
-		}
-	}
-
-	return false
-}
-
 // proc is a child process: this test binary, run as something else.
 type proc struct {
 	t     testing.TB

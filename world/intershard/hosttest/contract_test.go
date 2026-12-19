@@ -8,27 +8,27 @@ import (
 )
 
 // TestHostMeetsTheLinksContract runs one of the two shards in a host in this process, built with
-// server.New and served with Host.Serve, with players on both shards, and holds every call the host
-// makes to the link against what the link needs (see checked). Every shard of every other test in
-// this package is held to the same, in a process of its own under server.Main; here the test can
+// server.New and served with Server.Serve, with players on both shards, and holds every call the
+// host makes to the link against what the link needs (see checked). Every shard of every other test
+// in this package is held to the same, in a process of its own under server.Main; here the test can
 // also read the host.
 //
 // What is checked, and where:
 //
-//   - Recovered first and once, with the journal's history, which is not zero, and a durable tick
-//     the shard has reached (checked.Recovered; the history against Host.History here);
+//   - Recovered first and once, with the snapshot directory's history, which is not zero, and a
+//     durable tick the shard has reached (checked.Recovered; the history against Server.History here);
 //   - Admit, the tick, Committed, one tick apart (checked.Admit, checked.Committed);
 //   - Committed with exactly the replies to the link's inputs, in the order Admit appended them,
 //     in ticks where inputs of the sessions come first (checked.checkReplies; Mixed here);
 //   - Durable between ticks only, never back, never beyond the last committed tick
-//     (checked.Durable), and with nothing but the journal's synced watermark
+//     (checked.Durable), and with nothing but the snapshot writer's fsynced watermark
 //     (TestDurableMeansSynced);
 //   - inputs not kept across Admit: the probe's one value, which it overwrites after every tick,
-//     arrives in order in the live run and in the replay of the journal (Ledger.Probes, and the
-//     replay world.finish ends with);
-//   - Close once, last, after a Durable that covered the last tick (checked.Close, world.stop);
-//   - the history is the same for every start on one journal directory (shard.onReport), and
-//     another for a directory that was wiped (TestWipedSenderJournal).
+//     arrives in order in the live run (Ledger.Probes);
+//   - Flush and Close once, last, after a Durable that covered the last tick (checked.Flush,
+//     checked.Close, world.stop);
+//   - the history is the same for every start on one snapshot directory (shard.onReport), and
+//     another for a directory that was wiped (TestWipedSenderSnapshots).
 func TestHostMeetsTheLinksContract(t *testing.T) {
 	const ticks = 600
 
@@ -55,7 +55,7 @@ func TestHostMeetsTheLinksContract(t *testing.T) {
 		return east.Tick >= from+ticks && east.Mixed > 0 && east.Ledger.applied() > ticks/2
 	})
 
-	// The history the host gives the link is the one it keeps beside the journal.
+	// The history the host gives the link is the one it keeps beside the snapshots.
 	history := w.east.local.host.History()
 	require.NotZero(t, history)
 	require.Equal(t, strconv.FormatUint(history, 10), w.east.status().History)
@@ -65,9 +65,10 @@ func TestHostMeetsTheLinksContract(t *testing.T) {
 
 	require.GreaterOrEqual(t, first.Calls.Committed, uint64(ticks))
 	require.Positive(t, first.Calls.Durable)
+	require.Equal(t, uint64(1), first.Calls.Flush)
 	require.Positive(t, first.Mixed, "the link's inputs never followed a session's")
 	require.Equal(t, first.Link.Admitted+first.Link.Duplicates, first.Link.BrokerAcks,
-		"Close did not send the acknowledgements the broker was owed")
+		"Flush/Close did not send the acknowledgements the broker was owed")
 
 	// The next host on the directory: the same history, the same tick, the same state.
 	w.start(w.east)
@@ -88,15 +89,14 @@ func TestHostMeetsTheLinksContract(t *testing.T) {
 		first.Ticks, first.Mixed, first.Calls, out.east.Tick, out.east.Ledger.Sent.Count, out.east.Ledger.applied())
 }
 
-// TestDurableMeansSynced withholds the sync of one shard's journal while the shard goes on
-// ticking, posting and applying. The log then holds ticks that are written and not synced, and
-// ticks that are not written at all, and a kill of the process would lose none of the first kind:
-// only a sync that is held shows whether "durable" means synced.
+// TestDurableMeansSynced withholds snapshot writes of one shard while the shard goes on ticking,
+// posting and applying. While snapshot writes are held at BeforeSnapshotWrite, no new snapshot
+// reaches disk and the durable watermark must not advance.
 //
-// While the sync is held the host must report no tick durable, however many commit; the link
-// must hand nothing those ticks posted to the broker; the other shard must apply exactly what the
-// durable ticks posted and not one message more; and the broker must still hold every message
-// the ticks that are not durable applied.
+// While the gate is held the host must report no tick durable, however many commit; the link must
+// hand nothing those ticks posted to the broker; the other shard must apply exactly what the
+// durable ticks posted and not one message more; and the broker must still hold every message the
+// ticks that are not durable applied.
 func TestDurableMeansSynced(t *testing.T) {
 	const window = 150
 
@@ -104,9 +104,7 @@ func TestDurableMeansSynced(t *testing.T) {
 
 	w := newWorld(t, worldOptions{})
 	w.east.inProcess = true
-	w.east.wrapStorage = gate.wrap
-	// No snapshot inside the window: a snapshot syncs the log before it is written, and starts a
-	// segment.
+	w.east.beforeSnapshotWrite = gate.beforeSnapshotWrite
 	w.east.snapshotEvery = 1 << 20
 
 	for _, s := range w.shards() {
@@ -126,21 +124,21 @@ func TestDurableMeansSynced(t *testing.T) {
 
 	gate.hold()
 	// Registered after the host's own cleanup, so that it runs before it: a host cannot stop with
-	// its sync held.
+	// its snapshot writer held.
 	t.Cleanup(gate.open)
 
-	w.await("a sync of east's journal to wait at the gate over records that are written", gate.writtenNotSynced)
+	w.await("a snapshot write of east's to wait at the gate", gate.waiting)
 
-	// The journal's writer waits at the gate, so the watermark is where the last sync left it. The
-	// host reports it at the next boundary: after a few ticks, what the link was told is all it
-	// can be told.
+	// The snapshot writer waits at the gate, so the watermark is where the last fsynced snapshot
+	// left it. The host reports it at the next boundary: after a few ticks, what the link was told
+	// is all it can be told.
 	blocked := east.status().Tick
 
-	w.await("east to tick on with its sync held", func() bool { return east.status().Tick >= blocked+3 })
+	w.await("east to tick on with its snapshot writer held", func() bool { return east.status().Tick >= blocked+3 })
 
 	held := east.status()
 
-	require.Less(t, held.Durable, held.Tick, "the host called a tick durable that is not synced")
+	require.Less(t, held.Durable, held.Tick, "the host called a tick durable that is not on disk")
 
 	// From here on, every report of the shard must say the same of what is durable and of what
 	// the link has let go.
@@ -151,7 +149,7 @@ func TestDurableMeansSynced(t *testing.T) {
 		}
 
 		if r.Durable != held.Durable {
-			w.problemf("east: the host reported tick %d durable while the journal's sync was held at tick %d",
+			w.problemf("east: the host reported tick %d durable while the snapshot writer was held at tick %d",
 				r.Durable, held.Durable)
 		}
 
@@ -163,8 +161,8 @@ func TestDurableMeansSynced(t *testing.T) {
 	east.mu.Unlock()
 
 	// Everything the durable ticks posted, the first Link.Released messages, since this is the
-	// first process of the journal, reaches the other shard. Nothing else does, for as long as
-	// the sync is held and however much is posted.
+	// first process of the snapshot directory, reaches the other shard. Nothing else does, for as
+	// long as the writer is held and however much is posted.
 	arrived := func() bool {
 		return west.status().Ledger.got(east.game.address(), east.game.life).Count == held.Link.Released
 	}
@@ -196,13 +194,13 @@ func TestDurableMeansSynced(t *testing.T) {
 	require.Equal(t, held.Durable, last.Durable)
 	require.GreaterOrEqual(t, last.Tick-held.Durable, uint64(window))
 	require.Greater(t, last.Ledger.Sent.Count, held.Link.Released+window,
-		"east posted too little with its sync held for the test to mean anything")
+		"east posted too little with its snapshot writer held for the test to mean anything")
 	require.Greater(t, now.Link.Admitted, held.Link.Admitted+window/2,
-		"east applied too little with its sync held for the test to mean anything")
+		"east applied too little with its snapshot writer held for the test to mean anything")
 	require.GreaterOrEqual(t, inbox.Msgs, now.Link.Admitted-held.Link.Admitted,
 		"the broker was told of messages applied by ticks that are not durable")
 
-	t.Logf("sync held at durable tick %d: east ran to tick %d and posted %d messages, of which %d left it; "+
+	t.Logf("snapshot writer held at durable tick %d: east ran to tick %d and posted %d messages, of which %d left it; "+
 		"it applied %d messages, and the broker kept %d",
 		held.Durable, last.Tick, last.Ledger.Sent.Count, last.Link.Published, last.Link.Admitted, inbox.Msgs)
 
@@ -212,7 +210,7 @@ func TestDurableMeansSynced(t *testing.T) {
 
 	w.check()
 
-	// The sync goes through, and everything that waited flows.
+	// The gate opens, and everything that waited flows.
 	gate.open()
 
 	w.await("east's ticks to become durable", func() bool { return east.status().Durable > last.Tick })

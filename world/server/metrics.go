@@ -13,61 +13,56 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/journal"
 	"github.com/argus-labs/world-engine/world/session"
 )
 
 // Preserve the instrumentation scope used by deployed dashboards.
 const scopeName = "github.com/argus-labs/world-engine/pkg/world/host"
 
-// Metric names. Keep them stable: dashboards and alerts key on them. The first three are the
-// first Cardinal's cardinal.tick.duration, cardinal.tick.overruns and cardinal.tick.commands,
-// renamed with the world prefix.
+// Metric names. Keep them stable: dashboards and alerts key on them.
 const (
-	MetricTickDuration     = "world.tick.duration"
-	MetricTickOverruns     = "world.tick.overruns"
-	MetricTickCommands     = "world.tick.commands"
-	MetricTickPhase        = "world.tick.phase.duration"
-	MetricTickBehind       = "world.tick.behind"
-	MetricTickSlipped      = "world.tick.slipped"
-	MetricTickAborts       = "world.tick.aborts"
-	MetricSystemDuration   = "world.system.duration"
-	MetricCommitDuration   = "world.commit.duration"
-	MetricSessionFrameSize = "world.session.frame.size"
-	MetricTickFrameSize    = "world.tick.frame.size"
-	MetricSessions         = "world.sessions"
-	MetricSessionsDropped  = "world.sessions.dropped"
-	MetricSessionsRefused  = "world.sessions.refused"
-	MetricSessionGoodbyes  = "world.sessions.goodbyes"
-	MetricInputsAdmitted   = "world.inputs.admitted"
-	MetricInputsRejected   = "world.inputs.rejected"
-	MetricJournalLagTicks  = "world.journal.lag.ticks"
-	MetricJournalLagBytes  = "world.journal.lag.bytes"
-	MetricSnapshotDuration = "world.snapshot.duration"
-	MetricSnapshotSize     = "world.snapshot.size"
-	MetricShardHalts       = "world.shard.halts"
+	MetricTickDuration           = "world.tick.duration"
+	MetricTickOverruns           = "world.tick.overruns"
+	MetricTickCommands           = "world.tick.commands"
+	MetricTickPhase              = "world.tick.phase.duration"
+	MetricTickBehind             = "world.tick.behind"
+	MetricTickSlipped            = "world.tick.slipped"
+	MetricPhaseDuration          = "world.phase.duration"
+	MetricCommitDuration         = "world.commit.duration"
+	MetricSessionFrameSize       = "world.session.frame.size"
+	MetricTickFrameSize          = "world.tick.frame.size"
+	MetricSessions               = "world.sessions"
+	MetricSessionsDropped        = "world.sessions.dropped"
+	MetricSessionsRefused        = "world.sessions.refused"
+	MetricSessionGoodbyes        = "world.sessions.goodbyes"
+	MetricInputsAdmitted         = "world.inputs.admitted"
+	MetricInputsRejected         = "world.inputs.rejected"
+	MetricSnapshotLagTicks       = "world.snapshot.lag.ticks"
+	MetricSnapshotEncodeDuration = "world.snapshot.encode.duration"
+	MetricSnapshotDuration       = "world.snapshot.duration"
+	MetricSnapshotSize           = "world.snapshot.size"
+	MetricShardHalts             = "world.shard.halts"
 )
 
-// Span names and attribute keys. The tick span and its per-system children keep the shape the
-// first Cardinal had.
+// Span names and attribute keys.
 const (
-	spanTick     = "world.tick"
-	spanCommit   = "world.commit"
-	spanDispatch = "world.events.dispatch"
+	spanTick           = "world.tick"
+	spanCommit         = "world.commit"
+	spanDispatch       = "world.events.dispatch"
+	spanSnapshotEncode = "world.snapshot.encode"
 
 	attrTickHeight    = attribute.Key("world.tick.height")
 	attrTickInputs    = attribute.Key("world.tick.commands")
 	attrTickPhase     = attribute.Key("world.tick.phase")
-	attrSystemName    = attribute.Key("world.system.name")
-	attrSystemHook    = attribute.Key("world.system.hook")
+	attrPhaseName     = attribute.Key("world.phase.name")
 	attrInputSource   = attribute.Key("world.input.source")
 	attrRejectReason  = attribute.Key("world.input.reason")
 	attrSessionReason = attribute.Key("world.session.reason")
 	attrGoodbye       = attribute.Key("world.goodbye.outcome")
-	attrHaltPhase     = attribute.Key("world.halt.phase")
+	attrHaltReason    = attribute.Key("world.halt.reason")
 )
 
-// durationBuckets resolve a tick's parts, from a system of a few microseconds to a tick that
+// durationBuckets resolve a tick's parts, from a phase of a few microseconds to a tick that
 // blows a 20 Hz budget. In seconds, the OpenTelemetry unit for durations.
 //
 //nolint:gochecknoglobals // a constant bucket layout
@@ -76,7 +71,7 @@ var durationBuckets = []float64{
 	0.001, 0.0025, 0.005, 0.01, 0.0167, 0.025, 0.0333, 0.05, 0.075, 0.1, 0.25, 0.5, 1,
 }
 
-// sizeBuckets resolve a frame, from an empty one to a baseline of a large world. In bytes.
+// sizeBuckets resolve a frame or snapshot, from an empty one to a large world. In bytes.
 //
 //nolint:gochecknoglobals // a constant bucket layout
 var sizeBuckets = []float64{
@@ -93,20 +88,20 @@ type metrics struct {
 	tickPhase      metric.Float64Histogram
 	tickOverruns   metric.Int64Counter
 	tickSlipped    metric.Int64Counter
-	tickAborts     metric.Int64Counter
-	systemDuration metric.Float64Histogram
+	phaseDuration  metric.Float64Histogram
 	commitDuration metric.Float64Histogram
 	sessionFrame   metric.Int64Histogram
 	tickFrame      metric.Int64Histogram
+	snapshotEncode metric.Float64Histogram
 	snapshotTime   metric.Float64Histogram
 	snapshotSize   metric.Int64Histogram
 	halts          metric.Int64Counter
 
 	// The options of a value recorded every tick are slices made once: an option passed by itself
 	// would be put in a new slice on every call.
-	phaseAdmit, phaseTick, phaseJournal, phaseBuild, phaseWrite []metric.RecordOption
-	phaseRelease                                                []metric.RecordOption
-	haltRecovery, haltLive                                      metric.AddOption
+	phaseAdmit, phaseTick, phaseBuild, phaseWrite, phaseSnapshot []metric.RecordOption
+	phaseRelease                                                 []metric.RecordOption
+	haltPanic, haltSnapshot, haltCrashLoop                       metric.AddOption
 
 	// What the tick loop publishes for the collection callback.
 	behind     atomic.Int64
@@ -116,7 +111,7 @@ type metrics struct {
 	registration metric.Registration
 }
 
-func phase(name string) []metric.RecordOption {
+func phaseOption(name string) []metric.RecordOption {
 	return []metric.RecordOption{metric.WithAttributeSet(attribute.NewSet(attrTickPhase.String(name)))}
 }
 
@@ -131,15 +126,16 @@ func newMetrics(meters metric.MeterProvider, tracers trace.TracerProvider) (*met
 
 	meter := meters.Meter(scopeName)
 	m := &metrics{
-		tracer:       tracers.Tracer(scopeName),
-		phaseAdmit:   phase("admit"),
-		phaseTick:    phase("tick"),
-		phaseJournal: phase("journal"),
-		phaseBuild:   phase("build"),
-		phaseWrite:   phase("write"),
-		phaseRelease: phase("release"),
-		haltRecovery: metric.WithAttributeSet(attribute.NewSet(attrHaltPhase.String("recovery"))),
-		haltLive:     metric.WithAttributeSet(attribute.NewSet(attrHaltPhase.String("live"))),
+		tracer:        tracers.Tracer(scopeName),
+		phaseAdmit:    phaseOption("admit"),
+		phaseTick:     phaseOption("tick"),
+		phaseBuild:    phaseOption("build"),
+		phaseWrite:    phaseOption("write"),
+		phaseSnapshot: phaseOption("snapshot"),
+		phaseRelease:  phaseOption("release"),
+		haltPanic:     metric.WithAttributeSet(attribute.NewSet(attrHaltReason.String("panic"))),
+		haltSnapshot:  metric.WithAttributeSet(attribute.NewSet(attrHaltReason.String("snapshot"))),
+		haltCrashLoop: metric.WithAttributeSet(attribute.NewSet(attrHaltReason.String("crash_loop"))),
 	}
 
 	var errs []error
@@ -166,17 +162,17 @@ func newMetrics(meters metric.MeterProvider, tracers trace.TracerProvider) (*met
 	}
 
 	m.tickDuration = duration(MetricTickDuration,
-		"Wall time of each tick: admitting its inputs, logging and running it, and queueing its frames "+
-			"for the sessions.")
+		"Wall time of each tick: admitting its inputs, running and committing it, queueing its frames, "+
+			"and encoding a snapshot when one is due.")
 	m.tickPhase = duration(MetricTickPhase,
-		"Wall time of each part of a tick on the tick loop: admit (taking the inputs), tick (systems and "+
-			"commit), journal (logging the tick, and encoding a snapshot when one is due), build (the frames), "+
-			"write (handing out the replies and queueing the frames for the sessions). And release, which is "+
-			"no part of a tick's duration: telling links how far the journal has synced.")
-	m.systemDuration = duration(MetricSystemDuration, "Wall time of each run of a system, by system.")
-	m.commitDuration = duration(MetricCommitDuration,
-		"Wall time of each tick's commit: settling its changes and its digest.")
-	m.snapshotTime = duration(MetricSnapshotDuration, "Wall time of each snapshot's write to storage.")
+		"Wall time of each part of a tick on the tick loop: admit (taking the inputs), tick (update and "+
+			"commit), build (the frames), write (handing out the replies and queueing the frames), snapshot "+
+			"(encoding a snapshot when due). And release, which is no part of a tick's duration: telling "+
+			"links how far snapshots are durable.")
+	m.phaseDuration = duration(MetricPhaseDuration, "Wall time of each named ctx.Phase, by world.phase.name.")
+	m.commitDuration = duration(MetricCommitDuration, "Wall time of each tick's commit: settling its changes.")
+	m.snapshotEncode = duration(MetricSnapshotEncodeDuration, "Wall time spent encoding a snapshot on the tick loop.")
+	m.snapshotTime = duration(MetricSnapshotDuration, "Wall time from snapshot submission to fsync on disk.")
 	m.sessionFrame = size(MetricSessionFrameSize, "Size of each frame queued for a session.")
 	m.tickFrame = size(MetricTickFrameSize, "Size of all the frames of a tick together.")
 	m.snapshotSize = size(MetricSnapshotSize, "Size of each snapshot written to storage.")
@@ -184,9 +180,8 @@ func newMetrics(meters metric.MeterProvider, tracers trace.TracerProvider) (*met
 		"Ticks that ran longer than the tick interval, putting the shard behind its tick rate.")
 	m.tickSlipped = counter(MetricTickSlipped, "{tick}",
 		"Ticks the schedule gave up making up for: the shard ran this many ticks fewer than its rate asks.")
-	m.tickAborts = counter(MetricTickAborts, "{tick}", "Ticks that aborted because a system panicked.")
 	m.halts = counter(MetricShardHalts, "{halt}",
-		"Ticks that aborted twice and stopped the shard, by when: found at recovery, or live.")
+		"Shard halts, by world.halt.reason: panic, snapshot or crash_loop.")
 
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("host: create the metrics: %w", err)
@@ -198,18 +193,16 @@ func newMetrics(meters metric.MeterProvider, tracers trace.TracerProvider) (*met
 
 	m.tickOverruns.Add(ctx, 0)
 	m.tickSlipped.Add(ctx, 0)
-	m.tickAborts.Add(ctx, 0)
-	m.halts.Add(ctx, 0, m.haltRecovery)
-	m.halts.Add(ctx, 0, m.haltLive)
+	m.halts.Add(ctx, 0, m.haltPanic)
+	m.halts.Add(ctx, 0, m.haltSnapshot)
+	m.halts.Add(ctx, 0, m.haltCrashLoop)
 
 	return m, nil
 }
 
 // observe registers the instruments that are read when metrics are collected: what the session
-// service and the journal count on their own goroutines.
-func (m *metrics) observe(
-	meters metric.MeterProvider, sessions *session.Server, log *journal.Journal,
-) error {
+// service and tick loop track asynchronously.
+func (m *metrics) observe(meters metric.MeterProvider, sessions *session.Server) error {
 	if meters == nil {
 		meters = otel.GetMeterProvider()
 	}
@@ -233,9 +226,8 @@ func (m *metrics) observe(
 
 	open := gauge(MetricSessions, "{session}", "Open sessions.")
 	behind := gauge(MetricTickBehind, "{tick}", "Ticks the loop is behind its schedule.")
-	lagTicks := gauge(MetricJournalLagTicks, "{tick}",
-		"Ticks that ran and are not yet durable: what a crash now would lose.")
-	lagBytes := gauge(MetricJournalLagBytes, "By", "Bytes of log waiting for the journal's writer.")
+	lagTicks := gauge(MetricSnapshotLagTicks, "{tick}",
+		"Ticks that committed since the last durable snapshot: what a crash now would lose.")
 	commands := counter(MetricTickCommands, "{command}", "Commands handed to ticks.")
 	admitted := counter(MetricInputsAdmitted, "{input}",
 		"Inputs handed to ticks, by source: session (commands), notice (session signals), link.")
@@ -275,7 +267,6 @@ func (m *metrics) observe(
 		o.ObserveInt64(open, int64(sessions.Sessions()))
 		o.ObserveInt64(behind, m.behind.Load())
 		o.ObserveInt64(lagTicks, m.lagTicks.Load())
-		o.ObserveInt64(lagBytes, int64(log.Stats().PendingBytes))
 		o.ObserveInt64(commands, count(stats.Admitted))
 		o.ObserveInt64(admitted, count(stats.Admitted), fromSession)
 		o.ObserveInt64(admitted, count(stats.Notices), fromNotice)
@@ -294,7 +285,7 @@ func (m *metrics) observe(
 		observeGoodbyes(o)
 
 		return nil
-	}, open, behind, lagTicks, lagBytes, commands, admitted, rejected, dropped, refused, goodbyes)
+	}, open, behind, lagTicks, commands, admitted, rejected, dropped, refused, goodbyes)
 	if err != nil {
 		return fmt.Errorf("host: register the metrics callback: %w", err)
 	}
@@ -340,90 +331,79 @@ func (m *metrics) close() {
 // The shard's observer
 // -------------------------------------------------------------------------------------------------
 
-// observer times each system and each commit of the live ticks, and opens their spans. The shard
-// calls it on the tick loop's goroutine.
+// observer times each ctx.Phase and commit of live ticks, and opens their spans. The shard calls
+// it on the tick loop's goroutine.
 //
-// It does not record what it measures while the tick runs. A histogram's Record takes a lock and
-// walks the collector's own memory, once per system: cheap on a processor that has just done the
-// same, and several times dearer at a game's tick rate, where the processor has gone on to other
-// things between two ticks. For a shard of some forty systems at 20 Hz that was measured at about
-// 15 µs of a tick's median, more on a busy machine, and it stood between a tick's inputs and its
-// frames. So the observer keeps the durations, and the tick loop records them, with flush, once
-// the tick's frames are with the sessions: the same values, in the same tick's span, a moment
-// later.
+// Measurements are buffered in pending and recorded by flush once the tick's frames are queued so
+// histogram locks stay off the critical path between inputs and client frames.
 type observer struct {
 	m *metrics
-	// live is set by the tick loop while it runs live ticks. The ticks a recovery replays are not
-	// timed: they are not the shard's performance.
+	// live is set by the tick loop while it runs live ticks.
 	live bool
 	// ctx is the live tick's context, carrying its span. traced is set when that span records,
-	// and the systems then get spans of their own.
+	// and phases/commits then get child spans of their own.
 	ctx    context.Context //nolint:containedctx // the tick's, set and cleared around each tick
 	traced bool
 
-	systems []observed
-	inits   []observed
+	// phaseOpts caches RecordOption slices per phase name to avoid per-tick allocations.
+	phaseOpts map[string][]metric.RecordOption
+	// stack holds currently open nested ctx.Phase entries.
+	stack []openPhase
 
-	began time.Time
-	span  trace.Span
+	commitBegan time.Time
+	commitSpan  trace.Span
 
-	// tickBegan is when the run of the tick in progress began, and inTick the time the shard has
-	// spent in runs since the tick loop last cleared it: a tick that aborts runs twice.
+	// tickBegan is when the run of the tick in progress began, and inTick the time spent in
+	// World.TickAt during the current tick.
 	tickBegan time.Time
 	inTick    time.Duration
 
-	// pending holds what the systems and the commits took since the last flush, in the order
-	// they ended. bind gives it room for a tick that runs twice, so that keeping a duration
-	// allocates nothing.
+	// pending holds what phases and commits took since the last flush.
 	pending []measured
 }
 
-// measured is one duration the observer has measured and not yet recorded: a system's, with the
-// options that name the system, or a commit's, with none.
+var _ world.Observer = (*observer)(nil)
+
+type openPhase struct {
+	name  string
+	began time.Time
+	ctx   context.Context //nolint:containedctx // child span context for nested phases
+	span  trace.Span
+}
+
+// measured is one duration the observer has measured and not yet recorded: a named phase's, with
+// the options that name it, or a commit's, with none.
 type measured struct {
 	seconds float64
-	system  []metric.RecordOption
+	phase   []metric.RecordOption
 }
 
-// observed is one system as the observer reports it.
-type observed struct {
-	name   string
-	record []metric.RecordOption
-	start  trace.SpanStartOption
+func newObserver(m *metrics) *observer {
+	return &observer{
+		m:         m,
+		ctx:       context.Background(),
+		phaseOpts: make(map[string][]metric.RecordOption),
+		pending:   make([]measured, 0, 16),
+	}
 }
 
-// bind tells the observer the shard's systems, which exist only once the shard is built.
-func (o *observer) bind(sim *world.World) {
-	describe := func(systems []world.ScheduledSystem, hook string) []observed {
-		out := make([]observed, len(systems))
-		for i := range systems {
-			name := systems[i].Name
-			out[i] = observed{
-				name: name,
-				record: []metric.RecordOption{
-					metric.WithAttributeSet(attribute.NewSet(attrSystemName.String(name))),
-				},
-				start: trace.WithAttributes(attrSystemName.String(name), attrSystemHook.String(hook)),
-			}
-		}
-
-		return out
+func (o *observer) phaseOpt(name string) []metric.RecordOption {
+	if opt, ok := o.phaseOpts[name]; ok {
+		return opt
 	}
 
-	o.systems = describe(sim.Schedule(), "update")
-	o.inits = describe(sim.InitSchedule(), "init")
+	opt := []metric.RecordOption{metric.WithAttributeSet(attribute.NewSet(attrPhaseName.String(name)))}
+	o.phaseOpts[name] = opt
 
-	// A tick runs every system once and commits once, with the Init systems before it when a run
-	// begins; a tick that aborts runs again.
-	o.pending = make([]measured, 0, 2*(len(o.systems)+len(o.inits)+1))
+	return opt
 }
 
 // flush records what the observer has measured since it was last called. The tick loop calls it
 // once per tick, after the tick's frames are queued and while the tick's span is still open.
 func (o *observer) flush() {
 	for i := range o.pending {
-		if p := &o.pending[i]; p.system != nil {
-			o.m.systemDuration.Record(o.ctx, p.seconds, p.system...)
+		if p := &o.pending[i]; p.phase != nil {
+			o.m.phaseDuration.Record(o.ctx, p.seconds, p.phase...)
 		} else {
 			o.m.commitDuration.Record(o.ctx, p.seconds)
 		}
@@ -433,19 +413,6 @@ func (o *observer) flush() {
 	o.pending = o.pending[:0]
 }
 
-func (o *observer) system(index int, init bool) *observed {
-	systems := o.systems
-	if init {
-		systems = o.inits
-	}
-
-	if index < 0 || index >= len(systems) {
-		return nil
-	}
-
-	return &systems[index]
-}
-
 // TickBegin implements world.Observer.
 func (o *observer) TickBegin(world.TickNum) {
 	if o.live {
@@ -453,38 +420,61 @@ func (o *observer) TickBegin(world.TickNum) {
 	}
 }
 
-// SystemBegin implements world.Observer.
-func (o *observer) SystemBegin(index int, init bool) {
+// PhaseBegin implements world.Observer.
+func (o *observer) PhaseBegin(name string) {
 	if !o.live {
 		return
 	}
+
+	parentCtx := o.ctx
+	if n := len(o.stack); n > 0 && o.stack[n-1].ctx != nil {
+		parentCtx = o.stack[n-1].ctx
+	}
+
+	var (
+		childCtx context.Context
+		span     trace.Span
+	)
 
 	if o.traced {
-		if sys := o.system(index, init); sys != nil {
-			//nolint:spancheck // ended by SystemEnd
-			_, o.span = o.m.tracer.Start(o.ctx, sys.name, sys.start)
-		}
+		childCtx, span = o.m.tracer.Start(parentCtx, name, trace.WithAttributes(attrPhaseName.String(name)))
 	}
 
-	o.began = time.Now()
+	o.stack = append(o.stack, openPhase{
+		name:  name,
+		began: time.Now(),
+		ctx:   childCtx,
+		span:  span,
+	})
 }
 
-// SystemEnd implements world.Observer.
-func (o *observer) SystemEnd(index int, init bool) {
+// PhaseEnd implements world.Observer.
+func (o *observer) PhaseEnd(name string) {
 	if !o.live {
 		return
 	}
 
-	elapsed := time.Since(o.began)
-
-	if o.span != nil {
-		o.span.End()
-		o.span = nil
+	n := len(o.stack)
+	if n == 0 {
+		return
 	}
 
-	if sys := o.system(index, init); sys != nil {
-		o.pending = append(o.pending, measured{seconds: elapsed.Seconds(), system: sys.record})
+	top := o.stack[n-1]
+	o.stack[n-1] = openPhase{}
+	o.stack = o.stack[:n-1]
+
+	elapsed := time.Since(top.began)
+
+	if top.span != nil {
+		top.span.End()
 	}
+
+	phaseName := top.name
+	if phaseName == "" {
+		phaseName = name
+	}
+
+	o.pending = append(o.pending, measured{seconds: elapsed.Seconds(), phase: o.phaseOpt(phaseName)})
 }
 
 // CommitBegin implements world.Observer.
@@ -494,10 +484,10 @@ func (o *observer) CommitBegin() {
 	}
 
 	if o.traced {
-		_, o.span = o.m.tracer.Start(o.ctx, spanCommit) //nolint:spancheck // ended by CommitEnd
+		_, o.commitSpan = o.m.tracer.Start(o.ctx, spanCommit) //nolint:spancheck // ended by CommitEnd or TickEnd
 	}
 
-	o.began = time.Now()
+	o.commitBegan = time.Now()
 }
 
 // CommitEnd implements world.Observer.
@@ -506,11 +496,11 @@ func (o *observer) CommitEnd() {
 		return
 	}
 
-	elapsed := time.Since(o.began)
+	elapsed := time.Since(o.commitBegan)
 
-	if o.span != nil {
-		o.span.End()
-		o.span = nil
+	if o.commitSpan != nil {
+		o.commitSpan.End()
+		o.commitSpan = nil
 	}
 
 	o.pending = append(o.pending, measured{seconds: elapsed.Seconds()})
@@ -518,39 +508,23 @@ func (o *observer) CommitEnd() {
 
 // TickEnd implements world.Observer.
 func (o *observer) TickEnd(world.TickNum, world.TickOutcome) {
-	// A system that panicked left its span open.
-	if o.span != nil {
-		o.span.End()
-		o.span = nil
+	// Unwind any phase or commit spans left open by a panic.
+	for i := len(o.stack) - 1; i >= 0; i-- {
+		if o.stack[i].span != nil {
+			o.stack[i].span.End()
+		}
+
+		o.stack[i] = openPhase{}
+	}
+
+	o.stack = o.stack[:0]
+
+	if o.commitSpan != nil {
+		o.commitSpan.End()
+		o.commitSpan = nil
 	}
 
 	if o.live {
 		o.inTick += time.Since(o.tickBegan)
 	}
-}
-
-// -------------------------------------------------------------------------------------------------
-// Snapshots
-// -------------------------------------------------------------------------------------------------
-
-// meteredStorage times the snapshots the journal writes. The journal writes them from its own
-// goroutine, behind the tick loop's back.
-type meteredStorage struct {
-	journal.Storage
-
-	m *metrics
-}
-
-// WriteSnapshot implements journal.Storage.
-func (s meteredStorage) WriteSnapshot(ctx context.Context, tick uint64, data []byte) error {
-	start := time.Now()
-
-	if err := s.Storage.WriteSnapshot(ctx, tick, data); err != nil {
-		return err
-	}
-
-	s.m.snapshotTime.Record(ctx, time.Since(start).Seconds())
-	s.m.snapshotSize.Record(ctx, int64(len(data)))
-
-	return nil
 }

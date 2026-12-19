@@ -18,8 +18,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/tests/fixtures/combat"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
@@ -27,91 +26,6 @@ import (
 	"github.com/argus-labs/world-engine/world/sync/synctest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
-
-// -------------------------------------------------------------------------------------------------
-// Synthetic players with one health counter each
-// -------------------------------------------------------------------------------------------------
-
-// heroHP is more damage than any test deals: a hero that died would stop taking hits.
-const heroHP = 1 << 40
-
-// SeedPlayers is the Init system that gives the combat example a starting state: Count players,
-// each owned by the identity of the client that will play it, and the debug commands switched on.
-type SeedPlayers struct {
-	Count int
-
-	Entities world.Entities
-	Tags     world.Write[combat.PlayerTag]
-	Health   world.Write[combat.Health]
-	Position world.Write[combat.Position]
-	Velocity world.Write[combat.Velocity]
-	Flags    world.WriteSingleton[combat.DebugFlags]
-}
-
-// Run implements the system.
-func (s SeedPlayers) Run(world.Tick) {
-	s.Flags.Set(combat.DebugFlags{Enabled: true})
-
-	for i := range s.Count {
-		owner := playerIdentity(i)
-		e := s.Entities.Spawn(owner)
-
-		s.Tags.Set(e, combat.PlayerTag{Nickname: heroName(i)})
-		s.Health.Set(e, combat.Health{HP: heroHP, MaxHP: heroHP})
-		s.Position.Set(e, combat.Position{X: float64(i)})
-		s.Velocity.Set(e, combat.Velocity{})
-	}
-}
-
-func playerName(i int) string { return fmt.Sprintf("player-%d", i) }
-func heroName(i int) string   { return fmt.Sprintf("Hero%d", i) }
-
-func playerIdentity(i int) world.Identity { return world.PlayerIdentity(playerName(i)) }
-
-// game combines the test module with its initial state.
-func game(players int, extra ...world.ModuleDef) []world.ModuleDef {
-	mods := []world.ModuleDef{
-		combat.Module(),
-		world.Module("seed", world.Init(SeedPlayers{Count: players})),
-	}
-
-	return append(mods, extra...)
-}
-
-// gameLock returns the wire lock of a game: combat's own lock, grown by what the extra modules
-// declare, the way `world gen` grows a game's lock when a module is added to it.
-func gameLock(mods []world.ModuleDef) (string, error) {
-	shard, err := world.NewWithOptions(world.Options{}, mods...)
-	if err != nil {
-		return "", fmt.Errorf("build the test game: %w", err)
-	}
-
-	schema, err := wire.Reflect(shard.Schema())
-	if err != nil {
-		return "", fmt.Errorf("reflect the test game: %w", err)
-	}
-
-	lock, err := wire.ParseLock(combat.WireLock())
-	if err != nil {
-		return "", fmt.Errorf("parse combat's lock: %w", err)
-	}
-
-	grown, findings := lock.Update(schema)
-	if wire.Breaking(findings) {
-		return "", fmt.Errorf("the test game breaks combat's lock: %v", findings)
-	}
-
-	return string(grown.Format()), nil
-}
-
-func lockFor(tb testing.TB, mods []world.ModuleDef) string {
-	tb.Helper()
-
-	lock, err := gameLock(mods)
-	require.NoError(tb, err)
-
-	return lock
-}
 
 // -------------------------------------------------------------------------------------------------
 // A running host
@@ -133,29 +47,32 @@ type running struct {
 	now func() world.TickNum
 }
 
-// options returns the options of a test host on dir.
-func options(tb testing.TB, dir string, mods []world.ModuleDef) server.Options {
+// options returns the options of a test host on dir, using real strict Lock + Codecs.
+func options(tb testing.TB, dir string, factory world.Factory) server.Options {
 	tb.Helper()
+
+	lock, codecs := wireForFactory(tb, factory)
 
 	return server.Options{
 		Project:          "test",
 		ShardID:          "one",
 		TickRate:         testTickRate,
 		Listen:           "127.0.0.1:0",
-		ManagementListen: "127.0.0.1:0", // Used when a test sets Debug. No test binds the default.
-		JournalDir:       dir,
-		Lock:             lockFor(tb, mods),
-		Codecs:           combat.WireCodecs(),
+		ManagementListen: "127.0.0.1:0", // Used when a test sets Debug or has an OperableLink.
+		SnapshotDir:      dir,
+		SnapshotRate:     600,
+		Lock:             lock,
+		Codecs:           codecs,
 		Authenticator:    session.DevAuthenticator{},
 		Log:              zerolog.New(zerolog.NewTestWriter(tb)).Level(zerolog.WarnLevel),
 	}
 }
 
 // boot boots a host. The test starts it, or closes it.
-func boot(tb testing.TB, opts server.Options, mods []world.ModuleDef) *running {
+func boot(tb testing.TB, opts server.Options, factory world.Factory) *running {
 	tb.Helper()
 
-	h, err := server.New(opts, mods...)
+	h, err := server.New(opts, factory)
 	require.NoError(tb, err)
 
 	return &running{t: tb, host: h, url: "http://" + h.Addr().String(), done: make(chan error, 1)}
@@ -174,20 +91,20 @@ func (r *running) start() *running {
 }
 
 // serve boots a host and serves it until the test stops it or ends.
-func serve(tb testing.TB, opts server.Options, mods []world.ModuleDef) *running {
+func serve(tb testing.TB, opts server.Options, factory world.Factory) *running {
 	tb.Helper()
 
-	return boot(tb, opts, mods).start()
+	return boot(tb, opts, factory).start()
 }
 
 // stopped waits for the host to stop by itself, and returns what Serve returned.
-func (r *running) stopped(within time.Duration) (error, bool) {
+func (r *running) stopped() (error, bool) {
 	select {
 	case err := <-r.done:
 		r.once.Do(func() { r.err = err })
 
 		return r.err, true
-	case <-time.After(within):
+	case <-time.After(30 * time.Second):
 		return nil, false
 	}
 }
@@ -229,7 +146,7 @@ type player struct {
 	eachMessage func(*stream)
 
 	attackID uint32
-	attack   wire.Codec[combat.AttackPlayerCommand]
+	attack   wire.Codec[AttackPlayerCommand]
 
 	mu sync.Mutex
 	// seq is the last sequence number used. pending holds the commands with no reply yet, and
@@ -237,7 +154,7 @@ type player struct {
 	seq     uint64
 	pending map[uint64]sent
 	replies map[uint64]int
-	codes   map[worldv2.ReplyCode]int
+	codes   map[worldv3.ReplyCode]int
 	// told records the frame tick of each command reply.
 	told map[uint64]world.TickNum
 	// samples is what the player's mirrors held at sampled ticks.
@@ -274,13 +191,13 @@ func newPlayer(tb testing.TB, index int, url string, catalog *wire.Catalog) *pla
 	entry, ok := catalog.ByName("combat.AttackPlayerCommand")
 	require.True(tb, ok)
 
-	codec, err := wire.CodecFor[combat.AttackPlayerCommand](catalog)
+	codec, err := wire.CodecFor[AttackPlayerCommand](catalog)
 	require.NoError(tb, err)
 
 	p := &player{
 		t: tb, index: index, url: url, catalog: catalog, hero: index,
 		attackID: entry.ID, attack: codec,
-		pending: map[uint64]sent{}, replies: map[uint64]int{}, codes: make(map[worldv2.ReplyCode]int),
+		pending: map[uint64]sent{}, replies: map[uint64]int{}, codes: make(map[worldv3.ReplyCode]int),
 		told:    map[uint64]world.TickNum{},
 		samples: map[world.TickNum][]synctest.State{},
 	}
@@ -316,9 +233,6 @@ func (p *player) open(mirror *worldsync.Mirror) (*stream, error) {
 		tr.HTTP2 = &http.HTTP2Config{MaxReceiveBufferPerStream: p.window}
 	}
 
-	// The player keeps its connections, to cut them (sever) and to close them when it leaves: a
-	// transport closes only the ones it finds idle, and one whose stream has just ended may not
-	// be idle yet.
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
 		if err == nil {
@@ -342,8 +256,6 @@ func (p *player) open(mirror *worldsync.Mirror) (*stream, error) {
 
 	hello := mirror.Hello()
 
-	// The player is one instance of a client, whichever mirror a session of its is given: a
-	// second session, on a mirror that has seen no hello, names the space the first counts in.
 	p.mu.Lock()
 	if p.greeted {
 		hello.StreamEpoch, hello.ReconnectToken = p.tokenEpoch, bytes.Clone(p.token)
@@ -424,8 +336,7 @@ func (l *stream) apply(msg []byte) error {
 		p.token, p.tokenEpoch, p.greeted = bytes.Clone(l.mirror.ReconnectToken()), epoch, true
 	}
 
-	// Only a baseline and a frame move the mirror's tick forward. A hello leaves it, or, when the
-	// stream epoch is new, takes it back to zero.
+	// Only a baseline and a frame move the mirror's tick forward.
 	moved := l.mirror.Tick() > before
 	if moved {
 		l.frames++
@@ -478,7 +389,6 @@ func (l *stream) applied() int {
 }
 
 // live reports whether the session has had frames of its own: its baseline, and a tick after it.
-// A session that has only just opened may not be known to the tick loop yet.
 func (l *stream) live() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -538,17 +448,14 @@ func (p *player) hit(l *stream) {
 	p.mu.Lock()
 	p.seq++
 	seq := p.seq
-	payload := p.attack.Append(nil, &combat.AttackPlayerCommand{TargetNickname: heroName(p.hero), Damage: 1})
+	payload := p.attack.Append(nil, &AttackPlayerCommand{TargetNickname: heroName(p.hero), Damage: 1})
 	p.pending[seq] = sent{typeID: p.attackID, payload: payload}
 	p.mu.Unlock()
 
-	// A send that fails found the stream over: the command stays pending and goes out again on
-	// the next session.
 	_ = l.sess.Send(seq, p.attackID, payload)
 }
 
-// resend sends again, on l, every command that has had no reply: the sessions they were sent on
-// may have ended before the command arrived or before its reply did.
+// resend sends again, on l, every command that has had no reply.
 func (p *player) resend(l *stream) {
 	p.mu.Lock()
 
@@ -559,14 +466,6 @@ func (p *player) resend(l *stream) {
 	for seq, command := range again {
 		_ = l.sess.Send(seq, command.typeID, command.payload)
 	}
-}
-
-// answered returns how many of the player's commands have had a reply.
-func (p *player) answered() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	return len(p.replies)
 }
 
 // answers returns how many replies the command with seq has had.
@@ -584,13 +483,7 @@ func (p *player) unanswered() int {
 	return len(p.pending)
 }
 
-// room reports whether the player may send another command. The shard tells a repeated command
-// from a new one by its number, and remembers a window of numbers
-// (session.DefaultDedupeWindow): a command that far below the highest number it has seen is
-// dropped without a reply, since whether it ran is forgotten. What a client must bound is
-// therefore how far its numbers run ahead of its oldest unanswered command, not how many
-// commands it has unanswered: one command that stays unanswered across a few sessions falls out
-// of the window while every later one is answered. The player keeps to half the window.
+// room reports whether the player may send another command within half the dedupe window.
 func (p *player) room() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -619,9 +512,7 @@ func (p *player) sent() uint64 {
 	return p.seq
 }
 
-// settle checks that every command the player has sent was answered, once, and forgets the
-// replies: a player that plays for an hour would otherwise remember millions. A reply that comes
-// for one of these commands after this is counted as late, and the next settle reports it.
+// settle checks that every command the player has sent was answered once, and forgets them.
 func (p *player) settle() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -647,8 +538,7 @@ func (p *player) settle() error {
 	return nil
 }
 
-// sever cuts the player's connections under its sessions, as a network that went away would:
-// nothing is said to the shard.
+// sever cuts the player's connections under its sessions.
 func (p *player) sever() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -660,8 +550,7 @@ func (p *player) sever() {
 	p.conns = nil
 }
 
-// closeIdle closes the connections of every session the player opened. It is for a player whose
-// sessions have ended.
+// closeIdle closes the connections of every session the player opened.
 func (p *player) closeIdle() {
 	p.mu.Lock()
 

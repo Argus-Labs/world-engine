@@ -24,8 +24,8 @@ const (
 // East and West are the messages. The east shard posts East and takes West, the west shard the
 // reverse, because a shard cannot declare one type as both an outbox and a command. N numbers a
 // shard's messages from 1, Nonce is what the sender drew for the message, and Life is the life of
-// the sender's journal as the test counts it: a test that wipes a journal starts the shard again
-// with the next number, since the new journal numbers its messages from 1 again.
+// the sender's snapshot directory as the test counts it: a test that wipes a directory starts the
+// shard again with the next number, since the new directory numbers its messages from 1 again.
 type East struct {
 	Life  uint32
 	N     uint64
@@ -57,7 +57,7 @@ type Rate struct {
 	Max uint32
 }
 
-// Probe is the signal the probe admits in every tick. N counts the ticks it was admitted in, and
+// Probe is the input the probe admits in every tick. N counts the ticks it was admitted in, and
 // Salt is a number the process drew when it started: what a shard posts depends on it, so a tick
 // that a crash took back and another process runs again posts something else under the same IDs.
 // A message of the lost tick that had left the shard would then show in the receiver's tally.
@@ -101,14 +101,14 @@ type Ledger struct {
 	// Sent tallies the messages posted to the other shard.
 	Sent Tally
 	// Got tallies the messages applied, by sender and life: "<project>.<shard>#<life>".
-	Got world.Map[string, Tally]
-	// Probes tallies the probe's signals. One that was not the next is counted in Bad.
+	Got map[string]Tally
+	// Probes tallies the probe's inputs. One that was not the next is counted in Bad.
 	Probes Tally
 	// Commands counts the players' commands.
 	Commands uint64
 	// First is the tick that posted the shard's first message: the tick of that message's ID.
 	First uint64
-	// Refused counts the messages Post.To refused: the outbox limits the game configures (see
+	// Refused counts the messages PostDurable refused: the outbox limits the game configures (see
 	// limitOutbox) did not admit them, and they were not posted.
 	Refused uint64
 }
@@ -128,75 +128,106 @@ func mix(x uint64) uint64 {
 	return x ^ x>>31
 }
 
-// side is the configuration of a shard's mail system.
+// side is the configuration of a shard's mail game.
 type side struct {
 	Peer world.Address
 	Life uint32
 }
 
-// handles are the handles of a mail system, whichever way it faces.
-type handles[Out, In East | West] struct {
-	rates  world.Recv[Rate]
-	probes world.Recv[Probe]
-	sends  world.Cmds[Send]
-	in     world.Cmds[In]
-	out    world.Post[Out]
-	ledger world.WriteSingleton[Ledger]
+// mailGame is one shard's v3 world.Game, parameterized by outbound and inbound message types.
+type mailGame[Out, In East | West] struct {
+	cfg side
+
+	isc     *intershard.State
+	signals session.Signals
+
+	rates  world.Input[Rate]
+	probes world.Input[Probe]
+	sends  world.Command[Send]
+	in     world.Command[In]
+	out    world.Outbox[Out]
+	ledger world.Var[Ledger]
 }
 
-// deliver is one tick of a mail system: it takes the test's orders, applies what the other shard
-// sent, and posts.
-func deliver[Out, In East | West](tick world.Tick, cfg side, h handles[Out, In]) {
-	ledger := h.ledger.Mut()
+func newMailGame[Out, In East | West](
+	reg *world.Registry, cfg side, outName, inName string,
+) *mailGame[Out, In] {
+	return &mailGame[Out, In]{
+		cfg:     cfg,
+		isc:     intershard.NewState(reg),
+		signals: session.NewSignals(reg),
+		rates:   world.NewInput[Rate](reg, mailModule+".Rate", world.From(world.Host)),
+		probes:  world.NewInput[Probe](reg, mailModule+".Probe", world.From(world.Host)),
+		sends:   world.NewCommand[Send](reg, mailModule+".Send"),
+		in:      world.NewCommand[In](reg, mailModule+"."+inName, world.From(world.Shards)),
+		out:     world.NewOutbox[Out](reg, mailModule+"."+outName),
+		ledger:  world.NewVar[Ledger](reg, mailModule+".Ledger", world.PerWorld),
+	}
+}
 
-	for rate := range h.rates.All() {
-		ledger.Min, ledger.Max = rate.Min, rate.Max
+// Update advances the mail game by one tick: processes inter-shard bookkeeping, applies the test's
+// orders and inbound letters, handles player commands, and posts outbound durable letters.
+func (g *mailGame[Out, In]) Update(ctx *world.Context) {
+	g.isc.Process(ctx)
+
+	for range g.signals.Connected.All(ctx) {
+	}
+
+	for range g.signals.Disconnected.All(ctx) {
+	}
+
+	ledger := g.ledger.Mut()
+
+	for rate := range g.rates.All(ctx) {
+		ledger.Min, ledger.Max = rate.Body.Min, rate.Body.Max
 	}
 
 	var salt uint64
 
-	for probe := range h.probes.All() {
-		salt = probe.Salt
-		ledger.Probes.add(probe.N, 0)
+	for probe := range g.probes.All(ctx) {
+		salt = probe.Body.Salt
+		ledger.Probes.add(probe.Body.N, 0)
 	}
 
-	h.in.Each(func(cmd world.Cmd[In]) error {
+	for cmd := range g.in.All(ctx) {
 		from, ok := cmd.Sender.Address()
 		if !ok {
-			return world.Reject("mail comes from shards")
+			cmd.Reject("mail comes from shards")
+
+			continue
 		}
 
 		got := letter(cmd.Body)
 		key := gotKey(string(from), got.Life)
 
-		tally, _ := ledger.Got.Get(key)
-		tally.add(got.N, got.Nonce)
-		ledger.Got.Set(key, tally)
+		if ledger.Got == nil {
+			ledger.Got = make(map[string]Tally)
+		}
 
-		return nil
-	})
+		tally := ledger.Got[key]
+		tally.add(got.N, got.Nonce)
+		ledger.Got[key] = tally
+	}
 
 	count := uint64(ledger.Min)
 	if ledger.Max > ledger.Min {
-		count += mix(uint64(tick.Number)^salt) % uint64(ledger.Max-ledger.Min+1)
+		count += mix(uint64(ctx.Tick)^salt) % uint64(ledger.Max-ledger.Min+1)
 	}
 
-	h.sends.Each(func(cmd world.Cmd[Send]) error {
+	for cmd := range g.sends.All(ctx) {
 		ledger.Commands++
 		count += uint64(cmd.Body.Count)
-
-		return nil
-	})
+	}
 
 	if count > 0 && ledger.First == 0 {
-		ledger.First = uint64(tick.Number)
+		ledger.First = uint64(ctx.Tick)
 	}
 
 	for range count {
 		n := ledger.Sent.Last + 1
 		nonce := mix(n*0x9E3779B97F4A7C15 ^ salt)
 
-		if err := h.out.To(cfg.Peer, Out(letter{Life: cfg.Life, N: n, Nonce: nonce})); err != nil {
+		if err := g.out.PostDurable(ctx, g.cfg.Peer, Out(letter{Life: g.cfg.Life, N: n, Nonce: nonce})); err != nil {
 			ledger.Refused++
 
 			continue
@@ -206,47 +237,11 @@ func deliver[Out, In East | West](tick world.Tick, cfg side, h handles[Out, In])
 	}
 }
 
-// eastMail is the mail system of the shard that posts East and takes West.
-type eastMail struct {
-	Rates  world.Recv[Rate]
-	Probes world.Recv[Probe]
-	Sends  world.Cmds[Send]
-	In     world.Cmds[West]
-	Out    world.Post[East]
-	Ledger world.WriteSingleton[Ledger]
-
-	Side side
-}
-
-func (s eastMail) Run(tick world.Tick) {
-	deliver(tick, s.Side, handles[East, West]{
-		rates: s.Rates, probes: s.Probes, sends: s.Sends, in: s.In, out: s.Out, ledger: s.Ledger,
-	})
-}
-
-// westMail is the mail system of the shard that posts West and takes East.
-type westMail struct {
-	Rates  world.Recv[Rate]
-	Probes world.Recv[Probe]
-	Sends  world.Cmds[Send]
-	In     world.Cmds[East]
-	Out    world.Post[West]
-	Ledger world.WriteSingleton[Ledger]
-
-	Side side
-}
-
-func (s westMail) Run(tick world.Tick) {
-	deliver(tick, s.Side, handles[West, East]{
-		rates: s.Rates, probes: s.Probes, sends: s.Sends, in: s.In, out: s.Out, ledger: s.Ledger,
-	})
-}
-
 // game says which of the two shards a process is.
 type game struct {
 	// west makes the shard the one that posts West and takes East.
 	west bool
-	// life is the life of the shard's journal, from 1.
+	// life is the life of the shard's snapshot directory, from 1.
 	life uint32
 }
 
@@ -267,58 +262,50 @@ func (g game) peer() world.Address {
 	return game{west: !g.west}.address()
 }
 
-// modules returns the shard's manifest: the mail module, and the two framework modules a shard
-// with sessions and a link has.
-func (g game) modules() []world.ModuleDef {
-	parts := []world.Part{
-		world.Singleton[Ledger](world.PerWorld),
-		world.Command[Send](),
-		world.Signal[Rate](world.External),
-		world.Signal[Probe](world.External),
-	}
-
+// factory returns the v3 world.Factory for this shard.
+func (g game) factory() world.Factory {
 	cfg := side{Peer: g.peer(), Life: g.life}
 
 	if g.west {
-		parts = append(parts,
-			world.Outbox[West](),
-			world.Command[East](world.From(world.Shards)),
-			world.System(westMail{Side: cfg}),
-		)
-	} else {
-		parts = append(parts,
-			world.Outbox[East](),
-			world.Command[West](world.From(world.Shards)),
-			world.System(eastMail{Side: cfg}),
-		)
+		return func(reg *world.Registry) world.Game {
+			return newMailGame[West, East](reg, cfg, "West", "East")
+		}
 	}
 
-	return []world.ModuleDef{world.Module(mailModule, parts...), intershard.Module(), session.Module()}
+	return func(reg *world.Registry) world.Game {
+		return newMailGame[East, West](reg, cfg, "East", "West")
+	}
 }
 
-// wireOf returns the text of a game's wire lock and the catalog bound to it. The lock is built in
-// code, from the schema of every module in the manifest, the framework's among them: intershard.Inbox
-// and intershard.Arrived, and the three session signals.
-//
-// The catalog is bound to a shard built here and thrown away. A link looks its codecs up by Go
-// type, so it serves the shard the host builds from the same modules.
-func wireOf(mods []world.ModuleDef) (string, *wire.Catalog, error) {
-	shard, err := world.NewWithOptions(world.Options{}, mods...)
-	if err != nil {
-		return "", nil, fmt.Errorf("build the game: %w", err)
+// readLedger reads the shard's mail.Ledger var from its live StateView. Must only be called on the
+// tick loop's goroutine (between ticks).
+func readLedger(shard *world.World) (Ledger, bool) {
+	view := shard.View()
+	for i := range view.Vars() {
+		v := view.Var(i)
+		if v.Entry().Name == mailModule+".Ledger" {
+			return *(*Ledger)(v.Ptr()), true
+		}
 	}
 
-	schema, err := wire.Reflect(shard.Schema())
+	return Ledger{}, false
+}
+
+// wireOf returns a reflected wire catalog for factory. The catalog is built from a scratch world
+// and passed to server.Options.Catalog and intershard.Options.Catalog so hosttest exercises the
+// real wire encoding without needing generated codecs.
+func wireOf(factory world.Factory) (*wire.Catalog, error) {
+	shard, err := world.New(factory, world.Options{})
 	if err != nil {
-		return "", nil, fmt.Errorf("reflect the game: %w", err)
+		return nil, fmt.Errorf("build the game: %w", err)
 	}
 
-	text := string(wire.NewLock(schema).Format())
+	defer func() { _ = shard.Close() }()
 
-	catalog, err := wire.BindText(shard.Schema(), text)
+	catalog, err := wire.ReflectCatalog(shard.Schema())
 	if err != nil {
-		return "", nil, fmt.Errorf("bind the game's lock: %w", err)
+		return nil, fmt.Errorf("reflect the game's catalog: %w", err)
 	}
 
-	return text, catalog, nil
+	return catalog, nil
 }

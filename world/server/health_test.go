@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
 )
@@ -60,11 +60,11 @@ func TestProbeFollowsTickLoop(t *testing.T) {
 		},
 	}
 
-	mods := game(1)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(1)
+	opts := options(t, t.TempDir(), factory)
 	opts.Debug = true
 	opts.Links = []server.Link{link}
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 
 	resumeTick := sync.OnceFunc(func() { close(unblockTick) })
 	defer resumeTick()
@@ -89,11 +89,11 @@ func TestProbeFollowsTickLoop(t *testing.T) {
 	debug, closeDebug := debugClient(r)
 	defer closeDebug()
 
-	_, err := debug.Pause(t.Context(), request(&worldv2.PauseRequest{}))
+	_, err := debug.Pause(t.Context(), request(&worldv3.PauseRequest{}))
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, probe(t, r, "/livez"))
 	assert.Equal(t, http.StatusServiceUnavailable, probe(t, r, "/readyz"))
-	_, err = debug.Resume(t.Context(), request(&worldv2.ResumeRequest{}))
+	_, err = debug.Resume(t.Context(), request(&worldv3.ResumeRequest{}))
 	require.NoError(t, err)
 	waitReady()
 
@@ -111,8 +111,8 @@ func TestProbeFollowsTickLoop(t *testing.T) {
 func TestClosedServerCannotBeServed(t *testing.T) {
 	t.Parallel()
 
-	mods := game(1)
-	h := boot(t, options(t, t.TempDir(), mods), mods).host
+	factory := game(1)
+	h := boot(t, options(t, t.TempDir(), factory), factory).host
 	require.NoError(t, h.Close())
 	require.NoError(t, h.Close())
 	require.ErrorContains(t, h.Serve(t.Context()), "closed")
@@ -121,11 +121,11 @@ func TestClosedServerCannotBeServed(t *testing.T) {
 func TestServeAndCloseHaveOneOwner(t *testing.T) {
 	t.Parallel()
 
-	mods := game(1)
+	factory := game(1)
 
-	opts := options(t, t.TempDir(), mods)
+	opts := options(t, t.TempDir(), factory)
 	for range 8 {
-		h := boot(t, opts, mods).host
+		h := boot(t, opts, factory).host
 		ctx, cancel := context.WithCancel(t.Context())
 
 		done := make(chan error, 1)

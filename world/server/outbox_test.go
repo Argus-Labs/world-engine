@@ -1,7 +1,6 @@
 package server_test
 
 import (
-	"errors"
 	"testing"
 	"time"
 
@@ -12,65 +11,33 @@ import (
 	"github.com/argus-labs/world-engine/world/server"
 )
 
-// Letter is what the mailer posts, to a shard nobody serves: nothing acknowledges it, so the
-// outbox keeps every letter it admits.
-type Letter struct {
-	N uint64
+func mailerFactory() world.Factory {
+	return game(0, withMailer)
 }
 
-// MailLog is what the mailer did with its letters: posted, or refused by Post.To because the
-// destination holds its limit or the letter is larger than one message may be.
-type MailLog struct {
-	Posted   uint64
-	Full     uint64
-	TooLarge uint64
-}
+func readMailLog(t *testing.T, shard *world.World) MailLog {
+	t.Helper()
 
-// Mailer posts one letter in every tick and logs what Post.To said.
-type Mailer struct {
-	Out world.Post[Letter]
-	Log world.WriteSingleton[MailLog]
-}
-
-// Run implements the system.
-func (s Mailer) Run(world.Tick) {
-	log := s.Log.Get()
-
-	err := s.Out.To(world.ShardAddress("test", "far"), Letter{N: log.Posted + 1})
-
-	switch {
-	case err == nil:
-		log.Posted++
-	case errors.Is(err, world.ErrOutboxFull):
-		log.Full++
-	case errors.Is(err, world.ErrMessageTooLarge):
-		log.TooLarge++
+	view := shard.View()
+	for i := range view.Vars() {
+		v := view.Var(i)
+		if v.Entry().Name == "mailer.MailLog" {
+			return *(*MailLog)(v.Ptr())
+		}
 	}
 
-	s.Log.Set(log)
-}
+	require.FailNow(t, "mailer.MailLog var not found")
 
-// letterBytes is the size the test's Size gives every letter.
-const letterBytes = 100
-
-// mailer is the test game with the mailer in it.
-func mailer() []world.ModuleDef {
-	return game(0, world.Module("mailer",
-		world.Outbox[Letter](), world.Singleton[MailLog](), world.System(Mailer{}),
-	))
-}
-
-// sizeLetters is an OutboxSizer that gives every message letterBytes.
-func sizeLetters([]world.SchemaEntry) (func(world.OutboxMessage) int, error) {
-	return func(world.OutboxMessage) int { return letterBytes }, nil
+	return MailLog{}
 }
 
 // mailFor serves a host from opts until the shard has run ticks ticks, stops it cleanly and
-// returns the mailer's log and the host's simulation version.
-func mailFor(t *testing.T, opts server.Options, ticks world.TickNum) (MailLog, [32]byte) {
+// returns the mailer's log.
+func mailFor(t *testing.T, opts server.Options, ticks world.TickNum) MailLog {
 	t.Helper()
 
-	r := serve(t, opts, mailer())
+	factory := mailerFactory()
+	r := serve(t, opts, factory)
 
 	var log MailLog
 
@@ -79,26 +46,26 @@ func mailFor(t *testing.T, opts server.Options, ticks world.TickNum) (MailLog, [
 
 		require.NoError(t, r.host.State(t.Context(), func(shard *world.World) {
 			now = shard.TickNum()
-			log, _ = world.GetSingleton[MailLog](shard)
+			log = readMailLog(t, shard)
 		}))
 
 		return now >= ticks
 	}, 30*time.Second, time.Millisecond)
 
-	version := r.host.SimVersion()
 	require.NoError(t, r.stop())
 
-	return log, version
+	return log
 }
 
-// TestOutboxLimitsFromTheEnvironmentReachTheShard: WORLD_OUTBOX_MESSAGES,
-// WORLD_OUTBOX_BYTES and WORLD_OUTBOX_MESSAGE_BYTES bound what the shard's systems may
-// post, using the Size function in the host options. Byte limits without a Size and a negative
-// limit, are refused before anything is opened (review F12). Not parallel: it sets the
-// environment.
+// TestOutboxLimitsFromTheEnvironmentReachTheShard: WORLD_OUTBOX_MESSAGES, WORLD_OUTBOX_BYTES and
+// WORLD_OUTBOX_MESSAGE_BYTES bound what the shard's outboxes may post, using the wire-encoded byte
+// length of each message. Negative limits are refused before anything is opened. Not parallel: it
+// sets the environment.
 func TestOutboxLimitsFromTheEnvironmentReachTheShard(t *testing.T) {
-	mods := mailer()
-	base := options(t, t.TempDir(), mods)
+	clearHostEnv(t)
+
+	factory := mailerFactory()
+	base := options(t, t.TempDir(), factory)
 
 	fromEnv := func() server.Options {
 		opts := server.FromEnv()
@@ -111,7 +78,7 @@ func TestOutboxLimitsFromTheEnvironmentReachTheShard(t *testing.T) {
 
 	const ticks = 40
 
-	run := func(env map[string]string, sized bool) MailLog {
+	run := func(env map[string]string) MailLog {
 		t.Helper()
 
 		for _, name := range []string{
@@ -120,97 +87,36 @@ func TestOutboxLimitsFromTheEnvironmentReachTheShard(t *testing.T) {
 			t.Setenv(name, env[name])
 		}
 
-		t.Setenv("WORLD_JOURNAL_DIR", t.TempDir())
+		t.Setenv("WORLD_SNAPSHOT_DIR", t.TempDir())
 
-		opts := fromEnv()
-		if sized {
-			opts.Outbox.Size = sizeLetters
-		}
-
-		log, _ := mailFor(t, opts, ticks)
-
-		return log
+		return mailFor(t, fromEnv(), ticks)
 	}
 
 	// No limit: every letter is posted.
-	log := run(nil, false)
+	log := run(nil)
 	assert.Zero(t, log.Full+log.TooLarge)
 	assert.GreaterOrEqual(t, log.Posted, uint64(ticks))
 
 	// Three messages for the destination, then nothing more.
-	log = run(map[string]string{"WORLD_OUTBOX_MESSAGES": "3"}, false)
+	log = run(map[string]string{"WORLD_OUTBOX_MESSAGES": "3"})
 	assert.Equal(t, uint64(3), log.Posted)
 	assert.GreaterOrEqual(t, log.Full, uint64(ticks-3))
 
-	// Bytes, measured by the game's Size: two letters fit in 250.
-	log = run(map[string]string{"WORLD_OUTBOX_BYTES": "250"}, true)
+	// Bytes measured by wire encoding: Letter{N: 1} and Letter{N: 2} are 2 bytes each, so two fit
+	// in 5 bytes and the third is refused.
+	log = run(map[string]string{"WORLD_OUTBOX_BYTES": "5"})
 	assert.Equal(t, uint64(2), log.Posted)
 	assert.GreaterOrEqual(t, log.Full, uint64(ticks-2))
 
-	// No letter fits in a message of 50 bytes.
-	log = run(map[string]string{"WORLD_OUTBOX_MESSAGE_BYTES": "50"}, true)
+	// No letter fits in a single-message limit of 1 byte.
+	log = run(map[string]string{"WORLD_OUTBOX_MESSAGE_BYTES": "1"})
 	assert.Zero(t, log.Posted)
 	assert.GreaterOrEqual(t, log.TooLarge, uint64(ticks))
 
-	// Bytes need a Size, which only the game can give: the host says so before it opens anything.
+	// Negative limits are refused before anything is opened.
 	t.Setenv("WORLD_OUTBOX_MESSAGE_BYTES", "")
-	t.Setenv("WORLD_OUTBOX_BYTES", "250")
-
-	_, err := server.New(fromEnv(), mods...)
-	require.ErrorContains(t, err, "WORLD_OUTBOX_BYTES")
-	require.ErrorContains(t, err, "Options.Outbox.Size")
-
-	t.Setenv("WORLD_OUTBOX_BYTES", "")
 	t.Setenv("WORLD_OUTBOX_MESSAGES", "-1")
 
-	_, err = server.New(fromEnv(), mods...)
+	_, err := server.New(fromEnv(), factory)
 	require.ErrorContains(t, err, "negative")
-}
-
-// TestOutboxLimitsAreInTheConfigHash: the outbox limits are part of the journal's config hash at
-// every site that builds it. A journal written under limits replays as verified under the same
-// limits and as unverified, another build's, under others or none; and the simulation version
-// follows the limits (review F12). TestMainVersion holds a shard without limits to the config hash
-// it had before limits existed.
-func TestOutboxLimitsAreInTheConfigHash(t *testing.T) {
-	t.Parallel()
-
-	mods := mailer()
-	dir := t.TempDir()
-
-	limited := options(t, dir, mods)
-	limited.KeepSnapshots = -1
-	limited.Outbox = world.OutboxLimits{Messages: 3}
-
-	log, version := mailFor(t, limited, 60)
-	require.Equal(t, uint64(3), log.Posted)
-
-	// The same limits: this build's journal, every tick verified.
-	same := runMain(limited, mods, "replay", "--journal", dir)
-	require.Equal(t, server.ExitOK, same.code, same.stdout+same.stderr)
-	require.Regexp(t, replayOK, same.stdout)
-
-	// Other limits, or none: the config hash is not the journal's.
-	for _, other := range []world.OutboxLimits{{Messages: 4}, {}} {
-		opts := limited
-		opts.Outbox = other
-
-		got := runMain(opts, mods, "replay", "--journal", dir)
-		require.Equal(t, server.ExitUnverified, got.code, "%+v: %s%s", other, got.stdout, got.stderr)
-
-		m := replayUnverified.FindStringSubmatch(got.stdout)
-		require.NotNil(t, m, "stdout: %q", got.stdout)
-		assert.Equal(t, "0", m[4], "%+v: verified", other)
-	}
-
-	// The simulation version follows the limits: the same limits are the same version, other ones
-	// another.
-	_, again := mailFor(t, limited, 1)
-	assert.Equal(t, version, again)
-
-	four := options(t, t.TempDir(), mods)
-	four.Outbox = world.OutboxLimits{Messages: 4}
-
-	_, other := mailFor(t, four, 1)
-	assert.NotEqual(t, version, other)
 }

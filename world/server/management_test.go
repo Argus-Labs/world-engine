@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
 )
@@ -32,17 +32,15 @@ func bearer(token string) connect.Interceptor {
 }
 
 // TestDebugServiceIsServedOnTheManagementListener: the debug service is served on the management
-// listener, never on the session listener that players reach (review F17). The session listener
-// still serves the sessions, and a host without an operator's service, here without
-// Options.Debug, binds no management listener.
+// listener, never on the session listener that players reach.
 func TestDebugServiceIsServedOnTheManagementListener(t *testing.T) {
 	t.Parallel()
 
-	mods := game(1)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(1)
+	opts := options(t, t.TempDir(), factory)
 	opts.Debug = true
 
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 	require.NotNil(t, r.host.ManagementAddr())
 	require.NotEqual(t, r.host.Addr().String(), r.host.ManagementAddr().String())
 
@@ -50,20 +48,19 @@ func TestDebugServiceIsServedOnTheManagementListener(t *testing.T) {
 	httpClient, closeIdle := session.NewH2CClient()
 	defer closeIdle()
 
-	public := worldv2connect.NewDebugServiceClient(httpClient, r.url)
+	public := worldv3connect.NewDebugServiceClient(httpClient, r.url)
 
-	_, err := public.Pause(t.Context(), request(&worldv2.PauseRequest{}))
+	_, err := public.Pause(t.Context(), request(&worldv3.PauseRequest{}))
 	requireCode(t, connect.CodeUnimplemented, err)
 
-	_, err = public.GetState(t.Context(), request(&worldv2.GetStateRequest{}))
+	_, err = public.GetState(t.Context(), request(&worldv3.GetStateRequest{}))
 	requireCode(t, connect.CodeUnimplemented, err)
 
-	// On the management listener, which is on the loopback interface and has no token, it is
-	// served.
+	// On the management listener, which is on the loopback interface and has no token, it is served.
 	debug, closeDebug := debugClient(r)
 	defer closeDebug()
 
-	_, err = debug.Introspect(t.Context(), request(&worldv2.IntrospectRequest{}))
+	_, err = debug.Introspect(t.Context(), request(&worldv3.IntrospectRequest{}))
 	require.NoError(t, err)
 
 	// The sessions are where they were.
@@ -76,17 +73,17 @@ func TestDebugServiceIsServedOnTheManagementListener(t *testing.T) {
 	require.Eventually(t, func() bool { return l.tick() >= 1 }, 30*time.Second, time.Millisecond)
 
 	// Without Options.Debug there is no management listener.
-	off := serve(t, options(t, t.TempDir(), mods), mods)
+	off := serve(t, options(t, t.TempDir(), factory), factory)
 	assert.Nil(t, off.host.ManagementAddr())
 }
 
-// TestManagementListenDefaultsToLoopback: the management listener listens on the loopback
-// interface unless it is told otherwise, and an address on the loopback interface needs no token.
+// TestManagementListenDefaultsToLoopback: the management listener listens on loopback unless told
+// otherwise, and loopback needs no token.
 func TestManagementListenDefaultsToLoopback(t *testing.T) {
 	t.Parallel()
 
-	mods := game(1)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(1)
+	opts := options(t, t.TempDir(), factory)
 	opts.Debug = true
 	opts.ManagementListen = ""
 
@@ -103,86 +100,81 @@ func TestManagementListenDefaultsToLoopback(t *testing.T) {
 		require.NoError(t, err, address)
 	}
 
-	// A name, rather than an address, is served on loopback as well.
 	opts.ManagementListen = "localhost:0"
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 
 	debug, closeDebug := debugClient(r)
 	defer closeDebug()
 
-	_, err = debug.Pause(t.Context(), request(&worldv2.PauseRequest{}))
+	_, err = debug.Pause(t.Context(), request(&worldv3.PauseRequest{}))
 	require.NoError(t, err)
 }
 
-// TestManagementListenOffLoopbackNeedsAToken: a shard told to serve its management listener on an
-// address other machines may reach, and given no token, does not start. It is refused before it
-// takes its journal directory or binds anything.
+// TestManagementListenOffLoopbackNeedsAToken: an off-loopback management listener without a token
+// is refused before taking the snapshot directory or binding anything.
 func TestManagementListenOffLoopbackNeedsAToken(t *testing.T) {
 	t.Parallel()
 
-	mods := game(1)
+	factory := game(1)
 	dir := t.TempDir()
 
 	for _, address := range []string{":0", ":5001", "0.0.0.0:0", "[::]:0", "10.1.2.3:5001", "shard.example:5001"} {
-		opts := options(t, dir, mods)
+		opts := options(t, dir, factory)
 		opts.Debug = true
 		opts.ManagementListen = address
 
-		_, err := server.New(opts, mods...)
+		_, err := server.New(opts, factory)
 		require.ErrorContains(t, err, "not a loopback address", address)
 		require.ErrorContains(t, err, "WORLD_MANAGEMENT_TOKEN", address)
 
-		// With a token it would start: the address is the operator's call.
 		opts.ManagementToken = "a-long-random-operator-token"
 
 		_, err = server.Normalized(opts)
 		require.NoError(t, err, address)
 	}
 
-	opts := options(t, dir, mods)
+	opts := options(t, dir, factory)
 	opts.Debug = true
 	opts.ManagementListen = "no port"
 
-	_, err := server.New(opts, mods...)
+	_, err := server.New(opts, factory)
 	require.ErrorContains(t, err, "not a host:port")
 
-	// Without an operator's service the address is not used, and needs nothing.
 	opts.Debug = false
 	opts.ManagementListen = "0.0.0.0:0"
 
 	_, err = server.Normalized(opts)
 	require.NoError(t, err)
 
-	// Nothing kept the directory: a shard starts on it.
-	opts = options(t, dir, mods)
+	opts = options(t, dir, factory)
 	opts.Debug = true
 
-	h, err := server.New(opts, mods...)
+	h, err := server.New(opts, factory)
 	require.NoError(t, err)
 	require.NoError(t, h.Close())
 }
 
 // TestManagementTokenIsCheckedOnEveryRequest: with a token, every request to the management
-// listener must carry it, before anything of the request is acted on.
+// listener must carry it before anything is acted on.
 func TestManagementTokenIsCheckedOnEveryRequest(t *testing.T) {
 	t.Parallel()
 
 	const token = "a-long-random-operator-token"
 
-	mods := game(1)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(1)
+	opts := options(t, t.TempDir(), factory)
 	opts.Debug = true
 	opts.ManagementToken = token
 
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 
 	debug, closeDebug := debugClient(r)
 	defer closeDebug()
 
 	ctx := t.Context()
 
-	withToken := func(value string) *connect.Request[worldv2.PauseRequest] {
-		req := request(&worldv2.PauseRequest{})
+	withToken := func(value string) *connect.Request[worldv3.PauseRequest] {
+		req := request(&worldv3.PauseRequest{})
 		if value != "" {
 			req.Header().Set("Authorization", value)
 		}
@@ -196,10 +188,10 @@ func TestManagementTokenIsCheckedOnEveryRequest(t *testing.T) {
 		require.ErrorContains(t, err, "WORLD_MANAGEMENT_TOKEN")
 	}
 
-	_, err := debug.GetState(ctx, request(&worldv2.GetStateRequest{}))
+	_, err := debug.GetState(ctx, request(&worldv3.GetStateRequest{}))
 	requireCode(t, connect.CodeUnauthenticated, err)
 
-	_, err = debug.Introspect(ctx, request(&worldv2.IntrospectRequest{}))
+	_, err = debug.Introspect(ctx, request(&worldv3.IntrospectRequest{}))
 	requireCode(t, connect.CodeUnauthenticated, err)
 
 	// None of them paused the shard: with the token, Pause is the first.
@@ -209,42 +201,47 @@ func TestManagementTokenIsCheckedOnEveryRequest(t *testing.T) {
 	authorized, closeAuthorized := debugClient(r, connect.WithInterceptors(bearer(token)))
 	defer closeAuthorized()
 
-	got, err := authorized.GetState(ctx, request(&worldv2.GetStateRequest{OmitJson: true}))
+	got, err := authorized.GetState(ctx, request(&worldv3.GetStateRequest{OmitJson: true}))
 	require.NoError(t, err)
 	assert.True(t, got.Msg.GetIsPaused())
 
-	_, err = authorized.Pause(ctx, request(&worldv2.PauseRequest{}))
-	require.NoError(t, err, "a second Pause is no error")
+	// A second Pause on an already-paused shard returns CodeFailedPrecondition per debug.proto.
+	_, err = authorized.Pause(ctx, request(&worldv3.PauseRequest{}))
+	requireCode(t, connect.CodeFailedPrecondition, err)
 }
 
 // TestDebugStateIsCapped: a GetState whose state is larger than Options.DebugStateLimit is refused
-// with CodeResourceExhausted and says how to ask for less, and the tick loop goes on. A request
-// within the limit is served.
+// with CodeResourceExhausted and says how to ask for less, and the tick loop goes on.
 func TestDebugStateIsCapped(t *testing.T) {
 	t.Parallel()
 
-	mods := game(4)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(8)
+	opts := options(t, t.TempDir(), factory)
 	opts.Debug = true
 
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 
 	debug, closeDebug := debugClient(r)
 	defer closeDebug()
 
 	ctx := t.Context()
 
-	whole, err := debug.GetState(ctx, request(&worldv2.GetStateRequest{}))
-	require.NoError(t, err, "the whole state is within the default limit")
+	small := &worldv3.GetStateRequest{Types: []string{"combat.DebugFlags"}, OmitEntities: true}
 
-	small := &worldv2.GetStateRequest{Types: []string{"combat.DebugFlags"}, OmitEntities: true}
+	require.Eventually(t, func() bool {
+		got, err := debug.GetState(ctx, request(small))
+
+		return err == nil && got.Msg.GetTickHeight() >= 1
+	}, 30*time.Second, time.Millisecond)
+
+	whole, err := debug.GetState(ctx, request(&worldv3.GetStateRequest{}))
+	require.NoError(t, err, "the whole state is within the default limit")
 
 	one, err := debug.GetState(ctx, request(small))
 	require.NoError(t, err)
 	require.Len(t, one.Msg.GetSingletons(), 1)
 
-	// A limit between the two: the small request is served, the whole state is not.
-	limited := options(t, t.TempDir(), mods)
+	limited := options(t, t.TempDir(), factory)
 	limited.Debug = true
 	limited.DebugStateLimit = 256
 
@@ -252,12 +249,19 @@ func TestDebugStateIsCapped(t *testing.T) {
 		limited.DebugStateLimit)
 	require.Greater(t, len(whole.Msg.GetTables()), 1)
 
-	lr := serve(t, limited, mods)
+	lr := serve(t, limited, factory)
 
 	capped, closeCapped := debugClient(lr)
 	defer closeCapped()
 
-	for _, req := range []*worldv2.GetStateRequest{{}, {OmitJson: true}, {OmitJson: true, OmitEntities: true}} {
+	// Wait for tick 1 so Init() has populated the entities and tables.
+	require.Eventually(t, func() bool {
+		got, err := capped.GetState(ctx, request(small))
+
+		return err == nil && got.Msg.GetTickHeight() >= 1
+	}, 30*time.Second, time.Millisecond)
+
+	for _, req := range []*worldv3.GetStateRequest{{}, {OmitJson: true}, {OmitJson: true, OmitEntities: true}} {
 		_, err = capped.GetState(ctx, request(req))
 		requireCode(t, connect.CodeResourceExhausted, err)
 		require.ErrorContains(t, err, "WORLD_DEBUG_STATE_LIMIT, 256 bytes")
@@ -267,7 +271,6 @@ func TestDebugStateIsCapped(t *testing.T) {
 	before, err := capped.GetState(ctx, request(small))
 	require.NoError(t, err)
 
-	// The loop was not held: it goes on ticking.
 	require.Eventually(t, func() bool {
 		now, err := capped.GetState(ctx, request(small))
 		require.NoError(t, err)
@@ -276,20 +279,18 @@ func TestDebugStateIsCapped(t *testing.T) {
 	}, 30*time.Second, time.Millisecond)
 }
 
-// TestAManagementConnectionDoesNotHoldTheShutdown: a request to the management listener that never
-// finishes arriving does not take the shutdown's time from the sessions. Its connection is closed
-// beside the rest of the shutdown, after a teardown, and the shard stops cleanly well within the
-// sessions' drain.
+// TestAManagementConnectionDoesNotHoldTheShutdown: a management request whose body never finishes
+// arriving does not stall graceful shutdown.
 func TestAManagementConnectionDoesNotHoldTheShutdown(t *testing.T) {
 	t.Parallel()
 
-	mods := game(1)
-	opts := options(t, t.TempDir(), mods)
+	factory := game(1)
+	opts := options(t, t.TempDir(), factory)
 	opts.Debug = true
-	opts.ShutdownTimeout = 9 * time.Second // A drain of 6 s.
+	opts.ShutdownTimeout = 9 * time.Second
 	opts.Sessions.TeardownGrace = 100 * time.Millisecond
 
-	r := serve(t, opts, mods)
+	r := serve(t, opts, factory)
 
 	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", r.host.ManagementAddr().String())
 	require.NoError(t, err)
@@ -298,9 +299,7 @@ func TestAManagementConnectionDoesNotHoldTheShutdown(t *testing.T) {
 
 	reader := bufio.NewReader(conn)
 
-	// One request answered, so that the server has the connection; then the head of one whose
-	// body never comes.
-	_, err = fmt.Fprint(conn, "POST "+worldv2connect.DebugServiceIntrospectProcedure+" HTTP/1.1\r\n"+
+	_, err = fmt.Fprint(conn, "POST "+worldv3connect.DebugServiceIntrospectProcedure+" HTTP/1.1\r\n"+
 		"Host: shard\r\nContent-Type: application/proto\r\nContent-Length: 0\r\n\r\n")
 	require.NoError(t, err)
 
@@ -311,11 +310,11 @@ func TestAManagementConnectionDoesNotHoldTheShutdown(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 
-	_, err = fmt.Fprint(conn, "POST "+worldv2connect.DebugServiceGetStateProcedure+" HTTP/1.1\r\n"+
+	_, err = fmt.Fprint(conn, "POST "+worldv3connect.DebugServiceGetStateProcedure+" HTTP/1.1\r\n"+
 		"Host: shard\r\nContent-Type: application/proto\r\nContent-Length: 100\r\n\r\nab")
 	require.NoError(t, err)
 
-	time.Sleep(50 * time.Millisecond) // For the server to read the head: nothing says it has.
+	time.Sleep(50 * time.Millisecond)
 
 	began := time.Now()
 

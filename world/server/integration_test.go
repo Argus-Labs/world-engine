@@ -3,7 +3,6 @@ package server_test
 import (
 	"context"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
@@ -28,11 +27,9 @@ type reference struct {
 	players     int
 	sampleEvery world.TickNum
 
-	mu      sync.Mutex
-	shard   *world.World
-	samples map[world.TickNum][]synctest.State
-	// recovered is what the players may see of the state the shard came back with, at tick
-	// recoveredAt, and final what they may see of the state it stopped with.
+	mu          sync.Mutex
+	shard       *world.World
+	samples     map[world.TickNum][]synctest.State
 	recovered   []synctest.State
 	recoveredAt world.TickNum
 	final       []synctest.State
@@ -50,7 +47,7 @@ func (r *reference) visible() []synctest.State {
 	return out
 }
 
-func (r *reference) Recovered(shard *world.World, _ uint64, _ world.TickNum) error {
+func (r *reference) Recovered(shard *world.World, _ uint64, _ world.TickNum, _ []string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -61,9 +58,9 @@ func (r *reference) Recovered(shard *world.World, _ uint64, _ world.TickNum) err
 	return nil
 }
 
-func (r *reference) Admit(dst []world.Input) []world.Input { return dst }
+func (r *reference) Admit(dst []world.InputItem) ([]world.InputItem, []string) { return dst, nil }
 
-func (r *reference) Committed(res *world.TickResult, _ []world.Reply) {
+func (r *reference) Committed(res *world.TickResult, _ []world.Reply) []world.OutboxID {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -72,9 +69,12 @@ func (r *reference) Committed(res *world.TickResult, _ []world.Reply) {
 	if r.sampleEvery > 0 && res.Tick%r.sampleEvery == 0 {
 		r.samples[res.Tick] = r.visible()
 	}
+
+	return nil
 }
 
-func (r *reference) Durable(world.TickNum) {}
+func (r *reference) Durable(world.TickNum)       {}
+func (r *reference) Flush(context.Context) error { return nil }
 
 func (r *reference) Close(context.Context) error {
 	r.mu.Lock()
@@ -92,36 +92,24 @@ func (r *reference) tick() world.TickNum {
 	return r.last
 }
 
-// behaviour is how a player of the integration test treats its session.
 type behaviour int
 
 const (
-	// steady keeps one session.
 	steady behaviour = iota
-	// reconnecting drops its session from time to time and opens another.
 	reconnecting
-	// superseding opens a second session while the first is open, as a second device would.
 	superseding
-	// slow stops reading until the shard ends its session as lagged.
 	slow
 )
 
-// inFlight is how far a player lets its sequence numbers run ahead of its oldest unanswered
-// command: half of what the shard allows (see room).
 const inFlight = session.DefaultDedupeWindow / 2
 
-// played is what one player's run through the test came to.
 type played struct {
 	final                          *stream
 	reconnects, supersedes, lagged int
-	// unexpected counts the sessions the shard ended that the player did not mean to lose.
-	unexpected int
-	sessions   int
+	unexpected                     int
+	sessions                       int
 }
 
-// play plays one player until its session has seen tick until: it hits its hero every couple of
-// milliseconds and treats its session as how says. It returns with one open session and every
-// command answered.
 func (p *player) play(r *running, how behaviour, until world.TickNum) played {
 	p.t.Helper()
 
@@ -132,17 +120,12 @@ func (p *player) play(r *running, how behaviour, until world.TickNum) played {
 
 	out.sessions++
 
-	// A session lives for as many frames as its client has read, not for as many ticks as the
-	// shard has run. A client that is behind, on a busy machine, would otherwise leave each of
-	// its sessions before it had read the replies it came back for. The first session's life
-	// differs by player, so that they do not all leave at once.
 	const every = 150
 
 	life := every/2 + p.index*7
 
 	for {
 		if !l.open() {
-			// A session the shard ended: a host under load may find any client lagging.
 			out.unexpected++
 			l = p.reopen(l)
 			out.sessions++
@@ -180,9 +163,6 @@ func (p *player) play(r *running, how behaviour, until world.TickNum) played {
 
 				out.sessions++
 			case slow:
-				// Only while the others still play: it is their hits that fill the frames a
-				// stalled session falls behind on. A shard nothing happens in sends frames of a
-				// few bytes, which a client can leave unread for a long time.
 				if tick < until/2 {
 					l = p.stall(r, l)
 					out.lagged++
@@ -194,7 +174,6 @@ func (p *player) play(r *running, how behaviour, until world.TickNum) played {
 		time.Sleep(2 * time.Millisecond)
 	}
 
-	// Settle: every command answered, on a session that is open and receiving frames.
 	deadline := time.Now().Add(60 * time.Second)
 
 	for p.unanswered() > 0 || !l.live() {
@@ -214,8 +193,6 @@ func (p *player) play(r *running, how behaviour, until world.TickNum) played {
 	return out
 }
 
-// reopen opens a session after old has ended, on old's mirror, as a client that reconnects does,
-// and sends the unanswered commands again.
 func (p *player) reopen(old *stream) *stream {
 	p.t.Helper()
 
@@ -241,8 +218,6 @@ func (p *player) reopen(old *stream) *stream {
 	return l
 }
 
-// supersede opens a second session for the player while old is open. The shard ends old, and
-// replaced reports that it ended it for that.
 func (p *player) supersede(old *stream) (*stream, bool) {
 	p.t.Helper()
 
@@ -251,9 +226,6 @@ func (p *player) supersede(old *stream) (*stream, bool) {
 
 	replaced := false
 
-	// Only once the old stream is over does the player know which replies it got. It was replaced,
-	// unless the shard had found it lagging first, as a host under load may find any client: then
-	// that is what it was told. A stream that was reset, and told nothing, fails the test.
 	if err := old.ended(); connect.CodeOf(err) == connect.CodeUnavailable {
 		require.ErrorContains(p.t, err, "lagged")
 	} else {
@@ -267,7 +239,6 @@ func (p *player) supersede(old *stream) (*stream, bool) {
 	return l, replaced
 }
 
-// stall stops reading old until the shard has ended it as lagged, and reconnects.
 func (p *player) stall(r *running, old *stream) *stream {
 	p.t.Helper()
 
@@ -284,15 +255,9 @@ func (p *player) stall(r *running, old *stream) *stream {
 				require.FailNow(p.t, "the slow player's session was never ended as lagged")
 			}
 
-			// The shard keeps ticking, and the other players' hits keep filling the frames this
-			// one does not read.
 			time.Sleep(2 * time.Millisecond)
 		}
 
-		// The count may be another session's: a shard under load may find any client lagging. A
-		// session the shard has ended holds no frame of a tick that ran after it did, so one
-		// that goes on to show a later tick is alive, and stalls again. The margin is for the
-		// tick that was running when the count moved.
 		const margin = 10
 
 		mark := r.now() + margin
@@ -314,14 +279,9 @@ func (p *player) stall(r *running, old *stream) *stream {
 	return p.reopen(old)
 }
 
-// TestSixteenClients is the shard as a server, end to end: a real host on a loopback port with
-// the combat example and a file journal, and sixteen clients that each mirror the shard over the
-// real transport for two thousand ticks, while some reconnect, some are replaced by a second
-// session of their own identity, and one stops reading until it is dropped as lagged.
-//
-// Every mirror must hold exactly what its identity is entitled to see, at the end and at every
-// sampled tick on the way. Every command must be answered exactly once. Nothing may be left
-// running after the shutdown.
+// TestSixteenClients is the shard as a server, end to end: sixteen clients mirroring over the real
+// transport while reconnecting, superseding, and lagging, verified against the shard at sampled
+// ticks and at shutdown, followed by clean snapshot recovery.
 func TestSixteenClients(t *testing.T) {
 	const (
 		clients     = 16
@@ -331,23 +291,19 @@ func TestSixteenClients(t *testing.T) {
 
 	base := runtime.NumGoroutine()
 
-	mods := game(clients, session.Module())
+	factory := game(clients, withSignals)
 	ref := &reference{players: clients, sampleEvery: sampleEvery}
 
 	dir := t.TempDir()
 
-	opts := options(t, dir, mods)
+	opts := options(t, dir, factory)
 	opts.Links = []server.Link{ref}
-	// Every snapshot is kept, so that the whole run can be replayed from its first tick.
-	opts.SnapshotEvery = 400
-	opts.KeepSnapshots = -1
-	// The teardown grace is left at its default. A shorter one would end the stalled session
-	// sooner, but on a busy machine it also resets sessions whose last write is only slow, and a
-	// stream that was reset does not say why it ended.
+	opts.SnapshotRate = 400
+	opts.KeepSnapshots = 3
 	opts.Sessions.LagLimit = time.Second
 	opts.Sessions.CommandRate, opts.Sessions.CommandBurst = 5000, 5000
 
-	r := boot(t, opts, mods)
+	r := boot(t, opts, factory)
 	ref.catalog = r.host.Catalog()
 	r.now = ref.tick
 	r.start()
@@ -362,7 +318,7 @@ func TestSixteenClients(t *testing.T) {
 		p.sampleEvery = sampleEvery
 		players[i] = p
 
-		how := behaviour(i % 3) // steady, reconnecting, superseding
+		how := behaviour(i % 3)
 		if i == clients-1 {
 			how = slow
 			p.window = 64 << 10
@@ -393,17 +349,14 @@ func TestSixteenClients(t *testing.T) {
 		lagged += res.lagged
 		unexpected += res.unexpected
 
-		// The shutdown gave the session every frame of every tick, and then the end.
 		err := res.final.ended()
 		requireCode(t, connect.CodeUnavailable, err)
 		require.ErrorContains(t, err, "shutting down")
 		require.Equal(t, last, res.final.tick(), "player %d did not get the last tick", i)
 
-		// The end: the mirror holds what the player is entitled to see, and nothing else.
 		diff := synctest.Diff(p.catalog, ref.final[i], res.final.held())
 		require.Empty(t, diff, "player %d at the end (tick %d)", i, last)
 
-		// On the way: the same at every sampled tick any of its sessions was at.
 		p.mu.Lock()
 
 		for tick, held := range p.samples {
@@ -417,7 +370,6 @@ func TestSixteenClients(t *testing.T) {
 			}
 		}
 
-		// Every command was answered, once.
 		require.Empty(t, p.pending, "player %d has unanswered commands", i)
 
 		for seq := uint64(1); seq <= p.seq; seq++ {
@@ -425,7 +377,7 @@ func TestSixteenClients(t *testing.T) {
 		}
 
 		require.Len(t, p.replies, int(p.seq), "player %d got replies to commands it never sent", i)
-		assert.Positive(t, p.codes[worldv2.ReplyCode_REPLY_CODE_OK], "player %d: %v", i, p.codes)
+		assert.Positive(t, p.codes[worldv3.ReplyCode_REPLY_CODE_OK], "player %d: %v", i, p.codes)
 
 		commands += int(p.seq)
 		p.mu.Unlock()
@@ -447,17 +399,19 @@ func TestSixteenClients(t *testing.T) {
 		p.closeIdle()
 	}
 
+	// Clean shutdown snapshot restores at exact final tick and state.
+	restoredRef := &reference{catalog: ref.catalog, players: clients}
+	restoredOpts := options(t, dir, factory)
+	restoredOpts.Links = []server.Link{restoredRef}
+
+	restarted := serve(t, restoredOpts, factory)
+	require.Equal(t, last, restarted.host.Recovery().Snapshot)
+	require.NoError(t, restarted.stop())
+
+	for i := range clients {
+		require.Empty(t, synctest.Diff(ref.catalog, ref.final[i], restoredRef.recovered[i]),
+			"player %d restored state differs from shutdown state", i)
+	}
+
 	requireNoGoroutineLeak(t, base)
-
-	// The journal the run left replays, tick for tick, to the digests it recorded: the reconnects,
-	// the supersedes and the session signals are all in it as inputs.
-	replayed := runMain(opts, mods, "replay", "--journal", dir)
-	require.Equal(t, server.ExitOK, replayed.code, "stdout: %s\nstderr: %s", replayed.stdout, replayed.stderr)
-
-	m := replayOK.FindStringSubmatch(replayed.stdout)
-	require.NotNil(t, m, "stdout: %q", replayed.stdout)
-	assert.Equal(t, uint64(1), number(t, m[1]))
-	assert.Equal(t, uint64(last), number(t, m[2]))
-	assert.Equal(t, uint64(last), number(t, m[3]))
-	t.Log(strings.TrimSpace(replayed.stdout))
 }

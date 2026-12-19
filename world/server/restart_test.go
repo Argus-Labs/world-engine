@@ -2,7 +2,6 @@ package server_test
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"maps"
@@ -20,11 +19,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
-	"github.com/argus-labs/world-engine/tests/fixtures/combat"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/journal"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
 	"github.com/argus-labs/world-engine/world/sync/synctest"
@@ -37,10 +34,10 @@ import (
 const (
 	// childEnv, when set, makes the test binary a shard: it runs childMain and none of its tests.
 	childEnv = "WORLD_HOST_TEST_CHILD"
-	// stallEnv names the file whose existence hangs the child's journal storage.
+	// stallEnv names the file whose existence hangs the child's snapshot writer.
 	stallEnv = "WORLD_HOST_TEST_STALL"
 	// stalledSuffix is added to the stall file's name for the file the child writes when its
-	// storage has hung.
+	// snapshot writer has hung.
 	stalledSuffix = ".stalled"
 
 	childPlayers = 4
@@ -57,85 +54,58 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func childGame() []world.ModuleDef {
-	return game(childPlayers, session.Module())
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+
+	return err == nil
+}
+
+func childGame() world.Factory {
+	return game(childPlayers, withSignals)
 }
 
 // childMain is the main function of a game, as a game writes it: its lock and codecs, what it
 // decides in code, and server.Main with the resulting options. It does not return.
 func childMain() {
-	mods := childGame()
+	factory := childGame()
 
-	lock, err := gameLock(mods)
+	lock, codecs, err := wireForFactoryErr(factory)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(server.ExitUsage)
 	}
 
 	opts := server.FromEnv()
-	opts.Lock, opts.Codecs = lock, combat.WireCodecs()
-
-	// Whatever the environment says, a test's server takes a port the system picks.
+	opts.Lock, opts.Codecs = lock, codecs
 	opts.Listen = "127.0.0.1:0"
-	opts.WrapStorage = func(inner journal.Storage) journal.Storage {
-		return &stallingStorage{Storage: inner, file: os.Getenv(stallEnv)}
+
+	if stallFile := os.Getenv(stallEnv); stallFile != "" {
+		var once sync.Once
+
+		opts.BeforeSnapshotWrite = func(world.TickNum, []byte) error {
+			if !fileExists(stallFile) {
+				return nil
+			}
+
+			once.Do(func() { _ = os.WriteFile(stallFile+stalledSuffix, nil, 0o600) })
+
+			select {}
+		}
 	}
 
-	// The parent holds the other end of stdin for as long as it lives. A child whose parent has
-	// gone, a test run that timed out say, has nobody to serve.
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 
 		os.Exit(childExitOrphaned)
 	}()
 
-	server.Main(opts, mods...)
-}
-
-// stallingStorage is a journal storage that hangs once a file exists, as a disk that stopped
-// answering would: what the journal's writer hands it from then on never reaches the log. It says
-// that it has hung by writing a second file.
-type stallingStorage struct {
-	journal.Storage
-
-	file  string
-	hangs sync.Once
-}
-
-// hang blocks for good if the stall file exists.
-func (s *stallingStorage) hang() {
-	if _, err := os.Stat(s.file); err != nil {
-		return
-	}
-
-	s.hangs.Do(func() { _ = os.WriteFile(s.file+stalledSuffix, nil, 0o600) })
-
-	select {}
-}
-
-func (s *stallingStorage) AppendSegment(ctx context.Context, id uint64, data []byte) error {
-	s.hang()
-
-	return s.Storage.AppendSegment(ctx, id, data)
-}
-
-func (s *stallingStorage) SyncSegment(ctx context.Context, id uint64) error {
-	s.hang()
-
-	return s.Storage.SyncSegment(ctx, id)
-}
-
-func (s *stallingStorage) WriteSnapshot(ctx context.Context, tick uint64, data []byte) error {
-	s.hang()
-
-	return s.Storage.WriteSnapshot(ctx, tick, data)
+	server.Main(opts, factory)
 }
 
 // -------------------------------------------------------------------------------------------------
 // The parent's side of a child
 // -------------------------------------------------------------------------------------------------
 
-// child is a shard served by a second process.
 type child struct {
 	t     *testing.T
 	cmd   *exec.Cmd
@@ -146,10 +116,8 @@ type child struct {
 	err    error
 }
 
-// started is what a child's log says of its start.
 type started struct {
-	url string
-	// managementURL is the address of the management listener, which serves the debug service.
+	url           string
 	managementURL string
 	tick          world.TickNum
 	history       uint64
@@ -157,7 +125,6 @@ type started struct {
 	fresh         bool
 }
 
-// childLog takes a child's output: it keeps the lines, and reads the start out of them.
 type childLog struct {
 	mu      sync.Mutex
 	partial []byte
@@ -166,7 +133,6 @@ type childLog struct {
 	serving chan started
 }
 
-// logLine is the part of a log line the test reads.
 type logLine struct {
 	Message           string `json:"message"`
 	Address           string `json:"address"`
@@ -203,7 +169,7 @@ func (c *childLog) line(text string) {
 	}
 
 	switch line.Message {
-	case "the shard was recovered from its journal":
+	case "the shard was recovered from snapshots":
 		c.start.tick = world.TickNum(line.Tick)
 		c.start.history, c.start.streamEpoch, c.start.fresh = line.History, line.StreamEpoch, line.Fresh
 	case "the shard is serving":
@@ -224,8 +190,6 @@ func (c *childLog) text() string {
 	return strings.Join(c.lines, "\n")
 }
 
-// startChild starts a shard on dir in a second process and waits until it serves. Nothing of the
-// test's own environment reaches it: no collector, no port, no log format but the ones given here.
 func startChild(t *testing.T, dir, stallFile string) (*child, started) {
 	t.Helper()
 
@@ -241,14 +205,10 @@ func startChild(t *testing.T, dir, stallFile string) (*child, started) {
 		"WORLD_PROJECT=test",
 		"WORLD_SHARD_ID=one",
 		fmt.Sprintf("WORLD_TICK_RATE=%d", testTickRate),
-		"WORLD_JOURNAL_DIR=" + dir,
-		"WORLD_SNAPSHOT_RATE=100",
+		"WORLD_SNAPSHOT_DIR=" + dir,
+		"WORLD_SNAPSHOT_RATE=50",
 		"WORLD_AUTH_MODE=DEV",
-		// Volleys can exceed the default rate on a fast runner. Every hit must reach
-		// the game so we can compare the recovered state with the acknowledged hits.
 		"WORLD_COMMAND_RATE=-1",
-		// The test asks the first process how far it has ticked while its disk hangs, on the
-		// management listener, at a port the system picks: no test binds the default.
 		"WORLD_DEBUG=true",
 		"WORLD_MANAGEMENT_LISTEN=127.0.0.1:0",
 		"OTEL_EXPORTER_OTLP_ENDPOINT=",
@@ -296,7 +256,6 @@ func startChild(t *testing.T, dir, stallFile string) (*child, started) {
 	return nil, started{}
 }
 
-// wait waits for the child to exit and returns what it exited with.
 func (c *child) wait() error {
 	c.t.Helper()
 
@@ -314,7 +273,6 @@ func (c *child) wait() error {
 // The test
 // -------------------------------------------------------------------------------------------------
 
-// volley sends hits and waits for every reply.
 func volley(t *testing.T, crowd []*player, streams []*stream, rounds int) {
 	t.Helper()
 
@@ -330,7 +288,6 @@ func volley(t *testing.T, crowd []*player, streams []*stream, rounds int) {
 	}
 }
 
-// playUntil sends volleys until every player has seen the tick.
 func playUntil(t *testing.T, crowd []*player, streams []*stream, until world.TickNum) {
 	t.Helper()
 
@@ -349,37 +306,26 @@ func playUntil(t *testing.T, crowd []*player, streams []*stream, until world.Tic
 	}
 }
 
-// TestKillAndRestart kills a serving shard's process while its journal is behind, starts another
-// on the same journal directory, and checks what a restart promises its clients, and what it
-// does not.
-//
-// While the journal's disk hangs the shard goes on ticking, and its sessions go on getting the
-// frames and replies from ticks the process will lose. The new baseline rolls the clients
-// back, and already answered commands must not run again.
-//
-// It is not parallel: it shares its processors with a second process.
+// TestKillAndRestart kills a serving shard's process while its async snapshot writer is stalled,
+// starts another on the same snapshot directory, and checks client rollback to the last durable
+// snapshot, reconnect-token continuity, and clean SIGTERM shutdown.
 func TestKillAndRestart(t *testing.T) {
 	const (
-		// stretch is how many ticks each process serves before the test goes on: a few snapshot
-		// intervals of the child's.
-		stretch = 250
-		// lost is how many ticks the first process runs, at least, with its journal hung.
-		lost = 60
+		stretch = 200
+		lost    = 80
 	)
 
-	mods := childGame()
+	factory := childGame()
 	dir := t.TempDir()
 	stallFile := filepath.Join(t.TempDir(), "stall")
 
-	// The catalog is the game's, whatever process serves it.
-	scratch := boot(t, options(t, t.TempDir(), mods), mods)
+	scratch := boot(t, options(t, t.TempDir(), factory), factory)
 	catalog := scratch.host.Catalog()
 
 	require.NoError(t, scratch.host.Close())
 
-	// The first process, on an empty directory.
 	first, one := startChild(t, dir, stallFile)
-	require.True(t, one.fresh, "the first start is of a new journal")
+	require.True(t, one.fresh, "the first start is of a new snapshot directory")
 	require.NotZero(t, one.history)
 
 	crowd := make([]*player, childPlayers)
@@ -397,29 +343,28 @@ func TestKillAndRestart(t *testing.T) {
 
 	playUntil(t, crowd, streams, stretch)
 
-	// Its disk hangs: the shard goes on ticking, and nothing it runs from here on is in its log.
+	// Stall the snapshot writer: the shard keeps ticking while nothing after the last completed
+	// snapshot reaches disk.
 	require.NoError(t, os.WriteFile(stallFile, nil, 0o600))
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(stallFile + stalledSuffix)
 
 		return err == nil
-	}, time.Minute, time.Millisecond, "the child's storage did not hang")
+	}, time.Minute, time.Millisecond, "the child's snapshot writer did not stall")
 
 	httpClient, closeIdle := session.NewH2CClient()
 	defer closeIdle()
 
-	debug := worldv2connect.NewDebugServiceClient(httpClient, one.managementURL)
+	debug := worldv3connect.NewDebugServiceClient(httpClient, one.managementURL)
 	height := func() world.TickNum {
-		resp, err := debug.GetState(t.Context(), connect.NewRequest(&worldv2.GetStateRequest{}))
+		resp, err := debug.GetState(t.Context(), connect.NewRequest(&worldv3.GetStateRequest{}))
 		require.NoError(t, err)
 
 		return world.TickNum(resp.Msg.GetTickHeight())
 	}
 
-	// The journal's writer hung in a write no later than this tick.
 	hung := height()
 
-	// These hits cannot reach the log.
 	const unlogged = 3
 
 	for range unlogged {
@@ -428,14 +373,14 @@ func TestKillAndRestart(t *testing.T) {
 		}
 	}
 
-	// The tick loop does not wait for the disk: the shard runs on.
+	// The tick loop does not wait for the snapshot writer: the shard runs on.
 	var ran world.TickNum
 
 	require.Eventually(t, func() bool {
 		ran = height()
 
 		return ran >= hung+lost
-	}, time.Minute, 5*time.Millisecond, "the shard stopped ticking when its disk hung")
+	}, time.Minute, 5*time.Millisecond, "the shard stopped ticking when its snapshot writer stalled")
 
 	seen := make([]world.TickNum, childPlayers)
 
@@ -457,7 +402,7 @@ func TestKillAndRestart(t *testing.T) {
 		seen[i] = l.tick()
 	}
 
-	// The process is killed. It gets to write nothing and to say nothing.
+	// SIGKILL: no shutdown snapshot can be written.
 	require.NoError(t, first.cmd.Process.Kill())
 
 	var exit *exec.ExitError
@@ -472,22 +417,19 @@ func TestKillAndRestart(t *testing.T) {
 		require.Error(t, l.ended(), "player %d's stream outlived its server", i)
 	}
 
-	// The second process, on the same directory with a disk that answers.
+	// Start the second process on the same snapshot directory.
 	require.NoError(t, os.Remove(stallFile))
 	require.NoError(t, os.Remove(stallFile+stalledSuffix))
 
 	second, two := startChild(t, dir, stallFile)
 
-	// It is the same history under a new stream epoch. The ticks the first process ran after its
-	// journal hung are gone, and every session had seen some of them.
 	assert.False(t, two.fresh)
 	assert.Equal(t, one.history, two.history, "a restart is the same history")
 	assert.Greater(t, two.streamEpoch, one.streamEpoch, "a restart is a new stream epoch")
 
-	require.LessOrEqual(t, two.tick, hung, "the shard came back with a tick its journal could not have")
-	require.LessOrEqual(t, two.tick+lost, ran, "the shard came back with ticks it ran after its journal hung")
+	require.LessOrEqual(t, two.tick, hung, "the shard came back with a tick its snapshots could not have")
+	require.LessOrEqual(t, two.tick+lost, ran, "the shard came back with ticks run after the stall")
 
-	// Count every reply from after the recovered tick, including writes racing the stall.
 	lostHits := make([]int64, childPlayers)
 	lostAcks := 0
 
@@ -507,19 +449,16 @@ func TestKillAndRestart(t *testing.T) {
 		}
 
 		unanswered := len(p.pending)
-
 		p.mu.Unlock()
 
 		require.GreaterOrEqual(t, acks, unlogged)
 		require.Zero(t, unanswered)
 
 		lostHits[i] = int64(acks)
-
 		lostAcks += acks
 	}
 
-	// The players come back, each with the mirror it had: the stream epoch and the reconnect token
-	// it was last told, and state of a tick the shard no longer has.
+	// Reconnect every player with its existing mirror.
 	for i, p := range crowd {
 		p.url = two.url
 
@@ -536,9 +475,6 @@ func TestKillAndRestart(t *testing.T) {
 
 		require.Eventually(t, l.live, time.Minute, time.Millisecond, "player %d has no frames from the restart", i)
 
-		// The hello told them that the stream is another one, and the mirror started over from the
-		// baseline. It also told them that their sequence space is the one they were in: the shard
-		// remembers their numbers.
 		p.mu.Lock()
 		epochs := append([]uint64(nil), p.epochs...)
 		p.mu.Unlock()
@@ -572,12 +508,12 @@ func TestKillAndRestart(t *testing.T) {
 		require.Len(t, codes, 1, "player %d was answered %v", i, codes)
 
 		sent := int(p.sent())
-		require.Equal(t, sent, codes[worldv2.ReplyCode_REPLY_CODE_OK], "player %d", i)
+		require.Equal(t, sent, codes[worldv3.ReplyCode_REPLY_CODE_OK], "player %d", i)
 
 		commands += sent
 	}
 
-	// The second process is told to stop, and stops cleanly: the sessions get its last tick.
+	// Clean SIGTERM: final snapshot is written and sessions get the last tick.
 	require.NoError(t, second.cmd.Process.Signal(syscall.SIGTERM))
 	require.NoError(t, second.wait(), "a shard told to stop exits with status 0\n%s", second.out.text())
 
@@ -596,27 +532,24 @@ func TestKillAndRestart(t *testing.T) {
 		require.Zero(t, gaps, "player %d missed a frame after the restart", i)
 	}
 
-	// The reference: the journal itself, opened by a third host in this process. The state it
-	// recovers is the state the second process stopped with, and each mirror holds exactly what
-	// its player may see of it.
+	// Third host recovers the clean shutdown snapshot and matches every mirror byte for byte.
 	ref := &reference{catalog: catalog, players: childPlayers}
 
-	opts := options(t, dir, mods)
+	opts := options(t, dir, factory)
 	opts.Links = []server.Link{ref}
 	opts.Debug = true
 
-	third := serve(t, opts, mods)
+	third := serve(t, opts, factory)
 
-	// Every hit ran once except those in ticks the restart rolled back.
 	for i, p := range crowd {
 		hits := int64(p.sent())
 		require.Equal(t, int64(heroHP)-(hits-lostHits[i]), health(t, third, i),
-			"player %d sent %d hits, and %d of them were acknowledged from ticks that are gone", i, hits, lostHits[i])
+			"player %d sent %d hits, and %d were acknowledged from rolled-back ticks", i, hits, lostHits[i])
 	}
 
 	require.NoError(t, third.stop())
 
-	require.Equal(t, last, ref.recoveredAt, "the journal ends at the tick the sessions ended at")
+	require.Equal(t, last, ref.recoveredAt, "the snapshot ends at the tick the sessions ended at")
 	require.Equal(t, one.history, third.host.History())
 
 	for i, l := range streams {
@@ -624,10 +557,5 @@ func TestKillAndRestart(t *testing.T) {
 		require.Empty(t, diff, "player %d at tick %d", i, last)
 	}
 
-	// And the journal that went through the kill replays from end to end.
-	replayed := runMain(options(t, dir, mods), mods, "replay", "--journal", dir)
-	require.Equal(t, server.ExitOK, replayed.code, "%s%s", replayed.stdout, replayed.stderr)
-
-	t.Logf("recovered at %d, %d commands, %d replies from lost ticks, %s",
-		two.tick, commands, lostAcks, strings.TrimSpace(replayed.stdout))
+	t.Logf("recovered at %d, %d commands, %d replies from lost ticks", two.tick, commands, lostAcks)
 }

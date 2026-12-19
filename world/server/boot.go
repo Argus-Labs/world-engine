@@ -12,12 +12,33 @@ import (
 	"connectrpc.com/otelconnect"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/journal"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/snapshot"
 	worldsync "github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/wire"
 )
 
-func (h *Server) boot(mods []world.ModuleDef) error {
+// Recovery reports what boot found in the snapshot directory.
+type Recovery struct {
+	// Fresh is true when the shard started from an empty snapshot directory (tick 0).
+	Fresh bool
+	// Tick is the tick the world starts at (0 on a fresh shard, Snapshot otherwise).
+	Tick world.TickNum
+	// Snapshot is the tick of the restored snapshot, or 0 when Fresh.
+	Snapshot world.TickNum
+	// SameSchema is true when the restored snapshot's schema hash matches this build's lock.
+	SameSchema bool
+	// Newer is true when a snapshot from a newer schema revision was restored under
+	// Options.AllowNewerSnapshot.
+	Newer bool
+	// SkippedSnapshots lists corrupt newer snapshots passed over while falling back to an older
+	// valid snapshot.
+	SkippedSnapshots []error
+	// Halt is the matching halt record loaded from halt.json when recovering from a panic, or nil.
+	Halt *snapshot.HaltRecord
+}
+
+func (h *Server) boot(factory world.Factory) error {
 	if err := h.openAuth(); err != nil {
 		return err
 	}
@@ -28,106 +49,159 @@ func (h *Server) boot(mods []world.ModuleDef) error {
 		return err
 	}
 
-	// The directory first: opening the storage locks it, and nothing in it, host.json included,
-	// is read or written beside another host.
-	empty, err := h.openStorage()
+	// Lock the snapshot directory first so nothing in it (host.json, snapshots, halt.json) is read
+	// or written beside another host.
+	if h.dirLock, err = lockSnapshotDir(h.opts.SnapshotDir); err != nil {
+		return err
+	}
+
+	ticks, err := snapshot.Ticks(h.opts.SnapshotDir)
+	if err != nil {
+		return fmt.Errorf("host: inspect the snapshot directory: %w", err)
+	}
+
+	hasSnapshots := len(ticks) > 0
+
+	// Check whether a tick-0 halt record exists (a fresh shard panicked on tick 1 before any
+	// snapshot was written) so we preserve host.json's history and genesis across the recovery.
+	var hasTick0Halt bool
+
+	if !hasSnapshots {
+		rec, ok, err := snapshot.ReadHalt(h.opts.SnapshotDir)
+		if err != nil {
+			return fmt.Errorf("host: read halt record: %w", err)
+		}
+
+		hasTick0Halt = ok && rec.SnapshotTick == 0
+	}
+
+	next, err := h.nextMeta(!hasSnapshots && !hasTick0Halt)
 	if err != nil {
 		return err
 	}
 
-	next, err := h.nextMeta(empty)
-	if err != nil {
-		return err
-	}
-
-	h.observer = &observer{m: h.metrics, ctx: context.Background()}
+	h.observer = newObserver(h.metrics)
 
 	worldOpts := h.opts.worldOptions(time.Unix(0, next.Genesis).UTC())
 	worldOpts.Log = shardLog(h.log)
 	worldOpts.Observer = h.observer
 
-	h.world, h.catalog, err = buildWorld(worldOpts, &h.opts, mods)
+	h.world, h.catalog, err = buildWorld(worldOpts, &h.opts, factory)
 	if err != nil {
 		return err
 	}
 
-	h.observer.bind(h.world)
-	h.hasDebugModule = hasDebugModule(h.world.Schema())
+	h.world.SetStreamEpoch(next.StreamEpoch)
 
-	// host.json is written before the journal writes anything, so that no crash leaves a log
-	// without it.
-	if err := writeMeta(h.opts.JournalDir, next); err != nil {
+	if err := h.recover(hasSnapshots, next.StreamEpoch); err != nil {
+		return err
+	}
+
+	// Persist host.json (with bumped stream_epoch) and fsync before starting the writer or serving
+	// any traffic.
+	if err := writeMeta(h.opts.SnapshotDir, next); err != nil {
 		return err
 	}
 
 	h.meta, h.nextSpace = next, next.NextSpace
 
-	if err := h.recover(worldOpts); err != nil {
+	if err := h.openWriter(); err != nil {
 		return err
+	}
+
+	if h.builder, err = worldsync.NewBuilder(h.world, h.catalog); err != nil {
+		return fmt.Errorf("host: build the replication of the shard: %w", err)
 	}
 
 	if err := h.openSessions(); err != nil {
 		return err
 	}
 
-	return h.listen()
+	if err := h.listen(); err != nil {
+		return err
+	}
+
+	h.logRecovery()
+
+	return nil
 }
 
-// openStorage opens the journal's storage and reports whether it holds nothing.
-func (h *Server) openStorage() (bool, error) {
-	files, err := journal.NewFileStorage(h.opts.JournalDir)
-	if errors.Is(err, journal.ErrLocked) {
-		return false, fmt.Errorf("%w (%s): one process serves a journal at a time: %w",
-			ErrJournalInUse, h.opts.JournalDir, err)
+// buildWorld constructs the world, extracts its snapshotter names, binds the wire catalog strictly
+// against Lock + Codecs (or validates a caller-supplied Catalog), and binds codecs onto the world.
+func buildWorld(config world.Options, opts *Options, factory world.Factory) (*world.World, *wire.Catalog, error) {
+	if factory == nil {
+		return nil, nil, errors.New("host: build the shard: nil game factory")
 	}
 
+	sim, err := world.New(factory, config)
 	if err != nil {
-		return false, fmt.Errorf("host: open the journal directory: %w", err)
+		return nil, nil, fmt.Errorf("host: build the shard: %w", err)
 	}
 
-	h.storage = files
-	if h.opts.WrapStorage != nil {
-		h.storage = h.opts.WrapStorage(h.storage)
-	}
-
-	h.storage = meteredStorage{Storage: h.storage, m: h.metrics}
-
-	ctx, cancel := context.WithTimeout(context.Background(), journal.DefaultIOTimeout)
-	defer cancel()
-
-	segments, err := h.storage.Segments(ctx)
+	catalog, err := bindCatalog(sim, opts)
 	if err != nil {
-		return false, fmt.Errorf("host: list the journal's segments: %w", err)
+		return nil, nil, errors.Join(err, sim.Close())
 	}
 
-	snapshots, err := h.storage.Snapshots(ctx)
+	if err := sim.BindCodecs(catalog.Codecs()); err != nil {
+		return nil, nil, errors.Join(fmt.Errorf("host: bind codecs: %w", err), sim.Close())
+	}
+
+	return sim, catalog, nil
+}
+
+func bindCatalog(sim *world.World, opts *Options) (*wire.Catalog, error) {
+	if opts.Catalog != nil {
+		for _, entry := range sim.Schema() {
+			if _, ok := opts.Catalog.ByName(entry.Name); !ok {
+				return nil, fmt.Errorf("host: supplied wire catalog is missing %q", entry.Name)
+			}
+		}
+
+		return opts.Catalog, nil
+	}
+
+	view := sim.View()
+
+	var snapshotters []string
+	if n := view.Customs(); n > 0 {
+		snapshotters = make([]string, n)
+		for i := range n {
+			snapshotters[i] = view.Custom(i).Name()
+		}
+	}
+
+	catalog, err := wire.BindText(
+		sim.Schema(),
+		opts.Lock,
+		wire.WithCodecs(opts.Codecs...),
+		wire.WithSnapshotters(snapshotters...),
+	)
 	if err != nil {
-		return false, fmt.Errorf("host: list the journal's snapshots: %w", err)
+		return nil, fmt.Errorf("host: the shard's schema does not match its wire lock: %w", err)
 	}
 
-	return len(segments) == 0 && len(snapshots) == 0, nil
+	return catalog, nil
 }
 
 // nextMeta decides what host.json says from this start on: the genesis, the history and the
 // stream epoch.
 //
-// A journal started from nothing is a new history with a genesis of its own, whatever host.json
-// said before: the file may have outlived a journal that was wiped. A journal that has a log
-// keeps the history and the genesis it has, and one whose host.json is gone is refused, because a
-// history invented for it would be one its peers have never heard of.
-func (h *Server) nextMeta(empty bool) (meta, error) {
-	saved, hasMeta, err := readMeta(h.opts.JournalDir)
+// A fresh directory (no snapshots and no tick-0 halt record) gets a new history and genesis, even
+// if an older host.json outlived wiped snapshots. A directory with snapshots keeps its history
+// and genesis, and refuses to start if host.json is missing.
+func (h *Server) nextMeta(fresh bool) (meta, error) {
+	saved, hasMeta, err := readMeta(h.opts.SnapshotDir)
 	if err != nil {
 		return meta{}, err
 	}
 
-	// The stream epoch only ever grows, across wipes too: a client that kept one compares it. So
-	// do the sequence space numbers, which cost nothing to keep.
+	// StreamEpoch and NextSpace only ever grow, even across wipes.
 	next := meta{StreamEpoch: nextStreamEpoch(saved.StreamEpoch, time.Now()), NextSpace: saved.NextSpace}
 	configured := h.opts.Genesis
 
 	switch {
-	case empty:
+	case fresh:
 		if next.History, err = newHistory(); err != nil {
 			return meta{}, err
 		}
@@ -140,12 +214,12 @@ func (h *Server) nextMeta(empty bool) (meta, error) {
 		next.Genesis = genesis.UnixNano()
 	case !hasMeta:
 		return meta{}, fmt.Errorf("%w (%s): restore the file, or start the shard on an empty directory",
-			errNoMeta, h.opts.JournalDir)
+			errNoMeta, h.opts.SnapshotDir)
 	case !configured.IsZero() && configured.UnixNano() != saved.Genesis:
 		return meta{}, fmt.Errorf(
-			"host: the journal in %s was started with genesis %s and the configuration says %s: "+
-				"a journal has one genesis for its whole life",
-			h.opts.JournalDir, time.Unix(0, saved.Genesis).UTC().Format(time.RFC3339Nano),
+			"host: the snapshot directory %s was started with genesis %s and the configuration says %s: "+
+				"a snapshot history has one genesis for its whole life",
+			h.opts.SnapshotDir, time.Unix(0, saved.Genesis).UTC().Format(time.RFC3339Nano),
 			configured.UTC().Format(time.RFC3339Nano),
 		)
 	default:
@@ -155,103 +229,168 @@ func (h *Server) nextMeta(empty bool) (meta, error) {
 	return next, nil
 }
 
-// recover opens the journal and recovers the shard from it.
-func (h *Server) recover(worldOpts world.Options) error {
-	var err error
-
-	if h.simVersion, err = simVersion(&h.opts, h.world); err != nil {
-		return err
-	}
-
-	storage := h.storage
-
-	// What the session service remembered when the process before this one died is in the
-	// journal: with the snapshot the recovery starts from, and in the replies of the ticks it runs
-	// again. The recovery rebuilds it here, before there is a session service to give it to.
+// recover loads the latest valid snapshot (if any), restores session.Memory and world state,
+// re-applies the new stream epoch, and checks halt.json for crash-loop protection and input
+// poisoning.
+func (h *Server) recover(hasSnapshots bool, streamEpoch uint64) error {
 	h.memory = session.NewMemory(h.opts.Sessions.DedupeWindow)
 
-	h.journal, err = journal.Open(storage, journal.Options{
-		Catalog:       h.catalog,
-		Lock:          h.opts.Lock,
-		World:         worldOpts,
-		ModuleConfig:  h.opts.moduleConfig(),
-		SimVersion:    h.simVersion,
-		SnapshotEvery: h.opts.SnapshotEvery,
-		KeepSnapshots: h.opts.KeepSnapshots,
-		Sync:          h.opts.Sync,
-		SnapshotExtra: h.memory.AppendSnapshot,
-		OnRecoveredSnapshot: func(tick world.TickNum, section []byte) {
-			if err := h.memory.Restore(section); err != nil {
-				// The memory is empty then, and Replay leaves it so, which is safe: every client is
-				// told that its sequence space is gone.
-				h.log.Error().Err(err).Uint64("tick", uint64(tick)).
-					Msg("the snapshot's memory of the sessions' commands could not be read: it starts empty")
-			}
-		},
-		OnRecoveredTick: h.memory.Replay,
-		OnDurable:       h.wakeDurable,
-		OnAbort: func(tick world.TickNum, err error) {
-			h.metrics.tickAborts.Add(context.Background(), 1)
-			h.log.Error().Err(err).Uint64("tick", uint64(tick)).Msg("a tick aborted: a system panicked")
-		},
-		OnError: func(err error) {
-			h.log.Error().Err(err).Msg("the journal reported an error")
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("host: open the journal: %w", err)
+	var snapTick world.TickNum
+
+	if hasSnapshots {
+		var err error
+		if snapTick, err = h.loadSnapshot(streamEpoch); err != nil {
+			return err
+		}
+	} else {
+		h.recovery = Recovery{Fresh: true}
 	}
 
-	// The journal owns the storage from here, and closes it.
-	h.storage = nil
+	return h.checkHaltRecord(snapTick)
+}
 
-	if h.recovery, err = h.journal.Recover(h.world); err != nil {
-		if refused, ok := errors.AsType[*journal.SimVersionError](err); ok {
-			return h.refuseHistory(refused)
+func (h *Server) loadSnapshot(streamEpoch uint64) (world.TickNum, error) {
+	file, err := snapshot.Latest(h.opts.SnapshotDir)
+	if err != nil {
+		return 0, fmt.Errorf("host: read latest snapshot: %w", err)
+	}
+
+	var decodeOpts []snapshot.Option
+	if h.opts.AllowNewerSnapshot {
+		decodeOpts = append(decodeOpts, snapshot.AllowNewer())
+	}
+
+	snap, err := snapshot.Decode(file.Data, h.catalog, decodeOpts...)
+	if err != nil {
+		return 0, fmt.Errorf("host: decode snapshot at tick %d: %w", file.Tick, err)
+	}
+
+	if mem := snap.SessionMemory(); len(mem) > 0 {
+		if err := h.memory.Restore(mem); err != nil {
+			// Empty memory is safe: every returning client learns its sequence space is gone.
+			h.log.Error().Err(err).Uint64("tick", uint64(snap.Tick())).
+				Msg("the snapshot's memory of the sessions' commands could not be read: it starts empty")
+		}
+	}
+
+	if err := h.world.Load(snap); err != nil {
+		return 0, fmt.Errorf("host: load snapshot at tick %d: %w", snap.Tick(), err)
+	}
+
+	// World.Load restores the snapshot's stream epoch; bump back to this boot's new stream epoch
+	// so post-restore durable posts mint IDs in the new epoch while restored pending entries keep
+	// their original IDs.
+	h.world.SetStreamEpoch(streamEpoch)
+
+	snapTick := snap.Tick()
+	h.recovery = Recovery{
+		Fresh:            false,
+		Tick:             snapTick,
+		Snapshot:         snapTick,
+		SameSchema:       snap.SameSchema(),
+		Newer:            snap.Newer(),
+		SkippedSnapshots: file.Skipped,
+	}
+
+	return snapTick, nil
+}
+
+func (h *Server) checkHaltRecord(snapTick world.TickNum) error {
+	haltRec, hasHalt, err := snapshot.CheckHalt(h.opts.SnapshotDir, snapTick, h.opts.MaxHaltsPerSnapshot)
+	if err != nil {
+		if errors.Is(err, snapshot.ErrCrashLoop) {
+			h.metrics.halts.Add(context.Background(), 1, h.metrics.haltCrashLoop)
+			h.log.Error().Err(err).
+				Uint64("snapshot_tick", uint64(haltRec.SnapshotTick)).
+				Uint64("fatal_tick", uint64(haltRec.FatalTick)).
+				Int("halt_count", haltRec.HaltCount).
+				Msg("the shard refused to start: crash-loop breaker tripped")
 		}
 
-		return fmt.Errorf("host: recover the shard from the journal: %w", err)
+		return fmt.Errorf("host: check halt record: %w", err)
 	}
 
-	h.logRecovery()
+	if hasHalt {
+		rec := haltRec
+		h.recovery.Halt = &rec
 
-	if h.driver, err = journal.NewDriver(h.journal, h.world); err != nil {
-		return fmt.Errorf("host: drive the shard: %w", err)
-	}
+		for _, cmd := range rec.CommandSeqs {
+			h.memory.Poison(cmd.Identity, cmd.Space, cmd.Seq)
+		}
 
-	if h.builder, err = worldsync.NewBuilder(h.world, h.catalog); err != nil {
-		return fmt.Errorf("host: build the replication of the shard: %w", err)
+		h.poisoned = rec.LinkMsgIDs
 	}
 
 	return nil
 }
 
-// refuseHistory is the error of a start on a journal whose history after its last snapshot
-// another simulation version logged: another build, or this one under another configuration (its
-// module configuration or outbox limits). It says how to go on: recover with that build and
-// configuration, which a clean stop then checkpoints, and start this one; and, only when that
-// build is gone, pin this one to the logged version, which is safe for that build itself or one
-// whose simulation is unchanged, under the configuration that logged the history.
-func (h *Server) refuseHistory(refused *journal.SimVersionError) error {
-	pin := "the build that logged it did not record its simulation version, and no version can be pinned to it"
-	if refused.Logged != [32]byte{} {
-		pin = fmt.Sprintf("as a last resort, when that build is gone, start this one with WORLD_SIM_VERSION=%x, "+
-			"the version that logged it, and the configuration that logged it: this build then replays that "+
-			"history as its own, which is sound only if it is that build, or a build whose simulation is "+
-			"unchanged from it (the same systems computing the same results); any other build, or other "+
-			"outbox limits, serves outcomes the logged ones never had", refused.Logged)
+// openWriter starts the async snapshot writer (wrapped with gatedWriter when BeforeSnapshotWrite
+// is configured by tests).
+func (h *Server) openWriter() error {
+	h.snapshots = newSnapshotTracker()
+	h.durableTick.Store(uint64(h.recovery.Snapshot))
+
+	inner, err := snapshot.NewWriter(snapshot.WriterOptions{
+		Dir:     h.opts.SnapshotDir,
+		Retain:  h.opts.KeepSnapshots,
+		Durable: h.onSnapshotDurable,
+		Failed:  h.onSnapshotFailed,
+	})
+	if err != nil {
+		return fmt.Errorf("host: start snapshot writer: %w", err)
 	}
 
-	return fmt.Errorf(
-		"host: the journal in %s holds ticks another build of the game, or this build under another "+
-			"configuration, logged after its last snapshot, which only that build and configuration may replay. "+
-			"Recover with them: start that build on the directory and stop it with SIGINT or SIGTERM, which "+
-			"writes a snapshot; then upgrade, starting this one. Otherwise, %s: %w",
-		h.opts.JournalDir, pin, refused)
+	if h.opts.BeforeSnapshotWrite != nil {
+		h.writer = newGatedWriter(inner, h.opts.BeforeSnapshotWrite, h.onSnapshotFailed)
+	} else {
+		h.writer = inner
+	}
+
+	return nil
 }
 
-// logRecovery reports what the journal found: an operator reads a start that lost or reran
-// something here.
+func (h *Server) onSnapshotDurable(through world.TickNum) {
+	if meta, ok := h.snapshots.durable(through); ok {
+		ctx := context.Background()
+		h.metrics.snapshotTime.Record(ctx, time.Since(meta.submittedAt).Seconds())
+		h.metrics.snapshotSize.Record(ctx, meta.size)
+	}
+
+	for {
+		cur := h.durableTick.Load()
+		if uint64(through) <= cur {
+			break
+		}
+
+		if h.durableTick.CompareAndSwap(cur, uint64(through)) {
+			break
+		}
+	}
+
+	h.wakeLoop()
+}
+
+func (h *Server) onSnapshotFailed(err error) {
+	h.log.Error().Err(err).Msg("the snapshot writer failed")
+
+	h.writerErrMu.Lock()
+	if h.writerErr == nil {
+		h.writerErr = err
+	}
+	h.writerErrMu.Unlock()
+
+	h.wakeLoop()
+}
+
+func (h *Server) writerError() error {
+	h.writerErrMu.Lock()
+	err := h.writerErr
+	h.writerErrMu.Unlock()
+
+	return err
+}
+
+// logRecovery reports what boot found in the snapshot directory.
 func (h *Server) logRecovery() {
 	rec := &h.recovery
 
@@ -259,41 +398,32 @@ func (h *Server) logRecovery() {
 		Bool("fresh", rec.Fresh).
 		Uint64("tick", uint64(rec.Tick)).
 		Uint64("snapshot", uint64(rec.Snapshot)).
-		Int("replayed", rec.Replayed).
-		Int("verified", rec.Verified).
-		Int("reconstructed", rec.Reconstructed).
-		Int("unverified", rec.Unverified).
-		Bool("rerun", rec.Rerun).
-		Int("torn_bytes", rec.TornBytes).
-		Bool("migrated", rec.Migrated).
-		Hex("sim_version", h.simVersion[:]).
-		Hex("snapshot_sim_version", rec.SnapshotVersion[:]).
+		Bool("same_schema", rec.SameSchema).
+		Bool("newer_snapshot", rec.Newer).
 		Int("skipped_snapshots", len(rec.SkippedSnapshots)).
 		Int("remembered_identities", h.memory.Identities()).
 		Uint64("history", h.meta.History).
 		Uint64("stream_epoch", h.meta.StreamEpoch).
 		Time("genesis", time.Unix(0, h.meta.Genesis).UTC()).
-		Msg("the shard was recovered from its journal")
+		Msg("the shard was recovered from snapshots")
 
 	for _, skipped := range rec.SkippedSnapshots {
-		h.log.Warn().Err(skipped.Err).Uint64("tick", uint64(skipped.Tick)).Msg("a snapshot could not be used")
-	}
-
-	if rec.Unverified > 0 {
-		h.log.Warn().Int("ticks", rec.Unverified).
-			Msg("ticks written by another build were replayed without checking their digests")
+		h.log.Warn().Err(skipped).Msg("a corrupt snapshot was skipped")
 	}
 
 	if rec.Halt != nil {
-		// The tick that could not run is skipped, with its inputs: the shard goes on from the tick
-		// before it.
-		h.metrics.halts.Add(context.Background(), 1, h.metrics.haltRecovery)
-		h.log.Error().Uint64("tick", uint64(rec.Halt.Tick)).Int("inputs", len(rec.Halt.Inputs)).
-			Msg("the last tick in the journal aborted twice: its inputs are dropped and the shard goes on")
+		h.log.Warn().
+			Uint64("snapshot_tick", uint64(rec.Halt.SnapshotTick)).
+			Uint64("fatal_tick", uint64(rec.Halt.FatalTick)).
+			Int("halt_count", rec.Halt.HaltCount).
+			Int("poisoned_commands", len(rec.Halt.CommandSeqs)).
+			Int("poisoned_link_messages", len(rec.Halt.LinkMsgIDs)).
+			Str("phase", rec.Halt.Phase).
+			Msg("recovering after a panic: poisoning fatal inputs from halt.json")
 	}
 }
 
-// openAuth resolves the player identity provider before the journal is touched.
+// openAuth resolves the player identity provider before the snapshot directory is touched.
 // Only a provider constructed here belongs to this server.
 func (h *Server) openAuth() error {
 	if h.opts.Authenticator != nil {
@@ -336,7 +466,7 @@ func (h *Server) openSessions() error {
 	sessions.ReserveSpaces = h.reserveSpaces
 	sessions.TickRate = h.opts.TickRate
 
-	sessions.Notices = session.HasModule(h.world.Schema())
+	sessions.Notices = session.HasSignals(h.world.Schema())
 	if h.opts.Interest != nil {
 		sessions.Interest = func(world.Identity) worldsync.Interest { return h.opts.Interest(h.world) }
 	}
@@ -348,7 +478,7 @@ func (h *Server) openSessions() error {
 		return fmt.Errorf("host: %w", err)
 	}
 
-	if err := h.metrics.observe(h.opts.MeterProvider, h.sessions, h.journal); err != nil {
+	if err := h.metrics.observe(h.opts.MeterProvider, h.sessions); err != nil {
 		return err
 	}
 
@@ -367,24 +497,19 @@ func (h *Server) openSessions() error {
 // records in host.json that they are taken, durably, and only then returns them. A number a
 // client was told is therefore never handed out again, whenever the process dies. The session
 // service calls it from a handler's goroutine, never from the tick loop.
-//
-// The block starts at from when the file's record is below it: from is above every number the
-// recovered memory holds, and a file that an older build rewrote, or that was put back from a
-// copy, may say less than the journal does.
 func (h *Server) reserveSpaces(from uint32) (uint32, uint32, error) {
 	h.spaceMu.Lock()
 	defer h.spaceMu.Unlock()
 
 	first := max(h.nextSpace, uint64(from), 1)
 	if first+spaceBlock > session.MaxSpace+1 {
-		return 0, 0, errors.New("host: the journal has handed out every sequence space number there is")
+		return 0, 0, errors.New("host: the shard has handed out every sequence space number there is")
 	}
 
-	// Everything else in the file is what this start wrote, and never changes while it runs.
 	next := h.meta
 	next.NextSpace = first + spaceBlock
 
-	if err := writeMeta(h.opts.JournalDir, next); err != nil {
+	if err := writeMeta(h.opts.SnapshotDir, next); err != nil {
 		return 0, 0, err
 	}
 
@@ -394,9 +519,7 @@ func (h *Server) reserveSpaces(from uint32) (uint32, uint32, error) {
 }
 
 // rpcTelemetry returns the interceptor that records the RPCs' spans and metrics, with the host's
-// providers. The peer's address and port stay out of them, which is the interceptor's default: a
-// shard's clients come and go, and a metric series for each of their ports would be a series for
-// every connection there has been.
+// providers.
 func (h *Server) rpcTelemetry() (connect.Interceptor, error) {
 	var options []otelconnect.Option
 
@@ -423,6 +546,7 @@ func (h *Server) listen() error {
 	}
 
 	h.listener = listener
+	h.addr = listener.Addr()
 
 	return h.listenManagement()
 }

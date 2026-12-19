@@ -3,7 +3,9 @@ package hosttest_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -17,7 +19,6 @@ import (
 
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/intershard"
-	"github.com/argus-labs/world-engine/world/journal"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/wire"
 )
@@ -28,11 +29,11 @@ import (
 
 // The events a shard reports.
 const (
-	// evRecovered: the links have recovered. The report holds the state the journal gave back.
+	// evRecovered: the links have recovered. The report holds the state the snapshot gave back.
 	evRecovered = "recovered"
 	// evStatus: a tick has committed.
 	evStatus = "status"
-	// evStalled: the journal's storage hangs from now on, on the way to a lost-* kill point.
+	// evStalled: the snapshot writer hangs from now on, on the way to a lost-* kill point.
 	evStalled = "stalled"
 	// evKill: the process is about to kill itself at Point.
 	evKill = "kill"
@@ -93,8 +94,8 @@ func reportLedger(l *Ledger) ledgerReport {
 		First: l.First, Refused: l.Refused,
 	}
 
-	for from, tally := range l.Got.All() {
-		out.GotList = append(out.GotList, gotReport{From: from, Tally: reportTally(tally)})
+	for _, from := range slices.Sorted(maps.Keys(l.Got)) {
+		out.GotList = append(out.GotList, gotReport{From: from, Tally: reportTally(l.Got[from])})
 	}
 
 	return out
@@ -147,7 +148,6 @@ type linkReport struct {
 	Unroutable    uint64 `json:"unroutable"`
 	Parked        int    `json:"parked"`
 	Dropped       uint64 `json:"dropped"`
-	AcksAdmitted  uint64 `json:"acks_admitted"`
 	AcksCommitted uint64 `json:"acks_committed"`
 	Received      uint64 `json:"received"`
 	Admitted      uint64 `json:"admitted"`
@@ -166,8 +166,8 @@ func reportLink(s intershard.Stats) linkReport {
 		OutboxDepth: s.OutboxDepth, OutboxOldest: uint64(s.OutboxOldest),
 		Posted: s.Posted, Released: s.Released, Published: s.Published, Republished: s.Republished,
 		PublishErrors: s.PublishErrors, Unroutable: s.Unroutable, Parked: s.Parked, Dropped: s.Dropped,
-		AcksAdmitted: s.AcksAdmitted, AcksCommitted: s.AcksCommitted,
-		Received: s.Received, Admitted: s.Admitted, Applied: s.Applied, Duplicates: s.Duplicates,
+		AcksCommitted: s.AcksCommitted,
+		Received:      s.Received, Admitted: s.Admitted, Applied: s.Applied, Duplicates: s.Duplicates,
 		DeadLetters: s.DeadLetters, RepliesNotOK: s.RepliesNotOK, Stale: s.Stale,
 		BrokerAcks: s.BrokerAcks, Sessions: s.Sessions, Queued: s.Queued,
 	}
@@ -179,8 +179,8 @@ type report struct {
 	// Tick is the shard's last committed tick, and Durable the last one the host reported durable.
 	Tick    uint64 `json:"tick"`
 	Durable uint64 `json:"durable"`
-	// History is the journal's history as the host gave it to the links, in decimal: it is a
-	// 64-bit number, and not every reader of JSON keeps one whole.
+	// History is the snapshot directory's history as the host gave it to the links, in decimal: it
+	// is a 64-bit number, and not every reader of JSON keeps one whole.
 	History string `json:"history,omitempty"`
 	// Outbox is how many messages the shard's outboxes hold, counted in its state.
 	Outbox int          `json:"outbox"`
@@ -192,7 +192,7 @@ type report struct {
 	Mixed uint64 `json:"mixed"`
 	// Calls counts the calls the host has made to the link in this process.
 	Calls callsReport `json:"calls"`
-	// Point is the kill point of an evKill, StalledAt the tick after which the storage hung, and
+	// Point is the kill point of an evKill, StalledAt the tick after which the writer hung, and
 	// Lost how many ticks after that one did what the kill point is named after.
 	Point     string `json:"point,omitempty"`
 	StalledAt uint64 `json:"stalled_at,omitempty"`
@@ -209,6 +209,7 @@ type callsReport struct {
 	Admit     uint64 `json:"admit"`
 	Committed uint64 `json:"committed"`
 	Durable   uint64 `json:"durable"`
+	Flush     uint64 `json:"flush"`
 	Close     uint64 `json:"close"`
 }
 
@@ -228,7 +229,7 @@ type fixture struct {
 	link    *intershard.Link
 	checker *checked
 	probe   *probe
-	// stalled makes the journal's storage hang.
+	// stalled makes the async snapshot writer hang on its next write.
 	stalled atomic.Bool
 
 	mu sync.Mutex
@@ -271,17 +272,11 @@ func newFixture(opts fixtureOptions) (*fixture, error) {
 	return f, nil
 }
 
-// limitOutbox sets the game's outbox limits on the host options. As intershard's
-// documentation shows: a message is measured as the link publishes it, envelope and header, and
-// the largest the shard may post is the broker's default max_payload, unless the environment
-// (WORLD_OUTBOX_MESSAGE_BYTES) says otherwise. A post the broker would refuse is then refused
-// by Post.To in the tick that posts it. The host's replay mode needs the same limits as the
-// shard it replays: they are part of the config hash it checks the journal with.
-func limitOutbox(o *server.Options, addr world.Address) {
-	o.Outbox.Size = intershard.Sizer(addr, o.Lock, o.Codecs...)
-
+// limitOutbox sets the game's outbox message-byte limit on the host options unless the environment
+// (WORLD_OUTBOX_MESSAGE_BYTES) already configured one.
+func limitOutbox(o *server.Options) {
 	if o.Outbox.MessageBytes == 0 {
-		o.Outbox.MessageBytes = intershard.DefaultMaxPayload
+		o.Outbox.MessageBytes = intershard.MaxMessageBytes(intershard.DefaultMaxPayload)
 	}
 }
 
@@ -311,12 +306,17 @@ func (f *fixture) links() []server.Link {
 	return []server.Link{f.checker, f.probe}
 }
 
-// wrapStorage is the fixture's server.Options.WrapStorage.
-func (f *fixture) wrapStorage(inner journal.Storage) journal.Storage {
-	return &stallingStorage{Storage: inner, stalled: &f.stalled}
+// beforeSnapshotWrite is the fixture's server.Options.BeforeSnapshotWrite: once stalled is set, it
+// hangs forever as a stuck disk would, so no later snapshot reaches disk.
+func (f *fixture) beforeSnapshotWrite(_ world.TickNum, _ []byte) error {
+	if f.stalled.Load() {
+		select {}
+	}
+
+	return nil
 }
 
-// setRate asks for a posting rate. The probe admits it as a signal until the state has it.
+// setRate asks for a posting rate. The probe admits it as an input until the state has it.
 func (f *fixture) setRate(rate Rate) {
 	f.mu.Lock()
 	f.rate = &rate
@@ -406,7 +406,7 @@ func (f *fixture) snapshot(ev string) report {
 		r.History = strconv.FormatUint(c.history, 10)
 	}
 
-	if ledger, ok := world.GetSingleton[Ledger](c.shard); ok {
+	if ledger, ok := readLedger(c.shard); ok {
 		r.Ledger = reportLedger(&ledger)
 	}
 
@@ -450,9 +450,9 @@ type tickCount struct {
 // What it checks: Recovered comes first and once, with a history that is not zero and a durable
 // tick the shard has reached; then Admit and Committed alternate, one tick apart; Committed
 // brings exactly the replies to the inputs the link's Admit appended, in order, all ok; Durable
-// comes between ticks, never goes back and never passes the last committed tick; Close comes
-// once, last, after a Durable that covered the last tick; and no two calls run at once. It also
-// holds the link to what DESIGN.md calls S1: what a tick posted is handed to a publisher only
+// comes between ticks, never goes back and never passes the last committed tick; Flush and Close
+// come once, last, after a Durable that covered the last tick; and no two calls run at once. It
+// also holds the link to what DESIGN.md calls S1: what a tick posted is handed to a publisher only
 // once the host has reported the tick durable.
 type checked struct {
 	f     *fixture
@@ -474,11 +474,14 @@ type checked struct {
 	// link's inputs in it are messages from the other shard.
 	want     []expected
 	commands int
+	// hadAcks is true when Committed returned broker-confirmed outbox IDs in this tick; probe's
+	// Committed runs right after the host calls World.AckOutbox and checks pointAcked.
+	hadAcks bool
 	// posted lists the ticks whose posts wait for durability, and applied the ticks that took
 	// inbound messages and whose durability the link has not been told.
 	posted  []tickCount
 	applied []world.TickNum
-	// stalledAt is the tick after which the journal's storage hangs, on the way to a lost-* point,
+	// stalledAt is the tick after which the snapshot writer hangs, on the way to a lost-* point,
 	// and lostTicks how many ticks since then did what the point is named after.
 	stalledAt world.TickNum
 	lostTicks uint64
@@ -501,7 +504,7 @@ func (c *checked) enter(call string) func() {
 	return func() { c.busy.Add(-1) }
 }
 
-func (c *checked) Recovered(shard *world.World, history uint64, durable world.TickNum) error {
+func (c *checked) Recovered(shard *world.World, history uint64, durable world.TickNum, poisoned []string) error {
 	defer c.enter("Recovered")()
 
 	c.calls.Recovered++
@@ -521,7 +524,7 @@ func (c *checked) Recovered(shard *world.World, history uint64, durable world.Ti
 	c.shard, c.history = shard, history
 	c.tick, c.durable = shard.TickNum(), durable
 
-	if err := c.inner.Recovered(shard, history, durable); err != nil {
+	if err := c.inner.Recovered(shard, history, durable, poisoned); err != nil {
 		return err
 	}
 
@@ -553,7 +556,7 @@ func (c *checked) Recovered(shard *world.World, history uint64, durable world.Ti
 	return nil
 }
 
-func (c *checked) Admit(dst []world.Input) []world.Input {
+func (c *checked) Admit(dst []world.InputItem) ([]world.InputItem, []string) {
 	defer c.enter("Admit")()
 
 	c.calls.Admit++
@@ -564,14 +567,13 @@ func (c *checked) Admit(dst []world.Input) []world.Input {
 
 	c.phase = phaseAdmitted
 
-	// The broker has a message and no tick has been told: the acknowledgement is what this Admit
-	// would add.
-	if stats := c.inner.Stats(); stats.Published > stats.AcksAdmitted {
+	// The broker has accepted a message whose outbox ack has not been committed yet.
+	if stats := c.inner.Stats(); stats.Published > stats.AcksCommitted {
 		c.f.reached(pointPublished)
 	}
 
 	before := len(dst)
-	dst = c.inner.Admit(dst)
+	dst, msgIDs := c.inner.Admit(dst)
 
 	c.want, c.commands = c.want[:0], 0
 
@@ -580,8 +582,7 @@ func (c *checked) Admit(dst []world.Input) []world.Input {
 		c.want = append(c.want, expected{seq: in.Seq, sender: in.Sender})
 
 		switch in.Body.(type) {
-		case *world.OutboxAck, *intershard.Arrived:
-		default:
+		case *East, *West, East, West:
 			c.commands++
 		}
 	}
@@ -590,10 +591,10 @@ func (c *checked) Admit(dst []world.Input) []world.Input {
 		c.mixed++
 	}
 
-	return dst
+	return dst, msgIDs
 }
 
-func (c *checked) Committed(res *world.TickResult, replies []world.Reply) {
+func (c *checked) Committed(res *world.TickResult, replies []world.Reply) []world.OutboxID {
 	defer c.enter("Committed")()
 
 	c.calls.Committed++
@@ -614,9 +615,10 @@ func (c *checked) Committed(res *world.TickResult, replies []world.Reply) {
 	c.checkReplies(res.Tick, replies)
 
 	// Read before the link has them: they are the host's, and valid during the call.
-	posted, acked := len(res.Changes.Outbox), len(res.Changes.OutboxAcked)
+	posted := len(res.Changes.DurableOutbox)
 
-	c.inner.Committed(res, replies)
+	acked := c.inner.Committed(res, replies)
+	c.hadAcks = len(acked) > 0
 
 	if posted > 0 {
 		c.posted = append(c.posted, tickCount{tick: res.Tick, count: uint64(posted)})
@@ -632,15 +634,13 @@ func (c *checked) Committed(res *world.TickResult, replies []world.Reply) {
 		c.f.reached(pointPosted)
 	}
 
-	if acked > 0 {
-		c.f.reached(pointAcked)
-	}
-
 	if c.commands > 0 {
 		c.f.reached(pointApplied)
 	}
 
 	c.lost(res.Tick, posted > 0, c.commands > 0)
+
+	return acked
 }
 
 // checkReplies holds the replies the host handed over to the inputs the link appended.
@@ -667,13 +667,13 @@ func (c *checked) checkReplies(tick world.TickNum, replies []world.Reply) {
 }
 
 // lostTicksBeforeKill is how many ticks must do what a lost-* kill point is named after, with the
-// journal's storage hung, before the process dies. It is many, so that a host that called such a
+// snapshot writer hung, before the process dies. It is many, so that a host that called such a
 // tick durable, or a link that let one of its messages or acknowledgements out, has every chance
-// to: the host looks at the journal's watermark at the boundary of each of those ticks.
+// to: the host checks the writer's durable watermark at the boundary of each of those ticks.
 const lostTicksBeforeKill = 40
 
-// lost is the steps of the lost-* kill points: the journal's storage hangs; then ticks that the
-// log therefore cannot hold do what the point is named after; then the process dies.
+// lost is the steps of the lost-* kill points: the snapshot writer hangs; then ticks that no
+// snapshot therefore holds do what the point is named after; then the process dies.
 func (c *checked) lost(tick world.TickNum, posted, applied bool) {
 	lostPosted, lostApplied := c.f.armed(pointLostPosted), c.f.armed(pointLostApplied)
 	if !lostPosted && !lostApplied {
@@ -687,7 +687,7 @@ func (c *checked) lost(tick world.TickNum, posted, applied bool) {
 		c.f.mu.Unlock()
 
 		if begin {
-			// The record of every tick after this one is handed to the storage after it has hung.
+			// Every snapshot submitted from this tick on hangs inside BeforeSnapshotWrite.
 			c.f.stalled.Store(true)
 			c.stalledAt = tick
 
@@ -786,6 +786,22 @@ func (c *checked) Parked() []server.ParkedDestination { return c.inner.Parked() 
 func (c *checked) Retry(to world.Address) error       { return c.inner.Retry(to) }
 func (c *checked) Drop(to world.Address) error        { return c.inner.Drop(to) }
 
+func (c *checked) Flush(ctx context.Context) error {
+	defer c.enter("Flush")()
+
+	c.calls.Flush++
+
+	if c.phase != phaseBetween {
+		c.f.violatef("Flush was called in phase %d", c.phase)
+	}
+
+	if c.durable != c.tick {
+		c.f.violatef("Flush: the last Durable covered tick %d, and the shard is at tick %d", c.durable, c.tick)
+	}
+
+	return c.inner.Flush(ctx)
+}
+
 func (c *checked) Close(ctx context.Context) error {
 	defer c.enter("Close")()
 
@@ -811,11 +827,10 @@ func (c *checked) Close(ctx context.Context) error {
 // statusEvery is how many ticks may pass without a status report when nothing has changed.
 const statusEvery = 8
 
-// probe is the second link of a shard. It admits a Probe signal in every tick through one value
-// it uses again, as a link may: a host that kept an input past its tick, or a journal that read
-// one late, would find another tick's number in it, and the game's tally of the signals would
-// show it, in the live run or in a replay. It carries the test's orders to the game as signals,
-// and it reports the shard's state after every tick.
+// probe is the second link of a shard. It admits a Probe input in every tick through one value
+// it uses again, as a link may: a host that kept an input past its tick would find another tick's
+// number in it, and the game's tally of the inputs would show it. It carries the test's orders to
+// the game as inputs, and it reports the shard's state after every tick.
 type probe struct {
 	f     *fixture
 	shard *world.World
@@ -846,10 +861,10 @@ type statusKey struct {
 
 var _ server.Link = (*probe)(nil)
 
-func (p *probe) Recovered(shard *world.World, _ uint64, _ world.TickNum) error {
+func (p *probe) Recovered(shard *world.World, _ uint64, _ world.TickNum, _ []string) error {
 	p.shard = shard
 
-	if ledger, ok := world.GetSingleton[Ledger](shard); ok {
+	if ledger, ok := readLedger(shard); ok {
 		p.n = ledger.Probes.Last
 		p.current = Rate{Min: ledger.Min, Max: ledger.Max}
 	}
@@ -859,24 +874,24 @@ func (p *probe) Recovered(shard *world.World, _ uint64, _ world.TickNum) error {
 	return nil
 }
 
-func (p *probe) Admit(dst []world.Input) []world.Input {
+func (p *probe) Admit(dst []world.InputItem) ([]world.InputItem, []string) {
 	p.n++
 	p.body = Probe{N: p.n, Salt: p.salt}
 	p.admitted = 1
 
-	dst = append(dst, world.Input{Sender: world.HostIdentity, Seq: p.n, Body: &p.body})
+	dst = append(dst, world.InputItem{Sender: world.HostIdentity, Seq: p.n, Body: &p.body})
 
 	if want, ok := p.f.wantedRate(); ok && want != p.current {
 		p.rate = want
 		p.admitted++
 
-		dst = append(dst, world.Input{Sender: world.HostIdentity, Seq: p.n, Body: &p.rate})
+		dst = append(dst, world.InputItem{Sender: world.HostIdentity, Seq: p.n, Body: &p.rate})
 	}
 
-	return dst
+	return dst, nil
 }
 
-func (p *probe) Committed(res *world.TickResult, replies []world.Reply) {
+func (p *probe) Committed(res *world.TickResult, replies []world.Reply) []world.OutboxID {
 	if len(replies) != p.admitted {
 		p.f.violatef("Committed(%d) brought the probe %d replies for its %d inputs",
 			res.Tick, len(replies), p.admitted)
@@ -887,6 +902,13 @@ func (p *probe) Committed(res *world.TickResult, replies []world.Reply) {
 			p.f.violatef("Committed(%d): the probe's reply %d is to input %d of %q, %s: %s",
 				res.Tick, i, reply.Seq, reply.Sender, reply.Code, reply.Message)
 		}
+	}
+
+	// The host has already called World.AckOutbox for the intershard link's returned IDs in this
+	// tick, and has not yet submitted a snapshot covering the ack: W2 kill point.
+	if p.f.checker.hadAcks {
+		p.f.checker.hadAcks = false
+		p.f.reached(pointAcked)
 	}
 
 	// The tick has returned, so the values are the probe's again. Whoever reads them from here on
@@ -907,49 +929,17 @@ func (p *probe) Committed(res *world.TickResult, replies []world.Reply) {
 
 		p.f.emit(r)
 	}
+
+	return nil
 }
 
 func (p *probe) Durable(world.TickNum) {}
+
+func (p *probe) Flush(context.Context) error { return nil }
 
 func (p *probe) Close(context.Context) error {
 	// The link before this one is closed: the report is of the shard as the process leaves it.
 	p.f.emit(p.f.snapshot(evClosed))
 
 	return nil
-}
-
-// -------------------------------------------------------------------------------------------------
-// Storage that can hang
-// -------------------------------------------------------------------------------------------------
-
-// stallingStorage is a journal storage that hangs once it is told to, as a disk that stopped
-// answering would: what the journal's writer hands it from then on never reaches the log.
-type stallingStorage struct {
-	journal.Storage
-
-	stalled *atomic.Bool
-}
-
-func (s *stallingStorage) hang() {
-	if s.stalled.Load() {
-		select {}
-	}
-}
-
-func (s *stallingStorage) AppendSegment(ctx context.Context, id uint64, data []byte) error {
-	s.hang()
-
-	return s.Storage.AppendSegment(ctx, id, data)
-}
-
-func (s *stallingStorage) SyncSegment(ctx context.Context, id uint64) error {
-	s.hang()
-
-	return s.Storage.SyncSegment(ctx, id)
-}
-
-func (s *stallingStorage) WriteSnapshot(ctx context.Context, tick uint64, data []byte) error {
-	s.hang()
-
-	return s.Storage.WriteSnapshot(ctx, tick, data)
 }

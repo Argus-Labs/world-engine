@@ -7,11 +7,11 @@ import (
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// Define captures deployment settings for one generated game. Only stage
-// order is needed to inspect the schedule in memory. The server applies the
-// deployment clock and opens the journal when it runs.
+// Define captures deployment settings for one generated game. The returned [world.Definition] can
+// be opened in memory by tests via [world.NewDefinition] or executed as a server process via
+// [world.Main].
 func Define(
-	mods []world.ModuleDef, lock string, codecs []wire.Generated, configure ...func(*Options),
+	factory world.Factory, lock string, codecs []wire.Generated, configure ...func(*Options),
 ) world.Definition {
 	opts := FromEnv()
 	opts.Lock, opts.Codecs = lock, slices.Clone(codecs)
@@ -20,11 +20,11 @@ func Define(
 		apply(&opts)
 	}
 
-	opts.Stages = slices.Clone(opts.Stages)
-
-	return world.Define(world.Options{Stages: opts.Stages}, mods, func(all ...world.ModuleDef) {
-		Main(opts, all...)
-	}).WithRunner(func(all ...world.ModuleDef) error {
-		return Run(opts, all...)
+	return world.Define(factory, world.Options{
+		TickRate: opts.TickRate,
+		Genesis:  opts.Genesis,
+		Outbox:   opts.Outbox,
+	}, func(def world.Definition) {
+		Main(opts, def.Factory())
 	})
 }

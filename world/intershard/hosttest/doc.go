@@ -1,10 +1,10 @@
 // Package hosttest holds the tests that run the inter-shard link in the real thing: two host
-// processes, each with a file journal and an intershard.Link in server.Options.Links, one embedded NATS
-// server with JetStream, and SIGKILL.
+// processes, each with a snapshot directory and an intershard.Link in server.Options.Links, one
+// embedded NATS server with JetStream, and SIGKILL.
 //
 // Package intershard's own tests play the host themselves and model a crash inside one process. The
-// tests here start the test binary again as a shard (server.Main, as a game's main calls it), as
-// the broker, or as a replay of a journal, and kill those processes.
+// tests here start the test binary again as a shard (server.Main, as a game's main calls it) or as
+// the broker, and kill those processes.
 //
 // # The fixture
 //
@@ -12,13 +12,13 @@
 // to the other and keeps, in its state, an order-sensitive tally of what it posted and of what it
 // applied. A tick that a crash takes back takes its entries back too, so the two tallies of one
 // direction agree exactly when every message of a surviving tick was applied once, in order.
-// Both manifests include intershard.Module and session.Module, and the wire lock is built in code from
-// the schema of all of them.
+// Both factories register intershard.NewState and session.NewSignals, and the wire catalog is built
+// in code from the schema of the game.
 //
 // A shard process has two links. The first is the intershard.Link inside a wrapper that checks every
 // call the host makes against the link's contract and can kill the process at a named point. The
-// second, the probe, admits a signal of its own in every tick through one reused value, carries
-// the test's orders to the game as signals, and reports the shard's state after every tick on
+// second, the probe, admits an input of its own in every tick through one reused value, carries
+// the test's orders to the game as inputs, and reports the shard's state after every tick on
 // file descriptor 3.
 //
 // # Kill points
@@ -28,11 +28,11 @@
 //
 //	posted            W1  a tick that posted has committed; the host has not reported durability
 //	posted-durable    W1  the posting tick is durable; the link has not been told, so nothing is published
-//	lost-posted       W1  the journal's storage has hung, and forty ticks after that have posted
-//	published         W2  the broker has accepted a message; its OutboxAck has not been admitted
-//	acked             W2  the tick with an OutboxAck has committed; the host has not reported durability
+//	lost-posted       W1  the snapshot writer has hung, and forty ticks after that have posted
+//	published         W2  the broker has accepted a message; its outbox ack has not been committed
+//	acked             W2  the outbox ack has run; the snapshot covering it is not yet durable
 //	applied           W3  a tick that took inbound messages has committed; not reported durable
-//	lost-applied      W3  the storage has hung, and forty ticks after that have taken inbound messages
+//	lost-applied      W3  the snapshot writer has hung, and forty ticks after that have taken inbound messages
 //	applied-durable   W4  the applying tick is durable; the link has not been told, so no broker ack
 //	recovered             the link has just recovered, at the start of a process
 //

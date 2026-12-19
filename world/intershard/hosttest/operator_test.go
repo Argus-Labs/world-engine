@@ -9,8 +9,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world/intershard"
 	"github.com/argus-labs/world-engine/world/session"
 )
@@ -76,7 +76,7 @@ func (w *testWorld) deadLetters(s *shard) []*jetstream.RawStreamMsg {
 type operator struct {
 	t    *testing.T
 	to   string
-	link worldv2connect.LinkServiceClient
+	link worldv3connect.LinkServiceClient
 }
 
 func newOperator(t *testing.T, s *shard, to *shard, opts ...rpc.ClientOption) *operator {
@@ -93,15 +93,15 @@ func newOperator(t *testing.T, s *shard, to *shard, opts ...rpc.ClientOption) *o
 
 	return &operator{
 		t: t, to: string(to.game.address()),
-		link: worldv2connect.NewLinkServiceClient(httpClient, url, opts...),
+		link: worldv3connect.NewLinkServiceClient(httpClient, url, opts...),
 	}
 }
 
 // parked returns what the shard lists as parked.
-func (o *operator) parked() []*worldv2.ParkedDestination {
+func (o *operator) parked() []*worldv3.ParkedDestination {
 	o.t.Helper()
 
-	got, err := o.link.Parked(o.t.Context(), rpc.NewRequest(&worldv2.ParkedRequest{}))
+	got, err := o.link.Parked(o.t.Context(), rpc.NewRequest(&worldv3.ParkedRequest{}))
 	require.NoError(o.t, err)
 
 	return got.Msg.GetDestinations()
@@ -126,14 +126,13 @@ func (o *operator) waiting() bool {
 // an operator, through the link service on east's management listener:
 //
 //   - is refused without the token;
-//   - finds west parked, with the broker's reason, the refused message and what waits behind it;
+//   - finds west parked, with the broker's reason, the refused message (including Epoch) and what
+//     waits behind it;
 //   - once the stream takes the messages again, retries: they go, in order, and west applies
 //     every one exactly once;
 //   - after the stream refuses them again, drops them one by one: each is a dead letter in
 //     east's own dead-letter stream, without its body, east's outbox empties, and west applies
 //     none of them.
-//
-// Then both shards stop cleanly, and east's journal replays (review F12).
 func TestAnOperatorResolvesParkedDestinations(t *testing.T) {
 	w := newWorld(t, worldOptions{env: []string{"WORLD_MANAGEMENT_TOKEN=" + operatorToken}})
 
@@ -160,7 +159,7 @@ func TestAnOperatorResolvesParkedDestinations(t *testing.T) {
 			}
 		})))
 
-	_, err := anonymous.link.Parked(t.Context(), rpc.NewRequest(&worldv2.ParkedRequest{}))
+	_, err := anonymous.link.Parked(t.Context(), rpc.NewRequest(&worldv3.ParkedRequest{}))
 	require.Equal(t, rpc.CodeUnauthenticated, rpc.CodeOf(err), "%v", err)
 	require.Empty(t, op.parked())
 
@@ -176,6 +175,7 @@ func TestAnOperatorResolvesParkedDestinations(t *testing.T) {
 	require.Len(t, parked, 1)
 	require.Equal(t, op.to, parked[0].GetAddress())
 	require.Contains(t, parked[0].GetReason(), "maximum")
+	require.Positive(t, parked[0].GetEpoch())
 	require.Positive(t, parked[0].GetTick())
 	require.Positive(t, parked[0].GetMessages())
 	require.Positive(t, parked[0].GetBytes())
@@ -189,16 +189,16 @@ func TestAnOperatorResolvesParkedDestinations(t *testing.T) {
 	w.limitInbox(w.west, 0)
 	w.start(w.west)
 
-	_, err = anonymous.link.Retry(t.Context(), rpc.NewRequest(&worldv2.RetryRequest{Address: op.to}))
+	_, err = anonymous.link.Retry(t.Context(), rpc.NewRequest(&worldv3.RetryRequest{Address: op.to}))
 	require.Equal(t, rpc.CodeUnauthenticated, rpc.CodeOf(err), "%v", err)
 
-	_, err = op.link.Retry(t.Context(), rpc.NewRequest(&worldv2.RetryRequest{Address: op.to}))
+	_, err = op.link.Retry(t.Context(), rpc.NewRequest(&worldv3.RetryRequest{Address: op.to}))
 	require.NoError(t, err)
 
 	w.await("west to apply every letter east posted", func() bool { return matched(w.east, w.west) })
 	require.Empty(t, op.parked())
 
-	_, err = op.link.Retry(t.Context(), rpc.NewRequest(&worldv2.RetryRequest{Address: op.to}))
+	_, err = op.link.Retry(t.Context(), rpc.NewRequest(&worldv3.RetryRequest{Address: op.to}))
 	require.Equal(t, rpc.CodeNotFound, rpc.CodeOf(err), "%v", err)
 
 	sent := w.east.status().Ledger.Sent
@@ -223,7 +223,7 @@ func TestAnOperatorResolvesParkedDestinations(t *testing.T) {
 		}
 
 		if op.waiting() {
-			_, err := op.link.Drop(t.Context(), rpc.NewRequest(&worldv2.DropRequest{Address: op.to}))
+			_, err := op.link.Drop(t.Context(), rpc.NewRequest(&worldv3.DropRequest{Address: op.to}))
 			if err == nil {
 				dropped++
 			}
@@ -258,5 +258,5 @@ func TestAnOperatorResolvesParkedDestinations(t *testing.T) {
 		w.stop(s)
 	}
 
-	t.Logf("retried %d letters, dropped %d; %s", sent.Count, dropped, w.replay(w.east))
+	t.Logf("retried %d letters, dropped %d", sent.Count, dropped)
 }

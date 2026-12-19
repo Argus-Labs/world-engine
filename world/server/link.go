@@ -9,36 +9,46 @@ import (
 
 // Link connects the tick loop to something outside the shard that feeds inputs in and consumes
 // what ticks post; the inter-shard package implements it. The host calls every method from the
-// tick loop's goroutine, never concurrently. For each tick: Admit, the tick, Committed; Durable
-// whenever the journal's synced watermark has moved, at least once per tick boundary.
+// tick loop's goroutine (and sequentially after the loop stops during shutdown), never
+// concurrently. For each tick: Admit, the tick, Committed; Durable whenever a snapshot >= through
+// is fsynced on disk.
 type Link interface {
-	// Recovered is called once, after journal recovery and before the first Admit, with the
-	// world between ticks. The link reads what it needs from it (messages still in the
-	// outboxes, its own tables). history names the shard's durable history: it is the same
-	// on every restart and recovery of one journal, and another number for a journal started
-	// afresh (the host draws it at random when it starts a journal from nothing, and keeps it
-	// beside the journal). durable is the last tick known synced.
-	Recovered(sim *world.World, history uint64, durable world.TickNum) error
-	// Admit appends the inputs the link wants in the next tick to dst and returns it. They are
-	// logged with the tick like every other input.
-	Admit(dst []world.Input) []world.Input
-	// Committed reports the result of the tick that ran the inputs of the last Admit. res is
-	// valid only during the call. replies are the link's own inputs' replies, in Admit order.
-	Committed(res *world.TickResult, replies []world.Reply)
-	// Durable reports that every tick up to and including through is synced to the journal's
-	// storage: a crash from now on cannot lose it. "Appended" is not enough, and the host does not
-	// run links on a journal that does not sync, unless Options.UnsyncedEffects says to: then it is
-	// "written", which a crash of the process cannot take back and a crash of the machine can.
+	// Recovered is called once after snapshot load and before the first Admit, with the world
+	// between ticks. history names the shard's durable history (preserved across restarts of the
+	// same snapshot directory, fresh on a wiped directory). durable is the restored snapshot tick
+	// (0 on a fresh shard). poisoned lists broker message IDs from halt.json whose tick panicked;
+	// the link dead-letters and acknowledges them so they cannot crash-loop the shard.
+	Recovered(sim *world.World, history uint64, durable world.TickNum, poisoned []string) error
+
+	// Admit appends inbound host/shard inputs for the next tick to dst.
+	// Durable arrivals MUST set InputItem.Durable = true so World.Tick sets
+	// TickResult.SnapshotNeeded. msgIDs lists the broker message IDs of admitted durable messages
+	// for halt.json recording on panic.
+	Admit(dst []world.InputItem) (out []world.InputItem, msgIDs []string)
+
+	// Committed runs right after tick commit, before snapshot encode for that tick.
+	// res is valid only during the call; replies are for this link's admitted inputs in Admit
+	// order. Returns broker-confirmed durable OutboxIDs for the host to pass to
+	// sim.AckOutbox(acked...).
+	Committed(res *world.TickResult, replies []world.Reply) (acked []world.OutboxID)
+
+	// Durable fires monotonically once a snapshot >= through is fsynced on disk.
+	// Releases pending durable outbox posts <= through and acks inbound broker messages <= through.
 	Durable(through world.TickNum)
-	// Close stops the link. Called once at shutdown, after the last Durable.
+
+	// Flush drains released durable posts and inbound acks during graceful shutdown until ctx
+	// expires.
+	Flush(ctx context.Context) error
+
+	// Close tears down broker connections after Flush.
 	Close(ctx context.Context) error
 }
 
 // OperableLink is a Link that offers operators the means to act on what it waits on them for:
 // destinations it has parked, because the broker refuses their oldest message for good. The host
 // serves its operations as the protocol's LinkService, on the management listener, when a link
-// in Options.Links implements it; the inter-shard link (package intershard) does. The three methods may
-// be called from any goroutine, beside the tick loop's calls.
+// in Options.Links implements it; the inter-shard link (package intershard) does. The three
+// methods may be called from any goroutine, beside the tick loop's calls.
 type OperableLink interface {
 	Link
 	// Parked lists the destinations the link has parked, in address order.
@@ -56,9 +66,9 @@ type OperableLink interface {
 // it.
 //
 // It is an alias of an unnamed struct type, which package intershard names as well
-// (intershard.ParkedDestination): an intershard.Link is then an OperableLink without either package importing
-// the other. The two must stay the same type; intershard's tests assert that intershard.Link implements
-// OperableLink.
+// (intershard.ParkedDestination): an intershard.Link is then an OperableLink without either
+// package importing the other. The two must stay the same type; intershard's tests assert that
+// intershard.Link implements OperableLink.
 type ParkedDestination = struct {
 	// To is the destination's address.
 	To world.Address

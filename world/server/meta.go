@@ -13,35 +13,34 @@ import (
 	"github.com/goccy/go-json"
 )
 
-// metaFileName is the file beside the journal that holds what the host must remember about it
-// and the journal itself does not record.
+// metaFileName is the file in the snapshot directory that holds what the host must remember across
+// restarts and the snapshots themselves do not record.
 const metaFileName = "host.json"
 
 // metaVersion is the layout of the file.
 const metaVersion = 1
 
-// errNoMeta reports a journal that has a log and no host.json.
-var errNoMeta = errors.New("host: the journal has a log but no " + metaFileName)
+// errNoMeta reports a snapshot directory that holds snapshots and no host.json.
+var errNoMeta = errors.New("host: the snapshot directory has snapshots but no " + metaFileName)
 
 // meta is the content of host.json. The numbers are written as strings: a 64-bit number does not
-// survive the tools that read JSON numbers as floats.
+// survive tools that read JSON numbers as floats.
 type meta struct {
 	Version int `json:"version"`
-	// Genesis is the simulated time of tick 0, in Unix nanoseconds. A journal has one for its
-	// whole life.
+	// Genesis is the simulated time of tick 0, in Unix nanoseconds. A snapshot history has one for
+	// its whole life.
 	Genesis int64 `json:"genesis_unix_nano,string"`
-	// History names the journal's history to the shard's peers. It is drawn at random when the
-	// journal is started from nothing and never changes after: a journal that was wiped and
+	// History names this shard's durable history to its peers. It is drawn at random when a
+	// snapshot directory starts fresh and never changes after: a directory that was wiped and
 	// started again is another history, whose messages a peer must not take for repeats of the
 	// first one's.
 	History uint64 `json:"history,string"`
-	// StreamEpoch is the stream epoch of the newest start. Each start takes a higher one.
+	// StreamEpoch is the stream epoch of the newest start. Each start takes a higher one, used by
+	// clients to detect restarts and by outboxes to mint monotonic OutboxIDs.
 	StreamEpoch uint64 `json:"stream_epoch,string"`
 	// NextSpace is the lowest sequence space number the host has not reserved for its session
 	// service: every number below it may have been told to a client, and is never handed out
-	// again. Like the stream epoch it only grows, across wipes of the journal too. A file from
-	// before the field holds none, which reads as zero: no number was handed out that a client
-	// could come back with.
+	// again. Like the stream epoch it only grows, across wipes of the directory too.
 	NextSpace uint64 `json:"next_space,string,omitempty"`
 }
 
@@ -83,7 +82,8 @@ func readMeta(dir string) (meta, bool, error) {
 	return m, true, nil
 }
 
-// writeMeta replaces dir's host.json. After a crash a reader finds the old file or the new one.
+// writeMeta replaces dir's host.json atomically and syncs both file and directory. After a crash a
+// reader finds the old file or the new one.
 func writeMeta(dir string, m meta) error {
 	m.Version = metaVersion
 
@@ -93,7 +93,7 @@ func writeMeta(dir string, m meta) error {
 	}
 
 	path := filepath.Join(dir, metaFileName)
-	// Not ".tmp": the journal's file storage removes those when it opens the directory.
+	// Not ".tmp": snapshot.NewWriter removes leftover *.tmp files when opening the directory.
 	next := path + ".new"
 
 	if err := writeSynced(next, append(data, '\n')); err != nil {
@@ -132,7 +132,7 @@ func writeSynced(path string, data []byte) error {
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
-		return fmt.Errorf("host: sync the journal directory: %w", err)
+		return fmt.Errorf("host: sync the snapshot directory: %w", err)
 	}
 
 	err = d.Sync()
@@ -142,7 +142,7 @@ func syncDir(dir string) error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("host: sync the journal directory: %w", err)
+		return fmt.Errorf("host: sync the snapshot directory: %w", err)
 	}
 
 	return nil

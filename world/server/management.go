@@ -15,7 +15,7 @@ import (
 	"connectrpc.com/connect"
 	"connectrpc.com/validate"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world/session"
 )
 
@@ -27,8 +27,7 @@ const (
 	DefaultManagementListen = "127.0.0.1:5001"
 	// DefaultDebugStateLimit is the most one GetState may render, in bytes: 16 MiB. Rendering
 	// runs between two ticks, on the tick loop's goroutine, so the limit is also what bounds how
-	// long one request holds the loop; a state of that size takes tens of milliseconds to render,
-	// a tick interval or so. A larger state is read in parts, a few types at a time.
+	// long one request holds the loop. A larger state is read in parts, a few types at a time.
 	DefaultDebugStateLimit = 16 << 20
 )
 
@@ -106,26 +105,22 @@ func (h *Server) openManagement(interceptor connect.Interceptor) {
 
 	mux := http.NewServeMux()
 
-	// The requests are bounded like the sessions' ones. The largest, a GetState that names types,
-	// is far smaller.
 	options := []connect.HandlerOption{
 		connect.WithInterceptors(interceptor, validate.NewInterceptor()),
 		connect.WithReadMaxBytes(session.DefaultMaxMessageBytes),
 	}
 
 	if h.opts.Debug {
-		mux.Handle(worldv2connect.NewDebugServiceHandler(&debugService{host: h}, options...))
+		mux.Handle(worldv3connect.NewDebugServiceHandler(&debugService{host: h}, options...))
 	}
 
 	if links := h.opts.operable(); len(links) > 0 {
-		mux.Handle(worldv2connect.NewLinkServiceHandler(&linkService{host: h, links: links}, options...))
+		mux.Handle(worldv3connect.NewLinkServiceHandler(&linkService{host: h, links: links}, options...))
 	}
 
 	var handler http.Handler = mux
 
 	if token := []byte(h.opts.ManagementToken); len(token) > 0 {
-		// The token is checked before the request's body is read, for every service on the
-		// listener.
 		handler = authn.NewMiddleware(func(_ context.Context, req *http.Request) (any, error) {
 			got, ok := authn.BearerToken(req)
 			if !ok || subtle.ConstantTimeCompare([]byte(got), token) != 1 {
@@ -152,6 +147,7 @@ func (h *Server) listenManagement() error {
 	}
 
 	h.managementListener = listener
+	h.managementAddr = listener.Addr()
 
 	// A name such as localhost may resolve to more than the loopback interface.
 	if addr, ok := listener.Addr().(*net.TCPAddr); ok && !addr.IP.IsLoopback() && h.opts.ManagementToken == "" {
@@ -171,11 +167,7 @@ func (h *Server) listenManagement() error {
 // ManagementAddr returns the address the management listener listens on, or nil when the host
 // serves none.
 func (h *Server) ManagementAddr() net.Addr {
-	if h.managementListener == nil {
-		return nil
-	}
-
-	return h.managementListener.Addr()
+	return h.managementAddr
 }
 
 // serveManagement serves the management listener until stopManagement. A management server that
@@ -185,12 +177,14 @@ func (h *Server) serveManagement() {
 		return
 	}
 
-	h.managementDone = make(chan struct{})
+	srv, ln := h.managementServer, h.managementListener
+	done := make(chan struct{})
+	h.managementDone = done
 
 	go func() {
-		defer close(h.managementDone)
+		defer close(done)
 
-		err := h.managementServer.Serve(h.managementListener)
+		err := srv.Serve(ln)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			h.log.Error().Err(err).Msg("the management listener stopped")
 		}
@@ -198,12 +192,10 @@ func (h *Server) serveManagement() {
 }
 
 // stopManagement shuts the management server down once the tick loop has stopped, beside the rest
-// of the shutdown and taking none of its time: a request waiting for a tick boundary is answered at
-// once, with CodeUnavailable, and a connection still open after within, such as a request that
-// never finishes arriving, is closed. It returns the function that waits until the server is down.
-// Nothing about the management server fails a shutdown: a connection it had to close is logged.
+// of the shutdown and taking none of its time.
 func (h *Server) stopManagement(within time.Duration) func() {
-	if h.managementServer == nil || h.managementDone == nil {
+	srv, done := h.managementServer, h.managementDone
+	if srv == nil || done == nil {
 		return func() {}
 	}
 
@@ -215,12 +207,12 @@ func (h *Server) stopManagement(within time.Duration) func() {
 		ctx, cancel := context.WithTimeout(context.Background(), within)
 		defer cancel()
 
-		if err := h.managementServer.Shutdown(ctx); err != nil {
-			h.log.Warn().Err(errors.Join(err, h.managementServer.Close())).
+		if err := srv.Shutdown(ctx); err != nil {
+			h.log.Warn().Err(errors.Join(err, srv.Close())).
 				Msg("the management listener's connections were closed: a request was still open")
 		}
 
-		<-h.managementDone
+		<-done
 	}()
 
 	return func() { <-stopped }

@@ -7,15 +7,13 @@ import (
 )
 
 // TestTheGamesOutboxLimitsReachItsShard runs a shard process whose environment sets the largest
-// message, WORLD_OUTBOX_MESSAGE_BYTES, below the size of every letter the game posts. The game's
-// limitOutbox function gives the host intershard.Sizer, which measures a letter as the link would
-// publish it, so Post.To refuses every one in the tick that posts it: nothing is posted, nothing
-// waits in the outbox, and the shard goes on. Its replay, under the same environment and the same
-// options, checks every tick: the limits are in the config hash both sides compute (review F12).
+// message, WORLD_OUTBOX_MESSAGE_BYTES, below the wire-encoded size of every letter the game posts.
+// PostDurable refuses every one in the tick that posts it: nothing is posted, nothing waits in the
+// outbox, and the shard goes on.
 func TestTheGamesOutboxLimitsReachItsShard(t *testing.T) {
 	const ticks = 50
 
-	w := newWorld(t, worldOptions{env: []string{"WORLD_OUTBOX_MESSAGE_BYTES=64"}, refusals: true})
+	w := newWorld(t, worldOptions{env: []string{"WORLD_OUTBOX_MESSAGE_BYTES=4"}, refusals: true})
 
 	w.start(w.east)
 	w.setRate(w.east, 1, 1)
@@ -35,5 +33,5 @@ func TestTheGamesOutboxLimitsReachItsShard(t *testing.T) {
 	require.Zero(t, last.Link.Posted)
 	require.Positive(t, last.Ledger.Refused)
 
-	t.Logf("%s refused %d letters; %s", w.east.name(), last.Ledger.Refused, w.replay(w.east))
+	t.Logf("%s refused %d letters", w.east.name(), last.Ledger.Refused)
 }

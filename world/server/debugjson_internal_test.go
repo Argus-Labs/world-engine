@@ -38,12 +38,12 @@ type renderEverything struct {
 	Blob     []byte
 	Pair     [2]uint16
 	Inner    renderInner
-	List     world.List[renderInner]
-	Lookup   world.Map[int64, string]
-	ByName   world.Map[string, world.List[uint32]]
-	Empty    world.List[int64]
+	List     []renderInner
+	Lookup   map[int64]string
+	ByName   map[string][]uint32
+	Empty    []int64
 	hidden   int
-	EmptyMap world.Map[uint32, bool]
+	EmptyMap map[uint32]bool
 }
 
 // TestAppendJSON: a value is rendered by the rules debug.proto documents, and the rendering is
@@ -57,12 +57,11 @@ func TestAppendJSON(t *testing.T) {
 		Half: 0.5, Ratio: 1e-7, NotANum: math.NaN(), Up: math.Inf(1), Down: float32(math.Inf(-1)),
 		Text: "quote \" and \n newline", Blob: []byte{0, 1, 2, 255}, Pair: [2]uint16{1, 2},
 		Inner:  renderInner{Name: "in", Score: 3},
-		List:   world.ListOf(renderInner{Name: "a", Score: 1}, renderInner{Name: "b", Score: 2}),
+		List:   []renderInner{{Name: "a", Score: 1}, {Name: "b", Score: 2}},
+		Lookup: map[int64]string{20: "twenty", -3: "minus three"},
+		ByName: map[string][]uint32{"x": {1, 2, 3}},
 		hidden: 1,
 	}
-	value.Lookup.Set(20, "twenty")
-	value.Lookup.Set(-3, "minus three")
-	value.ByName.Set("x", world.ListOf[uint32](1, 2, 3))
 
 	got, err := appendJSON(nil, reflect.ValueOf(value))
 	require.NoError(t, err)
@@ -88,11 +87,11 @@ func TestAppendJSON(t *testing.T) {
 func TestAppendJSONRefusesWhatStateCannotHold(t *testing.T) {
 	t.Parallel()
 
-	_, err := appendJSON(nil, reflect.ValueOf(struct{ Bad map[string]int }{}))
+	_, err := appendJSON(nil, reflect.ValueOf(struct{ Bad chan int }{}))
 	require.ErrorContains(t, err, "Bad")
 
-	_, err = appendJSON(nil, reflect.ValueOf(struct{ Bad chan int }{}))
-	require.Error(t, err)
+	_, err = appendJSON(nil, reflect.ValueOf(struct{ Bad func() }{}))
+	require.ErrorContains(t, err, "Bad")
 
 	got, err := appendJSON(nil, reflect.ValueOf(struct{ Nothing *int }{}))
 	require.NoError(t, err)

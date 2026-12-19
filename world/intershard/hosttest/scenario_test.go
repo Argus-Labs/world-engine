@@ -103,20 +103,20 @@ func TestBrokerRestart(t *testing.T) {
 		out.west.Ledger.applied(), out.west.Link)
 }
 
-// TestWipedSenderJournal kills a shard that posts to another, removes its journal and starts it
-// again. The new journal is another life of the shard: its ticks, and with them the IDs of its
-// messages, start again from 1, far below the marks the receiver keeps for the life before. The
-// host draws a new history for it, so the receiver keeps marks of their own for it, and the
+// TestWipedSenderSnapshots kills a shard that posts to another, removes its snapshots and starts it
+// again. The new snapshot directory is another life of the shard: its ticks, and with them the IDs
+// of its messages, start again from 1, far below the marks the receiver keeps for the life before.
+// The host draws a new history for it, so the receiver keeps marks of their own for it, and the
 // broker, which tells a message published twice by its ID, sees new IDs.
 //
 // Nothing the new life posts may be dropped as a repeat, by the receiver or by the broker: the
 // receiver applies every message of the new life, exactly once and in order, and counts no
 // repeat. The same must hold when the wipe leaves the host's own file, host.json, behind.
 //
-// The receiver posts nothing here. What a shard takes after its own journal was wiped is the
+// The receiver posts nothing here. What a shard takes after its own snapshots were wiped is the
 // other half of DESIGN.md's W9, and nothing can be said of its order: its record of what it had
 // taken is gone.
-func TestWipedSenderJournal(t *testing.T) {
+func TestWipedSenderSnapshots(t *testing.T) {
 	for name, keepMeta := range map[string]bool{"everything is wiped": false, "host.json is left behind": true} {
 		t.Run(name, func(t *testing.T) {
 			wipedSender(t, keepMeta)
@@ -151,7 +151,7 @@ func wipedSender(t *testing.T, keepMeta bool) {
 		return west.status().Ledger.got(east.game.address(), 1).Count >= firstLife
 	})
 
-	// East is killed with messages on their way, and its journal is removed. Its last report is
+	// East is killed with messages on their way, and its snapshots are removed. Its last report is
 	// of a tick no earlier than any whose messages left it.
 	w.murder(east)
 
@@ -177,13 +177,13 @@ func wipedSender(t *testing.T, keepMeta bool) {
 	w.wipe(east, keepMeta)
 	w.start(east)
 
-	// Another life: a journal started from nothing, under another history.
+	// Another life: a snapshot directory started from nothing, under another history.
 	born := recoveredReport(east)
 
-	require.Zero(t, born.Tick, "the wiped journal did not start from nothing")
+	require.Zero(t, born.Tick, "the wiped snapshot directory did not start from nothing")
 	require.NotEmpty(t, born.History)
 	require.NotEqual(t, history, born.History,
-		"a journal started from nothing was given the history of the one before")
+		"a snapshot directory started from nothing was given the history of the one before")
 	require.Equal(t, uint32(2), east.game.life)
 
 	w.await("west to apply the messages of east's second life", func() bool {

@@ -38,27 +38,29 @@ type timed struct {
 
 var _ server.Link = (*timed)(nil)
 
-func (l *timed) Recovered(shard *world.World, history uint64, durable world.TickNum) error {
-	return l.inner.Recovered(shard, history, durable)
+func (l *timed) Recovered(shard *world.World, history uint64, durable world.TickNum, poisoned []string) error {
+	return l.inner.Recovered(shard, history, durable, poisoned)
 }
 
-func (l *timed) Admit(dst []world.Input) []world.Input {
+func (l *timed) Admit(dst []world.InputItem) ([]world.InputItem, []string) {
 	before, start := len(dst), time.Now()
 
-	dst = l.inner.Admit(dst)
+	dst, msgIDs := l.inner.Admit(dst)
 
 	l.admit.Add(int64(time.Since(start)))
 	l.inputs.Add(int64(len(dst) - before))
 
-	return dst
+	return dst, msgIDs
 }
 
-func (l *timed) Committed(res *world.TickResult, replies []world.Reply) {
+func (l *timed) Committed(res *world.TickResult, replies []world.Reply) []world.OutboxID {
 	start := time.Now()
 
-	l.inner.Committed(res, replies)
+	acked := l.inner.Committed(res, replies)
 
 	l.committed.Add(int64(time.Since(start)))
+
+	return acked
 }
 
 func (l *timed) Durable(through world.TickNum) {
@@ -69,11 +71,15 @@ func (l *timed) Durable(through world.TickNum) {
 	l.durable.Add(int64(time.Since(start)))
 }
 
+func (l *timed) Flush(ctx context.Context) error {
+	return l.inner.Flush(ctx)
+}
+
 func (l *timed) Close(ctx context.Context) error {
 	return l.inner.Close(ctx)
 }
 
-// steer is the link that tells the measured shard's game how much to post: one signal, in the
+// steer is the link that tells the measured shard's game how much to post: one input, in the
 // first tick, and nothing after. It also counts the ticks.
 type steer struct {
 	want  Rate
@@ -85,30 +91,34 @@ type steer struct {
 
 var _ server.Link = (*steer)(nil)
 
-func (l *steer) Recovered(shard *world.World, _ uint64, _ world.TickNum) error {
+func (l *steer) Recovered(shard *world.World, _ uint64, _ world.TickNum, _ []string) error {
 	l.shard = shard
 
 	return nil
 }
 
-func (l *steer) Admit(dst []world.Input) []world.Input {
+func (l *steer) Admit(dst []world.InputItem) ([]world.InputItem, []string) {
 	if l.set {
-		return dst
+		return dst, nil
 	}
 
-	return append(dst, world.Input{Sender: world.HostIdentity, Body: &l.want})
+	return append(dst, world.InputItem{Sender: world.HostIdentity, Body: &l.want}), nil
 }
 
-func (l *steer) Committed(*world.TickResult, []world.Reply) {
+func (l *steer) Committed(*world.TickResult, []world.Reply) []world.OutboxID {
 	if !l.set {
-		ledger, _ := world.GetSingleton[Ledger](l.shard)
+		ledger, _ := readLedger(l.shard)
 		l.set = ledger.Min == l.want.Min && ledger.Max == l.want.Max
 	}
 
 	l.ticks.Add(1)
+
+	return nil
 }
 
 func (l *steer) Durable(world.TickNum) {}
+
+func (l *steer) Flush(context.Context) error { return nil }
 
 func (l *steer) Close(context.Context) error { return nil }
 
@@ -197,9 +207,9 @@ func serveMeasured(b *testing.B, w *testWorld, linked bool, out uint32) *measure
 	b.Helper()
 
 	s := w.east
-	mods := s.game.modules()
+	factory := s.game.factory()
 
-	lock, catalog, err := wireOf(mods)
+	catalog, err := wireOf(factory)
 	require.NoError(b, err)
 
 	reader := sdkmetric.NewManualReader()
@@ -207,7 +217,7 @@ func serveMeasured(b *testing.B, w *testWorld, linked bool, out uint32) *measure
 
 	b.Cleanup(func() { _ = meters.Shutdown(context.Background()) })
 
-	opts := w.hostOptions(s, lock)
+	opts := w.hostOptions(s, catalog)
 	opts.MeterProvider = meters
 	opts.Log = zerolog.Nop()
 
@@ -230,7 +240,7 @@ func serveMeasured(b *testing.B, w *testWorld, linked bool, out uint32) *measure
 		opts.Links = []server.Link{m.steer}
 	}
 
-	m.host, err = server.New(opts, mods...)
+	m.host, err = server.New(opts, factory)
 	require.NoError(b, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -271,12 +281,11 @@ type linkCost struct {
 }
 
 // BenchmarkLinkCost measures what the inter-shard link adds to a host's tick. The measured shard
-// runs in a real host in this process, on a loopback port with a file journal that syncs every
-// batch, with the bare intershard.Link in its Options.Links; the other shard and the broker are
-// processes of their own, so that nothing of theirs is in the numbers. One iteration is one
-// tick. The cases:
+// runs in a real host in this process, on a loopback port with async snapshots, with the bare
+// intershard.Link in its Options.Links; the other shard and the broker are processes of their own,
+// so that nothing of theirs is in the numbers. One iteration is one tick. The cases:
 //
-//   - no-link: the same game, intershard.Module included, in a host with no link. The baseline.
+//   - no-link: the same game, intershard.NewState included, in a host with no link. The baseline.
 //   - idle: the link, and no message either way. What a shard pays for having a link.
 //   - send-10: the shard posts 10 messages a tick and takes none.
 //   - recv-10: the shard takes 10 messages a tick and posts none.
@@ -286,29 +295,22 @@ type linkCost struct {
 //
 //   - link-admit-ns, link-committed-ns, link-durable-ns: the time inside the link's three calls,
 //     on the tick loop's goroutine, and link-ns their sum. This is the link's own cost.
-//   - admit-ns, tick-ns, journal-ns, build-ns, write-ns, host-ns: the host's phases and the whole
+//
+//   - admit-ns, tick-ns, build-ns, write-ns, snapshot-ns, host-ns: the host's phases and the whole
 //     tick, from the host's own metrics. The link's calls are inside admit and write. The inputs
-//     the link admits also cost the tick and the journal: compare with no-link.
+//     the link admits also cost the tick and snapshot encode: compare with no-link.
+//
 //   - inputs/tick: the inputs the link admitted; posted/tick, applied/tick: the messages the shard
 //     posted and applied, as measured; outbox and peer-outbox: the messages the two shards'
 //     outboxes held at the end, which say whether the publishers kept up.
+//
 //   - cpu-ns: the processor time of the whole process a tick. allocs/op and B/op are of the whole
-//     process too: the tick loop, the journal's writer and the link's publisher, reader and
+//     process too: the tick loop, the snapshot writer and the link's publisher, reader and
 //     acknowledger with the NATS client under them. The difference to no-link is what the link adds.
 //
-// At 20Hz every tick starts cold, as in a deployed shard; at 100Hz less so, and at 400Hz hardly at
-// all, so the same work costs less the faster the shard ticks. A link publishes one message at a
-// time to a destination, so ten messages a tick is a thousand broker round trips a second at 100Hz
-// and four thousand at 400Hz. A broker on the same machine kept up with both where this was
-// written, as long as the machine had little else to do: outbox and peer-outbox stay at a few
-// ticks' messages. With the machine busy the 400Hz cases fell behind (about 2,700 messages a
-// second got through), the outboxes grew for as long as the case ran and applied/tick stayed below
-// ten. Such a run measures a link that is behind: read outbox and applied/tick before the times.
-// Wall-clock numbers on a shared machine are indicative.
-//
-//	taskset -c 0-5 go test ./world/intershard/hosttest -run '^$' -bench 'LinkCost/100Hz' -benchtime 1000x
-//	taskset -c 0-5 go test ./world/intershard/hosttest -run '^$' -bench 'LinkCost/20Hz' -benchtime 300x
-//	taskset -c 0-5 go test ./world/intershard/hosttest -run '^$' -bench 'LinkCost/400Hz' -benchtime 2000x
+//     taskset -c 0-5 go test ./world/intershard/hosttest -run '^$' -bench 'LinkCost/100Hz' -benchtime 1000x
+//     taskset -c 0-5 go test ./world/intershard/hosttest -run '^$' -bench 'LinkCost/20Hz' -benchtime 300x
+//     taskset -c 0-5 go test ./world/intershard/hosttest -run '^$' -bench 'LinkCost/400Hz' -benchtime 2000x
 func BenchmarkLinkCost(b *testing.B) {
 	cases := []linkCost{
 		{name: "no-link"},
@@ -397,7 +399,7 @@ func benchLinkCost(b *testing.B, rate int, c linkCost) {
 		b.ReportMetric(float64(peer.Link.OutboxDepth), "peer-outbox")
 	}
 
-	for _, phase := range []string{"admit", "tick", "journal", "build", "write"} {
+	for _, phase := range []string{"admit", "tick", "build", "write", "snapshot"} {
 		b.ReportMetric(perTick(after.phases[phase], before.phases[phase]), phase+"-ns/op")
 	}
 
