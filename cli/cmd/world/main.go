@@ -1,90 +1,73 @@
+// Command world is the Slim v4 CLI for World Engine: code generation, local dev loop, and
+// HTTP/JSON shard debugging.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
-
-	"github.com/alecthomas/kong"
-	"github.com/getsentry/sentry-go"
-
-	"github.com/argus-labs/world-engine/cli/commands/root"
-	"github.com/argus-labs/world-engine/cli/internal/clierr"
-	"github.com/argus-labs/world-engine/cli/internal/logger"
-	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 )
 
-const versionKey = "version"
+const version = "v4-dev"
+
+var errUsage = errors.New("usage error")
 
 func main() {
-	args := os.Args[1:]
-	delegateToProjectTool(args)
-	os.Exit(run(args))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+
+	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+
+	stop()
+
+	if err != nil {
+		if !errors.Is(err, errUsage) {
+			fmt.Fprintf(os.Stderr, "world: %v\n", err)
+		}
+
+		os.Exit(1)
+	}
 }
 
-func run(args []string) int {
-	var cli root.Cmd
-
-	version := cli.GetVersion()
-
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		args = []string{"--help"}
+		printUsage(stderr)
+		return errUsage
 	}
 
-	parser, err := kong.New(
-		&cli,
-		kong.Name("world"),
-		kong.Description(
-			"Build and run World Engine games.\n\n  world setup my-game && cd my-game\n  world dev --watch",
-		),
-		kong.ConfigureHelp(kong.HelpOptions{Compact: true, Summary: true, NoExpandSubcommands: true, FlagsLast: true}),
-		kong.Vars{versionKey: version},
-	)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return clierr.ExitFailed
+	switch args[0] {
+	case "gen":
+		return runGen(ctx, args[1:], stdout, stderr)
+	case "dev":
+		return runDev(ctx, args[1:], stdout, stderr)
+	case "debug":
+		return runDebug(ctx, args[1:], stdout, stderr)
+	case "version", "-v", "--version":
+		fmt.Fprintln(stdout, version)
+		return nil
+	case "help", "-h", "--help":
+		printUsage(stdout)
+		return nil
+	default:
+		fmt.Fprintf(stderr, "world: unknown command %q\n\n", args[0])
+		printUsage(stderr)
+
+		return errUsage
 	}
+}
 
-	if args[0] == "post-installation" {
-		telemetry.PosthogInit(root.PosthogAPIKey)
-		telemetry.PosthogCaptureEvent(telemetry.PostInstallationEvent, map[string]any{versionKey: version})
-		telemetry.PosthogClose()
+func printUsage(w io.Writer) {
+	fmt.Fprint(w, `world — World Engine Slim v4 CLI
 
-		return 0
-	}
+Usage:
+  world gen   [flags]   Sync schema.json and generate zero-dep TypeScript / C# bindings
+  world dev   [flags]   Watch Go files, rebuild & run shard (--dev), auto-regen bindings
+  world debug [flags]   Inspect a running shard over its admin HTTP/JSON API
+  world version         Print CLI version
 
-	command, err := parser.Parse(args)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "world: %v\nRun 'world --help' for usage.\n", err)
-		return clierr.ExitUsage
-	}
-
-	logger.SetVerboseMode(cli.Verbose)
-
-	defer logger.PrintLogs()
-
-	telemetry.SentryInit(root.SentryDsn, cli.GetEnv(), version)
-
-	defer telemetry.SentryFlush()
-
-	telemetry.PosthogInit(root.PosthogAPIKey)
-
-	defer telemetry.PosthogClose()
-
-	telemetry.PosthogCaptureEvent(telemetry.RunningEvent, map[string]any{versionKey: version})
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	command.BindTo(ctx, (*context.Context)(nil))
-
-	err = command.Run()
-	if err != nil && clierr.ShouldPrint(err) {
-		sentry.CaptureException(err)
-		fmt.Fprintln(os.Stderr, "world:", err)
-	}
-
-	return clierr.ExitCode(err)
+Run "world <command> -h" for command-specific flags.
+`)
 }
