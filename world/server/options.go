@@ -54,7 +54,9 @@ type Options struct {
 	CheckOrigin      func(*http.Request) bool
 	Log              zerolog.Logger
 
-	hostLinkFn func(world.Game) HostLink
+	factory       world.Factory
+	hostLinkFn    func(world.Game) HostLink
+	pendingSetups []func() ([]Option, error)
 }
 
 // Option mutates [Options].
@@ -113,5 +115,31 @@ func WithHostLink[G world.Game](fn func(g G) HostLink) Option {
 
 			return fn(typed)
 		}
+	}
+}
+
+// WithSetup registers a lazy boot callback invoked only during normal server startup (never during
+// --dump-schema). The returned options are applied in place where WithSetup appears, so subsequent
+// options and CLI flags still override defaults produced by fn. Any error returned by fn aborts
+// startup and is returned by [New], [RunArgs], and [Main].
+func WithSetup(fn func() ([]Option, error)) Option {
+	return func(o *Options) {
+		if fn != nil {
+			o.pendingSetups = append(o.pendingSetups, fn)
+		}
+	}
+}
+
+// WithFactory overrides the game factory passed to [Main], [RunArgs], or [New] when starting the
+// server. Returning WithFactory from [WithSetup] lets --dump-schema use a lightweight schema-only
+// factory while normal startup constructs the game with resolved config and loaded assets.
+func WithFactory[G world.Game](factory func(reg *world.Registry) G) Option {
+	return func(o *Options) {
+		if factory == nil {
+			o.factory = nil
+			return
+		}
+
+		o.factory = world.MakeFactory(factory)
 	}
 }

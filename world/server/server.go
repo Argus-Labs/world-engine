@@ -31,6 +31,7 @@ const (
 	snapshotShutdownBudget  = 5 * time.Second
 	hostLinkShutdownBudget  = 3 * time.Second
 	maxDebugBodyBytes       = 1 << 20
+	maxSetupDepth           = 16
 )
 
 // Server hosts one Slim v4 shard with public WebSocket + health probes and a private admin API.
@@ -68,7 +69,12 @@ type debugCmdCall struct {
 func New(factory world.Factory, opts ...Option) (*Server, error) {
 	cfg, err := applyDefaults(opts)
 	if err != nil {
+		closeAuth(cfg.Auth)
 		return nil, err
+	}
+
+	if cfg.factory != nil {
+		factory = cfg.factory
 	}
 
 	w, err := world.New(factory, world.Options{
@@ -76,12 +82,16 @@ func New(factory world.Factory, opts ...Option) (*Server, error) {
 		Logger:   slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
+		closeAuth(cfg.Auth)
 		return nil, fmt.Errorf("server: create world: %w", err)
 	}
 
 	schema, schemaJSON, err := resolveSchema(w.Schema(), cfg.SchemaJSON)
 	if err != nil {
+		closeAuth(cfg.Auth)
+
 		_ = w.Close()
+
 		return nil, err
 	}
 
@@ -91,6 +101,7 @@ func New(factory world.Factory, opts ...Option) (*Server, error) {
 
 	w, err = restoreOrFresh(w, factory, cfg)
 	if err != nil {
+		closeAuth(cfg.Auth)
 		return nil, err
 	}
 
@@ -144,10 +155,8 @@ func New(factory world.Factory, opts ...Option) (*Server, error) {
 func applyDefaults(opts []Option) (Options, error) {
 	var cfg Options
 
-	for _, fn := range opts {
-		if fn != nil {
-			fn(&cfg)
-		}
+	if err := applyOptions(&cfg, opts, 0); err != nil {
+		return cfg, err
 	}
 
 	if cfg.Addr == "" {
@@ -177,6 +186,46 @@ func applyDefaults(opts []Option) (Options, error) {
 	}
 
 	return cfg, nil
+}
+
+func applyOptions(cfg *Options, opts []Option, depth int) error {
+	if depth > maxSetupDepth {
+		return errors.New("server: WithSetup recursion depth exceeded")
+	}
+
+	for _, fn := range opts {
+		if fn == nil {
+			continue
+		}
+
+		fn(cfg)
+
+		if len(cfg.pendingSetups) == 0 {
+			continue
+		}
+
+		setups := cfg.pendingSetups
+		cfg.pendingSetups = nil
+
+		for _, setup := range setups {
+			extra, err := setup()
+			if err != nil {
+				return fmt.Errorf("server: setup: %w", err)
+			}
+
+			if err := applyOptions(cfg, extra, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func closeAuth(auth session.Authenticator) {
+	if closer, ok := auth.(interface{ Close() }); ok {
+		closer.Close()
+	}
 }
 
 func defaultBuildStamp(schemaHash string) string {
@@ -295,12 +344,7 @@ func (s *Server) SchemaHash() string { return s.schema.SchemaHash }
 // AcceptedHashes returns all schema hashes this shard accepts (current hash plus rolling
 // ancestors and pinned released hashes) for advertising in platform heartbeats.
 func (s *Server) AcceptedHashes() []string {
-	extra := s.schema.AllAcceptedHashes()
-	out := make([]string, 0, 1+len(extra))
-	out = append(out, s.schema.SchemaHash)
-	out = append(out, extra...)
-
-	return out
+	return schemaAcceptedHashes(s.schema)
 }
 
 // Addr returns the bound public listener address (e.g. "127.0.0.1:41234").
@@ -400,9 +444,8 @@ func (s *Server) Close() error {
 		s.adminLn = nil
 	}
 
-	if closer, ok := s.opts.Auth.(interface{ Close() }); ok {
-		closer.Close()
-	}
+	closeAuth(s.opts.Auth)
+	s.opts.Auth = nil
 
 	if s.snapWriter != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -680,9 +723,8 @@ func (s *Server) shutdown(halted bool, pubDone, admDone <-chan error) error {
 	errs = append(errs, shutdownHTTP(s.adminSrv, admDone))
 	s.adminLn = nil
 
-	if closer, ok := s.opts.Auth.(interface{ Close() }); ok {
-		closer.Close()
-	}
+	closeAuth(s.opts.Auth)
+	s.opts.Auth = nil
 
 	if s.w != nil {
 		errs = append(errs, s.w.Close())

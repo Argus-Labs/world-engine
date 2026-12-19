@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,14 +15,16 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/msgpack"
 	"github.com/argus-labs/world-engine/world/session"
 )
 
 // Main is the batteries-included entry point for a Slim v4 shard binary.
 //
 // It parses flags/environment variables, supports --dump-schema (printing canonical schema.json
-// to stdout and exiting 0 without starting listeners), boots [Server], and handles SIGINT/SIGTERM
-// gracefully. Mid-tick panics exit non-zero for supervisor/pod restart.
+// to stdout and exiting 0 without starting listeners or running [WithSetup] callbacks), boots
+// [Server], and handles SIGINT/SIGTERM gracefully. Mid-tick panics exit non-zero for
+// supervisor/pod restart.
 func Main[G world.Game](factory func(reg *world.Registry) G, opts ...Option) {
 	if err := RunArgs(world.MakeFactory(factory), os.Args[1:], opts...); err != nil {
 		fmt.Fprintf(os.Stderr, "world: %v\n", err)
@@ -30,6 +33,8 @@ func Main[G world.Game](factory func(reg *world.Registry) G, opts ...Option) {
 }
 
 // RunArgs runs a shard with explicit CLI arguments (testable entry point behind [Main]).
+// When --dump-schema is set in args, it writes canonical schema.json to stdout and returns nil
+// before invoking any [WithSetup] callbacks.
 func RunArgs(factory world.Factory, args []string, opts ...Option) error {
 	var cfg cliFlags
 
@@ -44,6 +49,12 @@ func RunArgs(factory world.Factory, args []string, opts ...Option) error {
 		return DumpSchema(factory, os.Stdout)
 	}
 
+	fs.Visit(func(fl *flag.Flag) {
+		if fl.Name == "auth-url" || fl.Name == "game-id" {
+			cfg.authFlagSet = true
+		}
+	})
+
 	log := zerolog.New(os.Stderr).With().Timestamp().Logger()
 
 	merged, err := cfg.toOptions(opts, log)
@@ -56,7 +67,7 @@ func RunArgs(factory world.Factory, args []string, opts ...Option) error {
 		return err
 	}
 
-	log.Info().
+	srv.opts.Log.Info().
 		Str("addr", srv.Addr()).
 		Str("admin_addr", srv.AdminAddr()).
 		Str("schema_hash", srv.SchemaHash()).
@@ -75,6 +86,7 @@ type cliFlags struct {
 	devMode      bool
 	authURL      string
 	gameID       string
+	authFlagSet  bool
 	snapDir      string
 	snapInterval time.Duration
 	tickRate     int
@@ -98,8 +110,8 @@ func (f *cliFlags) bind(fs *flag.FlagSet) {
 
 func (f *cliFlags) toOptions(base []Option, log zerolog.Logger) ([]Option, error) {
 	merged := make([]Option, 0, len(base)+10)
-	merged = append(merged, base...)
 	merged = append(merged, WithLogger(log))
+	merged = append(merged, base...)
 
 	if f.addr != "" {
 		merged = append(merged, WithAddr(f.addr))
@@ -138,22 +150,36 @@ func (f *cliFlags) toOptions(base []Option, log zerolog.Logger) ([]Option, error
 		merged = append(merged, WithSchemaJSON(raw))
 	}
 
-	if !f.devMode {
-		if (f.authURL != "") != (f.gameID != "") {
-			return nil, fmt.Errorf("both --auth-url and --game-id are required when configuring Argus auth")
+	if !f.devMode && (f.authURL != "" || f.gameID != "") {
+		merged = append(merged, f.argusAuthOption())
+	}
+
+	return merged, nil
+}
+
+func (f *cliFlags) argusAuthOption() Option {
+	authURL := f.authURL
+	gameID := f.gameID
+	forceAuth := f.authFlagSet
+
+	return func(o *Options) {
+		if (o.Auth != nil || o.DevMode) && !forceAuth {
+			return
 		}
 
-		if f.authURL != "" && f.gameID != "" {
-			auth, err := session.NewArgusAuthenticator(f.authURL, f.gameID, log)
+		o.pendingSetups = append(o.pendingSetups, func() ([]Option, error) {
+			if (authURL != "") != (gameID != "") {
+				return nil, errors.New("both --auth-url and --game-id are required when configuring Argus auth")
+			}
+
+			auth, err := session.NewArgusAuthenticator(authURL, gameID, o.Log)
 			if err != nil {
 				return nil, fmt.Errorf("init argus auth: %w", err)
 			}
 
-			merged = append(merged, WithAuth(auth))
-		}
+			return []Option{WithAuth(auth)}, nil
+		})
 	}
-
-	return merged, nil
 }
 
 // DumpSchema builds a temporary [world.World] in memory and writes its canonical schema.json to out.
@@ -173,6 +199,33 @@ func DumpSchema(factory world.Factory, out io.Writer) error {
 	_, err = out.Write(raw)
 
 	return err
+}
+
+// AcceptedSchemaHashes parses checked-in schema.json bytes and returns all schema hashes this
+// shard accepts: SchemaHash at index 0 followed by deduplicated rolling and released ancestor
+// hashes from [msgpack.Schema.AllAcceptedHashes].
+func AcceptedSchemaHashes(schemaJSON []byte) ([]string, error) {
+	parsed, err := msgpack.ParseSchema(schemaJSON)
+	if err != nil {
+		return nil, fmt.Errorf("server: parse schema.json: %w", err)
+	}
+
+	if parsed.SchemaHash == "" {
+		return nil, errors.New("server: schema.json missing schemaHash")
+	}
+
+	return schemaAcceptedHashes(parsed), nil
+}
+
+func schemaAcceptedHashes(schema *msgpack.Schema) []string {
+	extra := schema.AllAcceptedHashes()
+	out := make([]string, 0, 1+len(extra))
+
+	if schema.SchemaHash != "" {
+		out = append(out, schema.SchemaHash)
+	}
+
+	return append(out, extra...)
 }
 
 func envInt(key string, fallback int) int {

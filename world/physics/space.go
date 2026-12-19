@@ -1,6 +1,7 @@
 package physics
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -54,6 +55,9 @@ type Space struct {
 	// Bodies holds the parameters and shapes of every body.
 	Bodies bag.Table[Body2D]
 
+	bag     *bag.Bag
+	ownsBag bool
+
 	publicTransforms    world.SyncMap[world.ID, Transform2D]
 	hasPublicTransforms bool
 
@@ -61,6 +65,8 @@ type Space struct {
 	contactsCoder *msgpack.Coder
 	eng           engine
 	out           Contacts
+	moved         []movedBody
+	movedSorted   bool
 	cleanup       runtime.Cleanup
 }
 
@@ -122,6 +128,20 @@ func NewSpace(reg *world.Registry, b *bag.Bag, opts ...Option) *Space {
 		panic("physics: nil bag")
 	}
 
+	return newSpace(reg, b, false, opts...)
+}
+
+// NewDirectSpace creates a [Space] backed by its own internal [bag.Bag] so plain-Go games do not
+// need to import world/bag or manage a separate bag. It automatically wires commit compaction,
+// reset, and restore hooks on reg (when non-nil), and [Space.Encode] / [Space.Decode] snapshot
+// both the internal physics tables and [ActiveContacts] in a single payload.
+//
+// NewDirectSpace panics if the gravity is not finite.
+func NewDirectSpace(reg *world.Registry, opts ...Option) *Space {
+	return newSpace(reg, bag.New(reg), true, opts...)
+}
+
+func newSpace(reg *world.Registry, b *bag.Bag, ownsBag bool, opts ...Option) *Space {
 	cfg := spaceConfig{}
 
 	for _, opt := range opts {
@@ -142,6 +162,8 @@ func NewSpace(reg *world.Registry, b *bag.Bag, opts ...Option) *Space {
 		Transforms:          bag.NewTable[Transform2D](b, TransformName),
 		Velocities:          bag.NewTable[Velocity2D](b, VelocityName),
 		Bodies:              bag.NewTable[Body2D](b, BodyName),
+		bag:                 b,
+		ownsBag:             ownsBag,
 		publicTransforms:    cfg.publicTransforms,
 		hasPublicTransforms: cfg.hasPublicTransforms,
 		eng: engine{
@@ -161,8 +183,17 @@ func NewSpace(reg *world.Registry, b *bag.Bag, opts ...Option) *Space {
 	return s
 }
 
-// Attach gives id all three components.
+// Attach gives id all three components. On a direct space created with [NewDirectSpace], id is
+// tracked automatically if not already present (a zero id is a no-op).
 func (s *Space) Attach(id world.ID, tr Transform2D, vel Velocity2D, pb Body2D) {
+	if s.ownsBag {
+		if id.IsZero() {
+			return
+		}
+
+		s.bag.Track(id)
+	}
+
 	s.Transforms.Set(id, tr)
 	s.Velocities.Set(id, vel)
 	s.Bodies.Set(id, pb)
@@ -181,9 +212,15 @@ func (s *Space) Touching() []ContactPair {
 	return s.contacts
 }
 
-// Encode writes the space's [ActiveContacts] as MessagePack to w. A [world.Snapshotter] that also
-// calls [bag.Bag.Encode] should frame each payload separately (for example as a two-element
-// MessagePack array of byte slices) because both Decode methods read their [io.Reader] to EOF.
+// Encode writes the space's snapshot state as MessagePack to w.
+//
+// For a space created with [NewSpace], Encode writes only [ActiveContacts]; a [world.Snapshotter]
+// that also calls [bag.Bag.Encode] should frame each payload separately (for example as a
+// two-element MessagePack array of byte slices) because both Decode methods read their [io.Reader]
+// to EOF.
+//
+// For a space created with [NewDirectSpace], Encode writes both the internal physics tables and
+// [ActiveContacts] in a single payload.
 func (s *Space) Encode(w io.Writer) error {
 	c, err := s.ensureContactsCoder()
 	if err != nil {
@@ -191,16 +228,36 @@ func (s *Space) Encode(w io.Writer) error {
 	}
 
 	ac := ActiveContacts{Pairs: s.contacts}
-	buf := c.Append(nil, unsafe.Pointer(&ac))
+	contactsBuf := c.Append(nil, unsafe.Pointer(&ac))
+
+	if !s.ownsBag {
+		_, err = w.Write(contactsBuf)
+		return err
+	}
+
+	var bagBuf bytes.Buffer
+	if err := s.bag.Encode(&bagBuf); err != nil {
+		return fmt.Errorf("physics: encode bag: %w", err)
+	}
+
+	var buf []byte
+
+	buf = msgpack.AppendArrayHeader(buf, 2)
+	buf = msgpack.AppendBytes(buf, bagBuf.Bytes())
+	buf = msgpack.AppendBytes(buf, contactsBuf)
 
 	_, err = w.Write(buf)
 
 	return err
 }
 
-// Decode restores the space's [ActiveContacts] from r, reading r to EOF. Call it from
-// [world.Snapshotter.Restore] so that [world.Registry.OnRestore] seeds contact diffing from the
-// restored pairs and suppresses spurious Begin signals on the first step after restore.
+// Decode restores the space's snapshot state from r, reading r to EOF. Call it from
+// [world.Snapshotter.Restore] so that [world.Registry.OnRestore] rebuilds the Box2D world and
+// seeds contact diffing from the restored pairs, suppressing spurious Begin signals on the first
+// step after restore.
+//
+// For a space created with [NewSpace], Decode restores [ActiveContacts]. For a space created with
+// [NewDirectSpace], Decode restores both the internal physics tables and [ActiveContacts].
 func (s *Space) Decode(r io.Reader) error {
 	raw, err := io.ReadAll(r)
 	if err != nil {
@@ -212,10 +269,60 @@ func (s *Space) Decode(r io.Reader) error {
 		return err
 	}
 
+	if !s.ownsBag {
+		return s.decodeContacts(c, raw)
+	}
+
+	return s.decodeDirect(c, raw)
+}
+
+func (s *Space) decodeContacts(c *msgpack.Coder, raw []byte) error {
 	var ac ActiveContacts
 	if err := c.Decode(raw, unsafe.Pointer(&ac)); err != nil {
 		return fmt.Errorf("%w: %w", ErrCorruptSnapshot, err)
 	}
+
+	if len(ac.Pairs) == 0 {
+		s.contacts = nil
+	} else {
+		s.contacts = ac.Pairs
+	}
+
+	return nil
+}
+
+func (s *Space) decodeDirect(c *msgpack.Coder, raw []byte) error {
+	rd := msgpack.NewReader(raw)
+	if n, err := rd.ReadArrayLen(); err != nil || n != 2 {
+		return fmt.Errorf("%w: bad direct snapshot header", ErrCorruptSnapshot)
+	}
+
+	bagBytes, err := rd.ReadBytesView()
+	if err != nil {
+		return fmt.Errorf("%w: bag payload: %w", ErrCorruptSnapshot, err)
+	}
+
+	contactsBytes, err := rd.ReadBytesView()
+	if err != nil {
+		return fmt.Errorf("%w: contacts payload: %w", ErrCorruptSnapshot, err)
+	}
+
+	if rd.Rem() != 0 {
+		return fmt.Errorf("%w: trailing bytes", ErrCorruptSnapshot)
+	}
+
+	var ac ActiveContacts
+	if err := c.Decode(contactsBytes, unsafe.Pointer(&ac)); err != nil {
+		return fmt.Errorf("%w: %w", ErrCorruptSnapshot, err)
+	}
+
+	if err := s.bag.Decode(bytes.NewReader(bagBytes)); err != nil {
+		return fmt.Errorf("%w: %w", ErrCorruptSnapshot, err)
+	}
+
+	s.drop()
+	s.moved = s.moved[:0]
+	s.movedSorted = false
 
 	if len(ac.Pairs) == 0 {
 		s.contacts = nil
@@ -259,6 +366,8 @@ func (s *Space) onDestroy(id world.ID) {
 // preserving any [ActiveContacts] restored by [Space.Decode].
 func (s *Space) onRestore(ctx *world.Context) {
 	s.drop()
+	s.moved = s.moved[:0]
+	s.movedSorted = false
 	s.ensureWorld()
 
 	s.eng.wakeAll = true
@@ -271,6 +380,8 @@ func (s *Space) onRestore(ctx *world.Context) {
 func (s *Space) onReset(*world.Context) {
 	s.drop()
 	s.contacts = nil
+	s.moved = s.moved[:0]
+	s.movedSorted = false
 }
 
 func (s *Space) ensureWorld() {

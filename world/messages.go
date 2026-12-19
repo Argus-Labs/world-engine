@@ -129,14 +129,19 @@ func NewCommand[T any](reg *Registry, wireName string) Command[T] {
 func (c Command[T]) TypeID() uint32 { return c.q.typeID }
 
 // All iterates over all commands of type T admitted for the current tick and marks each yielded
-// command as handled so unrejected yielded commands receive [ReplyOK]. Commands skipped via early
-// break remain unhandled and receive [ReplyUnhandled].
+// command as handled so unrejected yielded commands receive [ReplyOK]. Commands already rejected
+// (for example, by a [Registry.OnCommand] gate) are skipped. Commands skipped via early break
+// remain unhandled and receive [ReplyUnhandled].
 func (c Command[T]) All(ctx *Context) iter.Seq[Cmd[T]] {
 	_ = ctx
 	q := c.q
 
 	return func(yield func(Cmd[T]) bool) {
 		for i := range q.items {
+			if q.items[i].reply != nil && q.items[i].reply.Code != ReplyOK {
+				continue
+			}
+
 			q.visited[i] = true
 			if !yield(q.items[i]) {
 				return
@@ -145,11 +150,20 @@ func (c Command[T]) All(ctx *Context) iter.Seq[Cmd[T]] {
 	}
 }
 
+func (Command[T]) registerStructField(reg *Registry, tagName string) any {
+	wireName := tagName
+	if wireName == "" {
+		wireName = reflect.TypeFor[T]().Name()
+	}
+
+	return NewCommand[T](reg, wireName)
+}
+
 type cmdQueueInternal interface {
 	Name() string
 	TypeID() uint32
 	Coder() *msgpack.Coder
-	enqueue(item InputItem, reply *Reply, w *World, tick TickNum) bool
+	enqueue(item InputItem, reply *Reply, w *World, tick TickNum, captureBody bool) (any, bool)
 	finalizeUnhandled()
 	clear()
 }
@@ -167,20 +181,33 @@ func (q *cmdQueue[T]) Name() string          { return q.name }
 func (q *cmdQueue[T]) TypeID() uint32        { return q.typeID }
 func (q *cmdQueue[T]) Coder() *msgpack.Coder { return q.coder }
 
-func (q *cmdQueue[T]) enqueue(item InputItem, reply *Reply, w *World, tick TickNum) bool {
-	var body T
+func (q *cmdQueue[T]) enqueue(
+	item InputItem, reply *Reply, w *World, tick TickNum, captureBody bool,
+) (any, bool) {
+	var (
+		body  T
+		boxed any
+	)
 
 	switch v := item.Body.(type) {
 	case *T:
 		if v == nil {
-			return false
+			return nil, false
 		}
 
 		body = *v
+
+		if captureBody {
+			boxed = body
+		}
 	case T:
 		body = v
+
+		if captureBody {
+			boxed = item.Body
+		}
 	default:
-		return false
+		return nil, false
 	}
 
 	q.items = append(q.items, Cmd[T]{
@@ -193,7 +220,7 @@ func (q *cmdQueue[T]) enqueue(item InputItem, reply *Reply, w *World, tick TickN
 	})
 	q.visited = append(q.visited, false)
 
-	return true
+	return boxed, true
 }
 
 func (q *cmdQueue[T]) finalizeUnhandled() {
@@ -252,6 +279,17 @@ func (in Input[T]) All(ctx *Context) iter.Seq[T] {
 	}
 }
 
+func (Input[T]) registerStructField(reg *Registry, tagName string) any {
+	wireName := tagName
+	if wireName == "" {
+		if name := reflect.TypeFor[T]().Name(); name != "" {
+			wireName = "host." + name
+		}
+	}
+
+	return NewInput[T](reg, wireName)
+}
+
 type inputQueueInternal interface {
 	enqueue(body any) bool
 	clear()
@@ -302,51 +340,77 @@ func NewEvent[T any](reg *Registry, wireName string) Event[T] {
 	vt := reflect.TypeFor[T]()
 	vc, tid := reg.registerType(wireName, msgpack.KindEvent, vt)
 
-	return Event[T]{
+	ev := Event[T]{
 		w:      reg.w,
 		name:   wireName,
 		typeID: tid,
 		coder:  vc,
 	}
+
+	if vc != nil {
+		reg.w.registerEventEntry(vt, func(w *World, target Identity, payload any, broadcast bool) {
+			emitAnyEvent[T](w, wireName, tid, vc, target, payload, broadcast)
+		})
+	}
+
+	return ev
+}
+
+func emitAnyEvent[T any](
+	w *World,
+	name string,
+	typeID uint32,
+	coder *msgpack.Coder,
+	target Identity,
+	payload any,
+	broadcast bool,
+) {
+	var ptr unsafe.Pointer
+
+	switch v := payload.(type) {
+	case *T:
+		if v == nil {
+			return
+		}
+
+		ptr = unsafe.Pointer(v)
+	case T:
+		ptr = unsafe.Pointer(&v)
+	default:
+		return
+	}
+
+	if broadcast {
+		w.emitBroadcastPtr(name, typeID, coder, ptr)
+		return
+	}
+
+	w.emitToPtr(name, typeID, coder, target, ptr)
 }
 
 // TypeID returns the wire TypeID of this event.
 func (e Event[T]) TypeID() uint32 { return e.typeID }
 
-// Broadcast emits v to all connected sessions in exact per-tick emission order.
+// Broadcast emits v to all connected sessions (or to each unique non-empty identity returned by
+// [Registry.SetBroadcastTargets] when configured) in exact per-tick emission order.
 func (e Event[T]) Broadcast(ctx *Context, v T) {
 	_ = ctx
 
-	e.emit(HostIdentity, &v)
+	e.w.emitBroadcastPtr(e.name, e.typeID, e.coder, unsafe.Pointer(&v))
 }
 
 // To emits v only to sessions of target in exact per-tick emission order.
 func (e Event[T]) To(ctx *Context, target Identity, v T) {
 	_ = ctx
 
-	if target == HostIdentity {
-		return
-	}
-
-	e.emit(target, &v)
+	e.w.emitToPtr(e.name, e.typeID, e.coder, target, unsafe.Pointer(&v))
 }
 
-func (e Event[T]) emit(target Identity, v *T) {
-	w := e.w
-	w.checkWritable("Event.Emit")
+func (Event[T]) registerStructField(reg *Registry, tagName string) any {
+	wireName := tagName
+	if wireName == "" {
+		wireName = reflect.TypeFor[T]().Name()
+	}
 
-	start := len(w.eventPayloadBuf)
-	w.eventPayloadBuf = e.coder.Append(w.eventPayloadBuf, unsafe.Pointer(v))
-	payload := w.eventPayloadBuf[start:len(w.eventPayloadBuf):len(w.eventPayloadBuf)]
-
-	idx := w.eventOrder
-	w.eventOrder++
-
-	w.events = append(w.events, EmittedEvent{
-		OrderIdx: idx,
-		TypeID:   e.typeID,
-		Name:     e.name,
-		Target:   target,
-		Payload:  payload,
-	})
+	return NewEvent[T](reg, wireName)
 }

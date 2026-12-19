@@ -30,7 +30,15 @@
 // The tables are the whole truth. [Space.Step] applies what the game wrote to the three tables
 // since the last step, advances Box2D by one tick, writes the new pose, velocity and sleep state
 // of every body that moved back to the tables, and returns the [Contacts] that began and ended.
-// [Space.Raycast], [Space.OverlapAABB] and [Space.CircleSweep] ask the world the last step left.
+// [Space.Raycast], [Space.OverlapAABB], [Space.CircleSweep] and [Space.SweepMove] ask the world
+// the last step left.
+//
+// Plain-Go games that do not use [bag.Bag] can construct a self-contained space with
+// [NewDirectSpace] instead of [NewSpace]. It manages an internal bag automatically (wiring commit
+// compaction, reset and restore hooks on the registry), snapshots both its internal tables and
+// active contacts in a single [Space.Encode] / [Space.Decode] call, and pairs with direct body
+// helpers ([Space.SetBody], [Space.RemoveBody], [Space.HasBody], [Space.Pos], [Space.SetPos],
+// [Space.Vel], [Space.SetVel] and [Space.ForEachMoved]).
 //
 // To move a body the game writes its components: a velocity to push it, a transform to teleport
 // it, a new shape list to reshape it. Velocity2D.Linear is the velocity of the body's centre of
