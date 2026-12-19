@@ -123,7 +123,14 @@ namespace WorldEngine.World
 
         private readonly Dictionary<ulong, PendingCommand> _pending = new Dictionary<ulong, PendingCommand>();
         private readonly List<OutboundCommand> _outboundBatch = new List<OutboundCommand>();
-        private readonly SemaphoreSlim _flushLock = new SemaphoreSlim(1, 1);
+        private sealed class OutboundConnection
+        {
+            public readonly SemaphoreSlim Gate = new SemaphoreSlim(1, 1);
+            // Guarded by _outboundBatch, including requests waiting for Gate.
+            public int FlushRequests;
+        }
+        private OutboundConnection _outboundConnection = new OutboundConnection();
+        private long _commandBytes;
         private readonly MsgPackWriter _cmdBodyWriter = new MsgPackWriter(256);
         private readonly MsgPackWriter _frameWriter = new MsgPackWriter(512);
 
@@ -242,7 +249,7 @@ namespace WorldEngine.World
         public bool MayReconnect => Status == SessionStatus.Disconnected && LastEnd.HasValue && LastEnd.Value.MayReconnect;
         public int PendingCommands => _pending.Count;
         public long ReceivedBytes { get; private set; }
-        public long CommandBytes { get; private set; }
+        public long CommandBytes => Interlocked.Read(ref _commandBytes);
 
         public int InboundMessages
         {
@@ -396,6 +403,7 @@ namespace WorldEngine.World
             ITransport transport = opts.Transport ?? new WebSocketTransport();
             int gen = ++_connGen;
 
+            _outboundConnection = new OutboundConnection();
             _transport = transport;
             _ownsTransport = ownsTransport;
             _onTransportMessage = payload => OnTransportMessage(gen, payload);
@@ -469,15 +477,10 @@ namespace WorldEngine.World
             }
             else
             {
-                bool flush;
                 lock (_outboundBatch)
                 {
                     _outboundBatch.Add(new OutboundCommand(seq, type.TypeId, payload));
-                    flush = _outboundBatch.Count >= _maxCommandBatchSize;
-                }
-                if (flush)
-                {
-                    FlushCommands();
+                    AutoFlushCommands();
                 }
             }
 
@@ -522,7 +525,7 @@ namespace WorldEngine.World
                 if (_outboundBatch.Count == 0) return Task.CompletedTask;
             }
 
-            return SendOutboundBatchesAsync(transport, _connGen, ct);
+            return StartFlush(transport, _connGen, _outboundConnection, ct, automatic: false);
         }
 
         /// <summary>
@@ -791,33 +794,59 @@ namespace WorldEngine.World
 
         private byte[] EncodeClientHello(string authToken, string devPlayer)
         {
-            _frameWriter.Reset();
-            _frameWriter.WriteArrayHeader(2);
-            _frameWriter.WriteUInt64(ClientFrameHello);
-            _frameWriter.WriteArrayHeader(6);
-            _frameWriter.WriteUInt64(Schema.ProtocolVersion);
-            _frameWriter.WriteString(Schema.SchemaHash);
-            _frameWriter.WriteUInt64(Schema.SchemaRevision);
+            var writer = new MsgPackWriter(256);
+            writer.WriteArrayHeader(2);
+            writer.WriteUInt64(ClientFrameHello);
+            writer.WriteArrayHeader(6);
+            writer.WriteUInt64(Schema.ProtocolVersion);
+            writer.WriteString(Schema.SchemaHash);
+            writer.WriteUInt64(Schema.SchemaRevision);
 
             string[] accepted = Schema.AcceptedHashesArray;
-            _frameWriter.WriteArrayHeader(accepted.Length);
+            writer.WriteArrayHeader(accepted.Length);
             for (int i = 0; i < accepted.Length; i++)
             {
-                _frameWriter.WriteString(accepted[i]);
+                writer.WriteString(accepted[i]);
             }
 
-            _frameWriter.WriteString(authToken);
-            _frameWriter.WriteString(devPlayer);
-            return _frameWriter.ToArray();
+            writer.WriteString(authToken);
+            writer.WriteString(devPlayer);
+            return writer.ToArray();
         }
 
-        private async Task SendOutboundBatchesAsync(ITransport transport, int generation, CancellationToken ct)
+        // Called with _outboundBatch locked. One request drains full batches as I/O
+        // completes; Send must not queue another request for each newly added command.
+        private void AutoFlushCommands()
         {
-            await _flushLock.WaitAsync(ct).ConfigureAwait(false);
+            if (_transport != null && _outboundConnection.FlushRequests == 0 &&
+                _outboundBatch.Count >= _maxCommandBatchSize)
+            {
+                _ = StartFlush(_transport, _connGen, _outboundConnection, CancellationToken.None, automatic: true);
+            }
+        }
+
+        private Task StartFlush(ITransport transport, int generation, OutboundConnection connection,
+            CancellationToken ct, bool automatic)
+        {
+            lock (_outboundBatch) { connection.FlushRequests++; }
+            return SendOutboundBatchesAsync(transport, generation, connection, ct, automatic);
+        }
+
+        private async Task SendOutboundBatchesAsync(ITransport transport, int generation,
+            OutboundConnection connection, CancellationToken ct, bool automatic)
+        {
+            bool acquired = false;
+            bool completed = false;
             try
             {
+                await connection.Gate.WaitAsync(ct).ConfigureAwait(false);
+                acquired = true;
                 int remaining;
-                lock (_outboundBatch) { remaining = _outboundBatch.Count; }
+                lock (_outboundBatch)
+                {
+                    remaining = _outboundBatch.Count;
+                    if (automatic) remaining -= remaining % _maxCommandBatchSize;
+                }
                 while (remaining > 0)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -828,54 +857,57 @@ namespace WorldEngine.World
                         if (generation != _connGen || transport != _transport) return;
                         chunk = Math.Min(_maxCommandBatchSize, Math.Min(remaining, _outboundBatch.Count));
                         if (chunk == 0) return;
-                        // Encoding can resume on an I/O thread; do not share the session's writer.
-                        var writer = new MsgPackWriter();
-                        writer.WriteArrayHeader(2);
-                        writer.WriteUInt64(ClientFrameCommandBatch);
-                        writer.WriteArrayHeader(chunk);
+                        _frameWriter.Reset();
+                        _frameWriter.WriteArrayHeader(2);
+                        _frameWriter.WriteUInt64(ClientFrameCommandBatch);
+                        _frameWriter.WriteArrayHeader(chunk);
                         for (int i = 0; i < chunk; i++)
                         {
                             OutboundCommand cmd = _outboundBatch[i];
-                            writer.WriteArrayHeader(3);
-                            writer.WriteUInt64(cmd.Seq);
-                            writer.WriteUInt64(cmd.TypeId);
-                            writer.WriteBytes(cmd.Payload);
+                            _frameWriter.WriteArrayHeader(3);
+                            _frameWriter.WriteUInt64(cmd.Seq);
+                            _frameWriter.WriteUInt64(cmd.TypeId);
+                            _frameWriter.WriteBytes(cmd.Payload);
                         }
-                        raw = writer.ToArray();
+                        raw = _frameWriter.ToArray();
                     }
 
-                    // Retain this chunk until the send completes. A canceled send on a live
-                    // transport can be retried; a closed transport is cleaned up by Poll.
-                    await SendObservedAsync(transport, raw, ct).ConfigureAwait(false);
+                    try
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        await transport.SendAsync(raw, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception) when (ct.IsCancellationRequested)
+                    {
+                        // Normalize transport-linked cancellation to the caller's token.
+                        ct.ThrowIfCancellationRequested();
+                    }
+                    catch (Exception)
+                    {
+                        // Leave unsent chunks intact. Closed/Poll handles transport termination.
+                        return;
+                    }
                     lock (_outboundBatch)
                     {
                         if (generation != _connGen || transport != _transport) return;
                         _outboundBatch.RemoveRange(0, chunk);
-                        CommandBytes += raw.Length;
+                        Interlocked.Add(ref _commandBytes, raw.Length);
                     }
                     remaining -= chunk;
                 }
+                completed = true;
             }
             finally
             {
-                _flushLock.Release();
-            }
-        }
-
-        private async Task SendObservedAsync(ITransport transport, byte[] raw, CancellationToken ct)
-        {
-            try
-            {
-                ct.ThrowIfCancellationRequested();
-                await transport.SendAsync(raw, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception)
-            {
-                // Transport errors surface through Closed on the next Poll.
+                if (acquired) connection.Gate.Release();
+                lock (_outboundBatch)
+                {
+                    connection.FlushRequests--;
+                    if (completed && generation == _connGen && transport == _transport)
+                    {
+                        AutoFlushCommands();
+                    }
+                }
             }
         }
 

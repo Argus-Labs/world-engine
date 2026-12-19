@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -42,9 +42,9 @@ namespace WorldEngine.World.Tests
             public void Dispose() => Inner.Dispose();
         }
 
-        private static async Task<ShardSession> Connect(ControlledTransport tr, int batchSize = 256)
+        private static async Task<ShardSession> Connect(ControlledTransport tr, int batchSize = 256, ShardSession? existing = null)
         {
-            var session = new ShardSession(Schema);
+            var session = existing ?? new ShardSession(Schema);
             await session.ConnectAsync("ws://localhost/ws", new ConnectOptions
             {
                 Transport = tr, MaxCommandBatchSize = batchSize,
@@ -55,25 +55,7 @@ namespace WorldEngine.World.Tests
             return session;
         }
 
-        private static ulong[] Sequences(ControlledTransport tr)
-        {
-            var seqs = new List<ulong>();
-            foreach (byte[] frame in tr.Inner.Sent.Skip(1))
-            {
-                var r = new MsgPackReader(frame);
-                Assert.That(r.ReadArrayHeader(), Is.EqualTo(2));
-                Assert.That(r.ReadUInt32(), Is.EqualTo(2));
-                int count = r.ReadArrayHeader();
-                for (int i = 0; i < count; i++)
-                {
-                    Assert.That(r.ReadArrayHeader(), Is.EqualTo(3));
-                    seqs.Add(r.ReadUInt64());
-                    Assert.That(r.ReadUInt32(), Is.EqualTo(Command.TypeId));
-                    r.ReadBytesSpan();
-                }
-            }
-            return seqs.ToArray();
-        }
+        private static ulong[] Sequences(ControlledTransport tr) => WireFrameHelper.DecodeBatchSeqs(tr.Inner.Sent).ToArray();
 
         private static async Task Reply(ShardSession session, ControlledTransport tr, params Task<Result>[] commands)
         {
@@ -115,10 +97,13 @@ namespace WorldEngine.World.Tests
             var command = session.Send(Command, 7);
             using var gate = new SemaphoreSlim(0);
             using var cts = new CancellationTokenSource();
-            tr.BeforeSend = ct => gate.WaitAsync(ct);
+            int entries = 0;
+            tr.BeforeSend = ct => { Interlocked.Increment(ref entries); return gate.WaitAsync(ct); };
             Task flush = session.FlushCommandsAsync(cts.Token);
             Assert.That(flush.IsCompleted, Is.False);
             Task retry = session.FlushCommandsAsync();
+            Assert.That(retry.IsCompleted, Is.False);
+            Assert.That(entries, Is.EqualTo(1));
             cts.Cancel();
             Assert.CatchAsync<OperationCanceledException>(async () => await flush);
             gate.Release(2);
@@ -132,9 +117,9 @@ namespace WorldEngine.World.Tests
         public async Task MultiChunkFlushAwaitsEveryChunkAndRetriesOnlyUnsentCommands(bool cancel)
         {
             var tr = new ControlledTransport();
-            using var session = await Connect(tr, 2);
-            // Artificial upload delay accumulates enough commands to require several chunks.
-            session.SimulateLatency(100000, 0);
+            double ms = 0;
+            using var session = await Connect(tr, 2, new ShardSession(Schema, () => ms));
+            session.SimulateLatency(100, 0);
             var commands = Enumerable.Range(0, 5).Select(i => session.Send(Command, i)).ToArray();
             using var gate = new SemaphoreSlim(0);
             using var cts = new CancellationTokenSource();
@@ -146,8 +131,7 @@ namespace WorldEngine.World.Tests
                 entered.TrySetResult(true);
                 return gate.WaitAsync(ct);
             };
-            // Move delayed commands into the batch without flushing them yet.
-            session.SimulateLatency(100000, 0);
+            ms = 200;
             Task flush = session.FlushCommandsAsync(cts.Token);
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.That(flush.IsCompleted, Is.False);
@@ -170,28 +154,201 @@ namespace WorldEngine.World.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public async Task SynchronousFlushObservesTransportErrorsAndPollCompletesPending(bool cancellation)
+        public async Task AsyncFlushConsumesTransportErrorsAndPollCompletesPending(bool cancellation)
         {
             var tr = new ControlledTransport();
             using var session = await Connect(tr);
             var command = session.Send(Command, 7);
-            var failed = new TaskCompletionSource<bool>();
-            tr.BeforeSend = async ct =>
+            int calls = 0;
+            tr.BeforeSend = ct =>
             {
-                await failed.Task;
-                tr.Inner.SimulateClose(WebSocketCloseCodes.Abnormal);
-                if (cancellation) throw new OperationCanceledException();
-                throw new IOException("send failed");
+                calls++;
+                return Task.FromException(cancellation ? new OperationCanceledException() : new IOException("send failed"));
             };
-            session.FlushCommands();
-            failed.SetResult(true);
-            // The async API must also consume transport failures when its caller did not cancel.
             await session.FlushCommandsAsync();
+            Assert.That(calls, Is.EqualTo(1));
+            Assert.That(session.CommandBytes, Is.Zero);
+            Assert.That(session.PendingCommands, Is.EqualTo(1));
+            tr.Inner.SimulateClose(WebSocketCloseCodes.Abnormal);
             session.Poll();
-            Assert.That(command.IsCompleted, Is.True);
             Assert.That((await command).Ok, Is.False);
             Assert.That(session.PendingCommands, Is.Zero);
             Assert.That(session.Status, Is.EqualTo(SessionStatus.Disconnected));
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static async Task ExerciseSynchronousFlushError(bool cancellation)
+        {
+            var tr = new ControlledTransport();
+            using var session = await Connect(tr);
+            _ = session.Send(Command, 7);
+            var failed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int calls = 0;
+            tr.BeforeSend = async ct =>
+            {
+                Interlocked.Increment(ref calls);
+                await failed.Task;
+                if (cancellation) throw new OperationCanceledException("flush-unobserved-test");
+                throw new IOException("flush-unobserved-test");
+            };
+            session.FlushCommands();
+            failed.SetResult(true);
+            // This queued request completes only after the fire-and-forget send has settled.
+            await session.FlushCommandsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(calls, Is.EqualTo(2));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task SynchronousFlushDoesNotRaiseUnobservedTaskException(bool cancellation)
+        {
+            int unobserved = 0;
+            void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+            {
+                if (args.Exception.Flatten().InnerExceptions.Any(e => e.Message == "flush-unobserved-test"))
+                    Interlocked.Increment(ref unobserved);
+            }
+            TaskScheduler.UnobservedTaskException += OnUnobserved;
+            try
+            {
+                await ExerciseSynchronousFlushError(cancellation);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                Assert.That(unobserved, Is.Zero);
+            }
+            finally { TaskScheduler.UnobservedTaskException -= OnUnobserved; }
+        }
+
+        [Test]
+        public async Task NonCanceledOverlappingFlushesSendEachCommandOnce()
+        {
+            var tr = new ControlledTransport();
+            using var session = await Connect(tr);
+            var command = session.Send(Command, 7);
+            using var gate = new SemaphoreSlim(0);
+            int calls = 0;
+            tr.BeforeSend = ct => { Interlocked.Increment(ref calls); return gate.WaitAsync(ct); };
+            Task first = session.FlushCommandsAsync();
+            Task second = session.FlushCommandsAsync();
+            Assert.That(calls, Is.EqualTo(1));
+            Assert.That(second.IsCompleted, Is.False);
+            gate.Release(2);
+            await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(calls, Is.EqualTo(1));
+            Assert.That(Sequences(tr), Is.EqualTo(new ulong[] { 1 }));
+            await Reply(session, tr, command);
+        }
+
+        [Test]
+        public async Task CancelingQueuedFlushDoesNotCancelActiveSend()
+        {
+            var tr = new ControlledTransport();
+            using var session = await Connect(tr);
+            var command = session.Send(Command, 7);
+            using var gate = new SemaphoreSlim(0);
+            using var cancel = new CancellationTokenSource();
+            int calls = 0;
+            tr.BeforeSend = ct => { Interlocked.Increment(ref calls); return gate.WaitAsync(ct); };
+            Task first = session.FlushCommandsAsync();
+            Task second = session.FlushCommandsAsync(cancel.Token);
+            Assert.That(calls, Is.EqualTo(1));
+            cancel.Cancel();
+            var error = Assert.CatchAsync<OperationCanceledException>(async () => await second);
+            Assert.That(error!.CancellationToken, Is.EqualTo(cancel.Token));
+            Assert.That(first.IsCompleted, Is.False);
+            gate.Release();
+            await first.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(Sequences(tr), Is.EqualTo(new ulong[] { 1 }));
+            await Reply(session, tr, command);
+        }
+
+        [Test]
+        public async Task ReconnectedSessionIsIndependentOfStalledUnownedTransport()
+        {
+            var old = new ControlledTransport();
+            using var session = await Connect(old);
+            var stall = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            old.BeforeSend = ct => stall.Task;
+            var abandoned = session.Send(Command, 7);
+            Task oldFlush = session.FlushCommandsAsync();
+            try
+            {
+                session.SimulateDisconnect();
+                session.Poll();
+                Assert.That((await abandoned).Ok, Is.False);
+                var next = new ControlledTransport();
+                await Connect(next, existing: session);
+                var command = session.Send(Command, 8);
+                await session.FlushCommandsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.That(oldFlush.IsCompleted, Is.False);
+                Assert.That(Sequences(next), Is.EqualTo(new ulong[] { 1 }));
+                await Reply(session, next, command);
+            }
+            finally
+            {
+                stall.TrySetResult(true);
+                await oldFlush.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+
+        [Test]
+        public async Task TransportErrorStopsMultiChunkFlushWithoutDiscardingOrCountingCommands()
+        {
+            double ms = 0;
+            var tr = new ControlledTransport();
+            using var session = await Connect(tr, 2, new ShardSession(Schema, () => ms));
+            session.SimulateLatency(100, 0);
+            var commands = Enumerable.Range(0, 5).Select(i => session.Send(Command, i)).ToArray();
+            ms = 200;
+            int calls = 0;
+            tr.BeforeSend = ct => { calls++; throw new IOException("send failed"); };
+            await session.FlushCommandsAsync();
+            Assert.That(calls, Is.EqualTo(1));
+            Assert.That(session.CommandBytes, Is.Zero);
+            Assert.That(session.PendingCommands, Is.EqualTo(5));
+            Assert.That(Sequences(tr), Is.Empty);
+            tr.BeforeSend = null;
+            await session.FlushCommandsAsync();
+            Assert.That(Sequences(tr), Is.EqualTo(new ulong[] { 1, 2, 3, 4, 5 }));
+            await Reply(session, tr, commands);
+        }
+
+        [Test]
+        public async Task AutomaticFlushBatchesBurstWhileEarlierSendIsInFlight()
+        {
+            var tr = new ControlledTransport();
+            using var session = await Connect(tr, 2);
+            // Completing this source inline settles the entire automatic flush, including
+            // its finally block, before we inspect the remaining partial batch.
+            var gate = new TaskCompletionSource<bool>();
+            int calls = 0;
+            tr.BeforeSend = ct => { calls++; return gate.Task; };
+            var commands = Enumerable.Range(0, 7).Select(i => session.Send(Command, i)).ToArray();
+            Assert.That(calls, Is.EqualTo(1));
+            gate.SetResult(true);
+            Assert.That(Sequences(tr), Is.EqualTo(new ulong[] { 1, 2, 3, 4, 5, 6 }));
+            Assert.That(calls, Is.EqualTo(3));
+            session.Poll();
+            await session.FlushCommandsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(Sequences(tr), Is.EqualTo(new ulong[] { 1, 2, 3, 4, 5, 6, 7 }));
+            await Reply(session, tr, commands);
+        }
+
+        [Test]
+        public async Task CallerCancellationNormalizesNonCancellationTransportError()
+        {
+            var tr = new ControlledTransport();
+            using var session = await Connect(tr);
+            var command = session.Send(Command, 7);
+            using var cancel = new CancellationTokenSource();
+            tr.BeforeSend = ct => { cancel.Cancel(); throw new IOException("socket aborted"); };
+            var error = Assert.CatchAsync<OperationCanceledException>(async () => await session.FlushCommandsAsync(cancel.Token));
+            Assert.That(error!.CancellationToken, Is.EqualTo(cancel.Token));
+            Assert.That(session.CommandBytes, Is.Zero);
+            tr.BeforeSend = null;
+            await session.FlushCommandsAsync();
+            await Reply(session, tr, command);
         }
     }
 }

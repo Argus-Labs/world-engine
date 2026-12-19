@@ -15,28 +15,6 @@ namespace WorldEngine.World.Tests
         private static readonly WorldSchema ClockSchema = new WorldSchema(
             4u, "clock-hash", 1UL, Array.Empty<string>(), new ITypeDescriptor[] { AttackCmd });
 
-        private static List<ulong> DecodeBatchSeqs(List<byte[]> sentFrames)
-        {
-            var seqs = new List<ulong>();
-            // Skip frame 0 (ClientHello).
-            for (int i = 1; i < sentFrames.Count; i++)
-            {
-                var r = new MsgPackReader(sentFrames[i]);
-                Assert.That(r.ReadArrayHeader(), Is.EqualTo(2));
-                if (r.ReadUInt32() != 2u) continue;
-                int count = r.ReadArrayHeader();
-                for (int j = 0; j < count; j++)
-                {
-                    Assert.That(r.ReadArrayHeader(), Is.EqualTo(3));
-                    seqs.Add(r.ReadUInt64());
-                    r.ReadUInt32();
-                    r.ReadBytesSpan();
-                }
-            }
-
-            return seqs;
-        }
-
         [Test]
         public async Task LatencyUsesQueueAgeSoLongFramesDoNotCompoundDelay()
         {
@@ -54,15 +32,15 @@ namespace WorldEngine.World.Tests
             ms = 12;
             Task<Result> second = session.Send(AttackCmd, 3);
             session.Poll();
-            Assert.That(DecodeBatchSeqs(tr.Sent), Is.Empty);
+            Assert.That(WireFrameHelper.DecodeBatchSeqs(tr.Sent), Is.Empty);
 
             ms = 51;
             session.Poll();
-            Assert.That(DecodeBatchSeqs(tr.Sent), Is.EqualTo(new[] { 1UL }));
+            Assert.That(WireFrameHelper.DecodeBatchSeqs(tr.Sent), Is.EqualTo(new[] { 1UL }));
 
             ms = 65;
             session.Poll();
-            Assert.That(DecodeBatchSeqs(tr.Sent), Is.EqualTo(new[] { 1UL, 2UL }));
+            Assert.That(WireFrameHelper.DecodeBatchSeqs(tr.Sent), Is.EqualTo(new[] { 1UL, 2UL }));
 
             tr.Deliver(WireFrameHelper.TickFrame(2, false, null, WireFrameHelper.OwnBlock(replies: new[] { (1UL, ReplyCode.Ok, "") })));
             ms = 90;
@@ -96,13 +74,13 @@ namespace WorldEngine.World.Tests
             session.SimulateLatency(5000, 0, 3, seed: 23);
             _ = session.Send(AttackCmd, 3);
             _ = session.Send(AttackCmd, 4);
-            Assert.That(DecodeBatchSeqs(tr.Sent), Is.Empty);
+            Assert.That(WireFrameHelper.DecodeBatchSeqs(tr.Sent), Is.Empty);
 
             session.SimulateLatency(0, 0);
             _ = session.Send(AttackCmd, 5);
             session.FlushCommands();
 
-            Assert.That(DecodeBatchSeqs(tr.Sent), Is.EqualTo(new[] { 1UL, 2UL, 3UL }));
+            Assert.That(WireFrameHelper.DecodeBatchSeqs(tr.Sent), Is.EqualTo(new[] { 1UL, 2UL, 3UL }));
         }
 
         [Test]

@@ -52,6 +52,28 @@ namespace WorldEngine.World.Tests
 
     internal static class WireFrameHelper
     {
+        public static List<ulong> DecodeBatchSeqs(List<byte[]> sentFrames)
+        {
+            var seqs = new List<ulong>();
+            // Skip frame 0 (ClientHello).
+            for (int i = 1; i < sentFrames.Count; i++)
+            {
+                var r = new MsgPackReader(sentFrames[i]);
+                Assert.That(r.ReadArrayHeader(), Is.EqualTo(2));
+                if (r.ReadUInt32() != 2u) continue;
+                int count = r.ReadArrayHeader();
+                for (int j = 0; j < count; j++)
+                {
+                    Assert.That(r.ReadArrayHeader(), Is.EqualTo(3));
+                    seqs.Add(r.ReadUInt64());
+                    r.ReadUInt32();
+                    r.ReadBytesSpan();
+                }
+            }
+
+            return seqs;
+        }
+
         public static byte[] ServerHello(
             HelloStatus status,
             string hash = "hash-v1",
@@ -898,7 +920,9 @@ namespace WorldEngine.World.Tests
                 await sending.Task.WaitAsync(deadline.Token);
                 Assert.That(flush.IsCompleted, Is.False);
                 cancel.Cancel();
-                Assert.CatchAsync<OperationCanceledException>(async () => await flush.WaitAsync(deadline.Token));
+                var error = Assert.CatchAsync<OperationCanceledException>(async () => await flush.WaitAsync(deadline.Token));
+                Assert.That(error!.CancellationToken, Is.EqualTo(cancel.Token));
+                Assert.That(deadline.IsCancellationRequested, Is.False);
                 while (!pending.IsCompleted)
                 {
                     deadline.Token.ThrowIfCancellationRequested();
@@ -908,12 +932,15 @@ namespace WorldEngine.World.Tests
                 Assert.That((await pending).Ok, Is.False);
                 Assert.That(session.PendingCommands, Is.Zero);
                 Assert.That(session.Status, Is.EqualTo(SessionStatus.Disconnected));
+                Assert.That(session.CommandBytes, Is.Zero);
+                Assert.That(deadline.IsCancellationRequested, Is.False);
             }
             finally
             {
                 stop.TrySetResult(true);
                 listener.Stop();
-                await server.WaitAsync(deadline.Token);
+                using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await server.WaitAsync(shutdown.Token);
             }
         }
 
