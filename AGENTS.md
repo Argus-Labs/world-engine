@@ -18,7 +18,7 @@ moon run world-engine:build       # Build the runtime, libraries, templates and 
 moon run world-engine:lint        # Lint those Go packages
 moon run world-engine:test        # Test those Go packages
 moon run world-engine:test-ci     # Run Go tests with coverage and JUnit reports
-moon run world-engine:test-race   # Check the tick loop, sessions, storage, links and local runner
+moon run world-engine:test-race   # Check the tick loop, sessions, snapshots, links and local runner
 moon run world-engine:test-soak   # Run 15 minutes of session churn, outside normal CI
 moon run world-engine:test-release # Run pkg/immutable tests with assertions compiled out
 moon run world-engine:proto-gen   # Regenerate Go, TypeScript and C# protos with buf

@@ -24,7 +24,7 @@
 ## ⚠️ Work in Progress
 
 The [quickstart](docs/quickstart.mdx) walks through a playable example. See
-[modules and systems](docs/world/systems.mdx) for the Go API and
+[games and state](docs/world/systems.mdx) for the Go API and
 [clients](docs/world/clients.mdx) for Go, TypeScript, Three.js and Unity.
 Follow the [release and recovery checklist](docs/world/operations.mdx) to test
 a deployment. The framework is under active development and its APIs can change.
@@ -45,8 +45,8 @@ inside the game. Edit a Go file to regenerate bindings and start a fresh
 playtest. Run your graphical client separately. Use `--client csharp` or
 `--client typescript,csharp` for other bindings, or omit it for a server-only game.
 
-Run `go tool world check` to verify the project. To record a session for replay,
-start `go tool world dev` and run `go tool world replay` after stopping it.
+Run `go tool world check` to verify the project. Start `go tool world dev`
+to keep snapshots on disk across restarts.
 
 ## Repository map
 
@@ -66,7 +66,7 @@ The standalone [Box2D](pkg/box2d/) and [immutable](pkg/immutable/) libraries kee
 
 ## Go packages
 
-Start with [world](world) for modules, systems and ticks. Use
+Start with [world](world) for games, stores and ticks. Use
 [worldtest](world/worldtest) to run the same game under a manual clock.
 
 | Task | Package under `world` |
@@ -76,7 +76,7 @@ Start with [world](world) for modules, systems and ticks. Use
 | Apply client state updates | [sync](world/sync) |
 | Send messages between shards | [intershard](world/intershard) |
 | Simulate 2D bodies and collisions | [physics](world/physics) |
-| Record and replay ticks | [journal](world/journal) |
+| Persist and restore snapshots | [snapshot](world/snapshot) |
 | Read wire schemas and codecs | [wire](world/wire) |
 | Generate schemas and client code | [wiregen](world/wiregen) |
 
@@ -95,7 +95,7 @@ moon run world-engine:lint-fix       # Apply lint fixes
 moon run world-engine:test           # Run runtime and library tests
 moon run world-engine:test-ci        # Write coverage.out and junit.xml
 moon run world-engine:test-race      # Check multiplayer concurrency
-moon run world-engine:world-fuzz     # Fuzz the shard against its model for 10 minutes
+moon run world-engine:world-fuzz     # Fuzz wire, sync privacy and intershard envelopes
 moon run world-engine:test-soak      # Run a live shard under churn for 15 minutes
 TEST_SEED=123 moon run world-engine:test  # Replay a test seed
 ```
@@ -147,9 +147,10 @@ Go, client and determinism checks run on pull requests, pushes to `main` or
 `release/**`, and tags. Feature branches get these checks through their pull requests.
 Workflows select explicit Moon targets so cleanup and formatting never run automatically.
 
-Physics replay requires the same build and CPU architecture. The World workflow runs
-the Box2D suite on amd64 and arm64. Each runner compares serial and parallel simulations
-locally. The Box2D workflow adds race and internal assertion checks.
+Box2D physics determinism requires the same build and CPU architecture. The World workflow runs
+wire fixtures, fixed-point checks and the Box2D/physics suite on amd64 and arm64. Each runner
+compares serial and parallel simulations locally. The Box2D workflow adds race and internal
+assertion checks.
 
 ### Amp orbs
 

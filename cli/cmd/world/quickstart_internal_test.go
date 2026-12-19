@@ -170,9 +170,9 @@ func quickstartFiles(t *testing.T, page string) map[string]string {
 		files[m[1]] = m[2]
 	}
 
-	// What the test relies on: the feature, the manifest that declares it, and its test.
+	// What the test relies on: the feature, the game entry that wires it, and its test.
 	for _, name := range []string{
-		"server/game/score.go", "server/game/module.go", "server/game/score_test.go",
+		"server/game/score.go", "server/game/game.go", "server/game/score_test.go",
 	} {
 		require.Contains(t, files, name, "%s gives no %s", page, name)
 	}

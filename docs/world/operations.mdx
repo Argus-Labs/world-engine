@@ -5,7 +5,8 @@ description: Check a game, build its server and rehearse a restart before accept
 
 Rehearse with the exact executable, game settings and storage you plan to
 deploy. These commands use a single-shard starter. For a project with several
-shards, build each entry point and give every running instance its own journal.
+shards, build each entry point and give every running instance its own snapshot
+directory.
 
 ## Check the release
 
@@ -19,7 +20,7 @@ For subsequent releases, fetch your last release tag and pass it with
 `--released`. For example, `world check --race --released v1.0.0 --json`
 compares the current schemas to those in `v1.0.0`. Repeat the flag for
 other supported releases. A new path may mean a moved lock. Review
-[the generation report](/world/journal#types) before treating a schema as new.
+[the generation report](/world/snapshots#types) before treating a schema as new.
 
 The report stops on the first failure. Check the exit status and read the
 step's `detail`.
@@ -29,30 +30,29 @@ step's `detail`.
 | `gen` | Generated schemas, Go codecs, configured client files and requested lock history |
 | `build` | Every declared shard is a main package that links successfully |
 | `test` | The project's Go tests, with the race detector when requested |
-| `vet` | Determinism rules for simulation code |
 
-Race detection needs cgo and a supported platform. Build and test the actual
-clients separately. Try two players, interrupted commands, a reconnect and a
-restart with a previously released client.
+Race detection needs cgo and a supported platform. Include `worldtest.FuzzRestore`
+in your Go test suite so snapshot save/restore hooks are exercised in CI. Build and
+test the actual clients separately. Try two players, interrupted commands, a
+reconnect and a restart with a previously released client.
 
 ## Build a single artifact
 
 `world.toml` configures the CLI. A standalone server reads
-[environment variables](/world/journal#running-a-shard). Keep the executable,
-its version output and the corresponding settings together.
+[environment variables](/world/snapshots#running-a-shard). Keep the executable,
+its `version` output and the corresponding settings together.
 
 ```bash
 mkdir -p bin
 go build -trimpath -o bin/game ./server
 export WORLD_PROJECT=my-game WORLD_SHARD_ID=game WORLD_TICK_RATE=20
 export WORLD_LISTEN=127.0.0.1:5000
-export WORLD_JOURNAL_DIR="$PWD/journal/rehearsal"
+export WORLD_SNAPSHOT_DIR="$PWD/snapshots/rehearsal"
 ./bin/game version
-./bin/game schedule --json
 ./bin/game --json
 ```
 
-Use a new journal directory for the first rehearsal. Wait for a single
+Use a new snapshot directory for the first rehearsal. Wait for a single
 `ready` event on stdout. The process keeps running and sends logs to stderr.
 From a second terminal, check the player listener.
 
@@ -61,8 +61,8 @@ curl --fail --head http://127.0.0.1:5000/readyz
 curl --fail --head http://127.0.0.1:5000/livez
 ```
 
-Route new connections only when [readiness](/world/journal#health-checks)
-returns 200. Allow time for journal recovery before applying liveness checks.
+Route new connections only when [readiness](/world/snapshots#health-checks)
+returns 200. Allow time for snapshot recovery before applying liveness checks.
 A paused process can be live while it is unready.
 
 With a streaming gateway, bound the time to connect to a backend and receive
@@ -74,43 +74,29 @@ Check that clients can reconnect and send a command once the shard is back.
 ## Rehearse recovery
 
 Connect a player, change a visible value and record it. Stop the process with
-<kbd>Ctrl+C</kbd> or SIGTERM and wait for a clean exit. In the original shell,
-with the same settings, replay the stopped journal.
+<kbd>Ctrl+C</kbd> or `SIGTERM` and wait for a clean exit (which flushes a final
+snapshot). Start `./bin/game --json` again on the same `WORLD_SNAPSHOT_DIR`,
+reconnect and confirm the value is still there.
 
-```bash
-./bin/game replay --journal "$WORLD_JOURNAL_DIR" --json
-```
+Test an unclean kill (`SIGKILL`) separately on disposable storage:
+- Verify the shard boots from the latest retained snapshot (or falls back to the
+  previous retained snapshot if the newest file was truncated).
+- Confirm clients handle the bumped `stream_epoch` and replace local state cleanly
+  even when the restored tick is lower than the last frame they saw.
 
-Expect exit code 0, a nonzero tick count and every tick verified. A result of
-`unverified` needs investigation even when no digest diverged. Run
-`./bin/game --json` again, reconnect and confirm the value is still there.
-Test an interrupted shutdown separately on disposable storage. A client may
-have seen a later tick than the one the server recovered.
+Keep a backup copy of the complete stopped snapshot directory, including
+`host.json`, before upgrading. Only one process may lock a snapshot directory at
+a time. Rehearse booting the new binary against a copy of production snapshots
+before switching traffic.
 
-Keep a copy of the complete stopped journal, including `host.json`, before
-upgrading. Only one process can own it. An upgrade following a crash may need
-[the old executable to finish recovery](/world/journal#when-a-rebuilt-shard-refuses-its-journal).
-Rehearse restoring a copy before switching builds.
+### Rehearse a rollback deploy
 
-### Verify a journal that spans an upgrade
-
-Save each release's executable, settings and last committed tick. After a
-clean stop, the replay report's `to` field gives the last tick. A newer
-executable can start from that snapshot but cannot verify the old build's
-digests.
-
-If you upgraded after tick 12000 and the journal still contains ticks from
-both releases, replay each range with the settings that wrote it. The bounds
-are inclusive.
-
-```bash
-./bin/game-v1 replay --journal "$WORLD_JOURNAL_DIR" --to 12000 --json
-./bin/game-v2 replay --journal "$WORLD_JOURNAL_DIR" --from 12001 --json
-```
-
-Check that the ranges cover every retained tick without gaps and that
-`verified` equals `ticks` in each report. Keep the original binaries until
-their ticks have aged out of the journals and backups you need to verify.
+If you roll back to an older binary whose schema revision is behind the latest
+snapshot's embedded lock (within the same protocol epoch), boot fails fast with
+`snapshot.ErrNewerSnapshot` naming both revisions. Rehearse whether your rollback
+plan restores a pre-upgrade snapshot backup or opts into
+`WORLD_ALLOW_NEWER_SNAPSHOT=true` (see
+[Upgrades and rollbacks](/world/snapshots#upgrades-and-rollbacks)).
 
 ## Before opening the server to players
 
@@ -120,19 +106,22 @@ their ticks have aged out of the journals and backups you need to verify.
   or supply your own authenticator. Leave debugging off. Use a gateway that
   supports streaming responses and the transport your client uses.
 - **Measure capacity.** At 20 ticks per second, each tick has 50 ms.
-  Test peak sessions, join bursts, slow readers and journal writes together.
+  Test peak sessions, join bursts, slow readers and snapshot encode/fsync together.
+  Watch `world.snapshot.encode.duration` and `world.snapshot.duration` under peak
+  entity counts and durable outbox volume.
   For a starting workload, run `npm run load:arcade` in `examples/` after
   `npm run setup`. Replace its moves and state checks with your game's rules.
   Compare the number of scheduled and completed inputs as well as latency.
   Set `WORLD_MAX_SESSIONS` from those results. It defaults to unlimited.
   Tune pending commands and outgoing queues against the memory available.
 - **Observe the game.** Set a metrics endpoint and, if needed, a trace
-  endpoint. Watch [tick duration, overruns, journal lag, session refusals
-  and shard halts](/world/telemetry#metrics). Test your alerts with the
-  same deployment settings.
-- **Allow time to stop.** Remove the instance from routing and send SIGTERM.
-  Allow for two phases of up to `WORLD_SHUTDOWN_TIMEOUT` each, plus telemetry
-  shutdown and a margin. Measure under load before setting the supervisor's
-  termination deadline.
-- **Choose what may roll back.** Client replies can arrive before disk sync.
-  Keep actions that need permanent confirmation outside the simulation.
+  endpoint. Watch [tick duration, overruns, snapshot lag, snapshot encode/write
+  duration, session refusals and shard halts](/world/telemetry#metrics). Test
+  your alerts with the same deployment settings.
+- **Allow time to stop.** Remove the instance from routing and send `SIGTERM`.
+  Allow time for `WORLD_SHUTDOWN_TIMEOUT` (draining sessions, writing the final
+  snapshot and flushing links), plus telemetry shutdown and a margin. Measure
+  under load before setting the supervisor's termination deadline.
+- **Choose what may roll back.** Client replies can arrive before the next
+  snapshot fsync. Keep actions that need permanent external confirmation outside
+  the simulation, or send them via `Outbox.PostDurable`.

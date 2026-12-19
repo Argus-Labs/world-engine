@@ -34,8 +34,8 @@ tasks:
     options:
       runInCI: true
   test-race:
-    description: 'Check concurrent sessions, replication, journals, shard links, templates and CLI runtime packages'
-    command: 'go test -race -count 1 -timeout 20m ./world ./world/session ./world/server ./world/sync ./world/intershard ./world/journal ./templates/... ./cli/internal/local ./cli/internal/docker/... ./cli/internal/tui/... ./cli/internal/edge/... ./cli/internal/shardclient/... ./cli/internal/debug/... ./cli/internal/shardbin/...'
+    description: 'Check concurrent sessions, replication, snapshots, shard links, templates and CLI runtime packages'
+    command: 'go test -race -count 1 -timeout 20m ./world ./world/session ./world/server ./world/sync ./world/intershard ./world/snapshot ./templates/... ./cli/internal/local ./cli/internal/docker/... ./cli/internal/tui/... ./cli/internal/edge/... ./cli/internal/shardclient/... ./cli/internal/debug/... ./cli/internal/shardbin/...'
     options:
       runInCI: true
   test-soak:
@@ -64,13 +64,9 @@ tasks:
     script: |
       set -e
       go run ./cli/cmd/world gen --check --released origin/main ./tests/fixtures/kitchen ./tests/fixtures/kitchen/pantry
-      # Follow the load-test lock through the package move until main has the new path.
-      loadtest=world/sync/testdata/loadtest
-      released=origin/main:$loadtest/world.lock
-      if ! git cat-file -e "$released" 2>/dev/null; then
-        released=origin/main:world/replica/testdata/loadtest/world.lock
-      fi
-      go run ./cli/cmd/world gen --check --released "$released" "./$loadtest"
+      go run ./cli/cmd/world gen --check --released origin/main ./world/sync/testdata/loadtest
+      go run ./cli/cmd/world gen --check --released origin/main ./world/wiregen/testdata/kitchen ./world/wiregen/testdata/kitchen/pantry
+      go run ./cli/cmd/world gen --check --released origin/main ./world/wiregen/testdata/physicsgame
       go run ./cli/cmd/world gen --check --released origin/main ./tests/fixtures/combat
       go run ./cli/cmd/world gen --check --released origin/main ./tests/conformance/shapes ./tests/conformance/shapes/depot
       go run ./cli/cmd/world gen --check --released origin/main ./tests/conformance/shatter/combat
@@ -78,6 +74,7 @@ tasks:
         go run ./cli/cmd/world gen --check --released origin/main -C "$(dirname "$manifest")"
       done
       go run ./cli/cmd/world gen --check --released origin/main ./cli/commands/gen/testdata/linked
+      go run ./cli/cmd/world gen --check --released origin/main ./cli/internal/shardtest/testgame
       go run ./cli/cmd/world gen --check --released origin/main ./templates/basic/server/game
       go run ./cli/cmd/world gen --check --released origin/main ./templates/bare-bone/server/game
       go run ./cli/cmd/world gen --check --released origin/main ./templates/multi-shard/server/game/game
@@ -93,20 +90,15 @@ tasks:
     script: |
       rm -f coverage.out junit.xml
       go clean -cache -testcache
-  # Replay uses the same build and architecture that recorded the journal.
-  # CI runs the simulation tests independently on each supported target.
-  world-determinism-gate:
-    options:
-      runInCI: true
-    description: 'Assert the World framework packages break no determinism source rule'
-    command: "go test ./world/vet/ -run '^TestFramework' -count 1 -v"
+  # Wire encoding, fixed-point arithmetic and Box2D physics must agree across
+  # supported targets. CI runs these checks on each supported architecture.
   world-determinism-golden:
     options:
       runInCI: true
-    description: 'Check digest and wire fixtures, fixed point and same-build physics replay'
+    description: 'Check wire fixtures, fixed point and physics determinism'
     script: |
       set -e
-      go test -count 1 -run Golden ./world/ ./world/wire/
+      go test -count 1 -run Golden ./world/wire/
       go test -count 1 ./world/fixed/... ./pkg/box2d/ ./world/physics/...
   world-allocs:
     options:
@@ -116,8 +108,13 @@ tasks:
   world-fuzz:
     options:
       runInCI: false
-    description: 'Fuzz the World shard against its reference model for ten minutes'
-    command: "go test ./world/ -run '^$' -fuzz '^FuzzShardVsModel$' -fuzztime 10m"
+    description: 'Fuzz wire decoding, sync privacy and intershard envelope decoding'
+    script: |
+      set -e
+      FUZZ_TIME="${WORLD_FUZZ_TIME:-3m}"
+      go test ./world/wire/ -run '^$' -fuzz '^FuzzDecode$' -fuzztime "$FUZZ_TIME"
+      go test ./world/sync/ -run '^$' -fuzz '^FuzzPrivacy$' -fuzztime "$FUZZ_TIME"
+      go test ./world/intershard/ -run '^$' -fuzz '^FuzzDecodeEnvelope$' -fuzztime "$FUZZ_TIME"
   determinism-race:
     options:
       runInCI: true

@@ -144,9 +144,9 @@ func main() {
 	assert.Contains(t, genCode, "wireAppendPos")
 }
 
-// TestGenerateGameDefinitionAllForms checks all four accepted //world:game constructor signatures
-// and verifies the generated Definition(...) parses cleanly and emits the expected server.Define
-// call. (Uses GenerateNoCompile until world/server is ported to v3 in Wave 4.)
+// TestGenerateGameDefinitionAllForms checks all accepted //world:game constructor signatures and
+// verifies the generated Definition(...) parses, compiles against world/server.Define, and emits
+// the expected server.Define call.
 func TestGenerateGameDefinitionAllForms(t *testing.T) {
 	t.Parallel()
 
@@ -231,7 +231,7 @@ func (*Game) Update(*world.Context) {}
 
 `+tc.body+"\n")
 
-			res, err := wiregen.GenerateNoCompile(wiregen.Options{Patterns: []string{pat}})
+			res, err := wiregen.Generate(wiregen.Options{Patterns: []string{pat}})
 			require.NoError(t, err)
 
 			var genCode string

@@ -1,27 +1,10 @@
 name: Determinism (World)
 
-# The framework's simulation packages must give the same bits on every
-# machine that runs the same build: a journal recorded on one machine is
-# replayed on another of the same architecture.
-# The gate tests check the packages frameworkScope() lists in
-# world/vet/gate_test.go, the one place to extend it: today the
-# shard core, fixed, wire, physics and intershard. Every check fails the
-# gate, reading the files of the linux/arm64 and linux/amd64 builds, except
-# maprange on the core, which is logged. isc is gated on every rule: the three
-# files that hold its link's goroutines (link.go, receiver.go, sender.go)
-# allow nondet with a file-level `//world:allow nondet` and its reason, and
-# the rest of isc has no allowance. The test log prints the scope and each
-# package's report. The packages that run outside ticks (host, journal,
-# transport, sync) are not scanned; TestFrameworkScopeIsComplete makes a new
-# package a choice between the two lists.
+# Wire encoding, fixed-point arithmetic, Box2D/physics simulation, and hot-path
+# allocation checks run across both amd64 and arm64 runners.
 #
-# Games are not gated here. A game opts in with `world vet --enforce`, which
-# runs a set of named checks over its simulation packages. A clean run is not
-# proof of replay: a game still needs replay tests on every architecture it
-# deploys to.
-#
-# Each runner compares physics replays with its own serial execution. The
-# checked-in physics traces cover plain amd64 only.
+# Each runner compares parallel Box2D/physics steps with its own serial execution.
+# Checked-in physics traces cover plain amd64 only.
 
 on:
   push:
@@ -75,13 +58,7 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
 
-      # Fails on hand-written assembly or a source rule finding. The source
-      # rules read every target's build from any machine, so amd64 runs it.
-      - name: Assert the framework breaks no determinism rule
-        if: matrix.arch == 'amd64'
-        run: moon run world-engine:world-determinism-gate
-
-      - name: Check state digests, wire bytes, fixed point and local physics replay
+      - name: Check wire fixtures, fixed point and physics determinism
         run: moon run world-engine:world-determinism-golden
 
       # The whole suite runs in common-go-ci.yaml with coverage, which changes what escapes to

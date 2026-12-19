@@ -1,10 +1,10 @@
 ---
 title: Quickstart
-description: Build a world, run it without Docker, add a feature, test it, and replay its journal.
+description: Build a world, run it without Docker, add a feature, test it, and recover from snapshots.
 ---
 
 Give a player one point per command. You'll playtest changes on save, send commands
-from the terminal, test the game in memory and replay a recorded run.
+from the terminal, test the game in memory, and verify state survives a restart.
 
 You'll need Go 1.27.4 and Git. Only the optional Docker section needs Docker.
 
@@ -27,7 +27,7 @@ world setup ../my-game -t bare
 cd ../my-game
 ```
 
-The **bare** template gives you an empty game module and one server instance,
+The **bare** template gives you an empty game and one server instance,
 called the `game` shard. Inside the project, `world` uses the CLI pinned in `go.mod`.
 For a [typed client](/world/clients#keep-bindings-in-sync), add `--client typescript`
 or `--client csharp` to setup. This walkthrough uses the CLI as the client.
@@ -39,7 +39,7 @@ my-game/
 └── server/
     ├── main.go                # runs the game definition with world.Main
     └── game/                  # the game package
-        ├── module.go          # the state, messages and systems of your world
+        ├── game.go            # registers state and messages, and runs each tick
         ├── game_test.go
         ├── world.lock         # generated: the wire schema, never edited by hand
         ├── game.proto         # generated
@@ -73,7 +73,7 @@ and save again. Run any graphical client separately.
 
 ## 3. Add scoring
 
-When a player sends `Collect`, the system adds a point to their `Score` and sends
+When a player sends `Collect`, the game adds a point to their `Score` and sends
 a private `Scored` event. Create `server/game/score.go`.
 
 ```go server/game/score.go
@@ -95,40 +95,31 @@ type Scored struct {
 	Points uint32
 }
 
-// ScoreSystem gives the sender of every Collect a point.
-type ScoreSystem struct {
-	Commands world.Cmds[Collect]
-	Entities world.Entities
-	Scores   world.Write[Score]
-	Scored   world.Emit[Scored]
-}
-
-// Run implements the system.
-func (s ScoreSystem) Run(world.Tick) {
-	s.Commands.Each(func(cmd world.Cmd[Collect]) error {
-		e, score, found := s.Scores.FirstOwnedBy(cmd.Sender)
+// stepScoring gives the sender of every Collect a point.
+func (g *Game) stepScoring(ctx *world.Context) {
+	for cmd := range g.Collects.All(ctx) {
+		e, score, found := g.Scores.FirstOwnedBy(cmd.Sender)
 		if !found {
-			e = s.Entities.Spawn(cmd.Sender)
+			e = ctx.Entities.Spawn(cmd.Sender)
 		}
 		score.Points++
-		s.Scores.Set(e, score)
-		s.Scored.Send(Scored{Player: cmd.Sender, Points: score.Points})
-		return nil
-	})
+		g.Scores.Set(e, score)
+		g.Scored.To(ctx, cmd.Sender, Scored{Player: cmd.Sender, Points: score.Points})
+	}
 }
 ```
 
 `FirstOwnedBy` finds the first entity the sender owns with a score, in spawn order.
 The first command creates one. Each later command updates the same row.
-Returning an error from the handler rolls back that command's changes.
-See [writing rows](/world/systems#writing-rows) for how updates work inside a command.
+Validate inputs before mutating state and call `cmd.Reject(msg)` to refuse a command.
+See [commands and inputs](/world/systems#commands-and-inputs) for command replies.
 
-Register the three types and the system in `server/game/module.go`. Replace the file with the following.
+Register the three types and call `stepScoring` from `Update` in `server/game/game.go`. Replace the file with the following.
 
-```go server/game/module.go
+```go server/game/game.go
 // Package game tracks the points each player collects.
 //
-// The wire schema of the declared types is pinned in world.lock, and wire.gen.go holds their
+// The wire schema of the registered types is pinned in world.lock, and wire.gen.go holds their
 // codecs: run `world gen` after changing a type, and commit what it writes.
 package game
 
@@ -137,28 +128,40 @@ import (
 	"github.com/argus-labs/world-engine/world/session"
 )
 
-// Modules lists the modules that make up the world, in execution order.
+// Game holds the stores and messages of the world.
+type Game struct {
+	Sessions session.Signals
+	Scores   world.Table[Score]
+	Collects world.Command[Collect]
+	Scored   world.Event[Scored]
+}
+
+// New registers the world's stores and messages on reg.
 //
 //world:game
-func Modules() []world.ModuleDef {
-	return []world.ModuleDef{
-		session.Module(),
-		world.Module("game",
-			world.Component[Score](world.Public),
-			world.Command[Collect](),
-			world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
-			world.System(ScoreSystem{}),
-		),
+func New(reg *world.Registry) *Game {
+	return &Game{
+		Sessions: session.NewSignals(reg),
+		Scores:   world.NewTable[Score](reg, "game.Score", world.Public),
+		Collects: world.NewCommand[Collect](reg, "game.Collect"),
+		Scored:   world.NewEvent[Scored](reg, "game.Scored"),
 	}
+}
+
+// Update runs once per tick.
+func (g *Game) Update(ctx *world.Context) {
+	g.stepScoring(ctx)
 }
 ```
 
-- `//world:game` marks the function that lists the game’s modules. Keep it in place so
-  `world gen` can generate `game.Definition()` for the server.
-- `world.Public` sends the `Score` rows to clients. A table is private to the server unless it
-  says otherwise.
-- `world.To` routes each `Scored` event to the player it names. Without it, every client
-  receives every event.
+- `//world:game` marks the constructor that registers the world's stores and messages. Keep it
+  in place so `world gen` can generate `game.Definition()` for the server.
+- Explicit wire names (`"game.Score"`, `"game.Collect"`, `"game.Scored"`) pin each type's wire
+  identity independently of Go package refactoring.
+- `world.Public` sends `Score` rows to clients. A table is private to the server unless it says
+  otherwise.
+- `g.Scored.To(ctx, cmd.Sender, ...)` routes each `Scored` event to the player who collected the
+  point. Use `Broadcast` to send to every client or `About` to follow entity visibility.
 - Players can send `Collect` by default. The reply arrives in the same frame as the score change
   and the `Scored` event when the command succeeds.
 
@@ -174,13 +177,13 @@ world state Score
 Look for `Points` equal to 1. Send the command again and check that the same
 row now holds 2. The player defaults to `dev`. Run `world send Collect -p lee`
 to give a second player a point. Run `world inspect Collect` for the command's
-JSON schema. If two modules share a name, qualify it as `game.Collect`.
+JSON schema. If two registered types share a short name, qualify it as `game.Collect`.
 
 ## 5. Test the game in memory
 
 Create `server/game/score_test.go`. If you chose another project name, replace
 `my-game` in the import with the module name from `go.mod`. The test runs its own copy of the world.
-`SendAndTick` queues a command, advances the clock one tick and returns that command's error.
+`SendAndTick` queues a command, advances the clock one tick, and returns that command's reply.
 
 ```go server/game/score_test.go
 package game_test
@@ -190,6 +193,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/worldtest"
 
 	"my-game/server/game"
@@ -198,26 +202,27 @@ import (
 func TestCollectCountsPoints(t *testing.T) {
 	t.Parallel()
 
-	w := worldtest.New(t, game.Definition())
+	w := worldtest.New(t, world.MakeFactory(game.New))
+	g := worldtest.Game[*game.Game](w)
 	lee := w.Player("lee")
 
 	for want := uint32(1); want <= 3; want++ {
-		require.NoError(t, w.SendAndTick(lee, game.Collect{}))
+		reply := w.SendAndTick(lee, game.Collect{})
+		require.True(t, reply.OK(), reply.Message)
 
 		require.Equal(t, []game.Scored{{Player: lee, Points: want}}, worldtest.Events[game.Scored](w))
 
-		owned := w.OwnedBy(lee)
-		require.Len(t, owned, 1)
-		score, ok := worldtest.Get[game.Score](w, owned[0])
+		_, score, ok := g.Scores.FirstOwnedBy(lee)
 		require.True(t, ok)
 		require.Equal(t, want, score.Points)
+		require.Equal(t, 1, g.Scores.Len())
 	}
 }
 ```
 
 To send several commands in the same tick, queue them with `w.Send`, call
-`w.Tick()` once and read each reply's `Err()`. The harness runs a second copy
-of the simulation and compares its outputs after each tick.
+`w.Tick()` once and read each reply with `Err()` or `Reply()`. Call `w.Restore()`
+to exercise snapshot encode, decode, and restore hooks in the same test.
 
 ## 6. Check the project
 
@@ -225,35 +230,30 @@ of the simulation and compares its outputs after each tick.
 world check
 ```
 
-This checks generated files, builds the shards, runs `go test ./...` and enforces
-the determinism rules. You can run it from a subdirectory such as `server/game`.
+This checks generated files, builds the shards, and runs `go test ./...`.
+You can run it from a subdirectory such as `server/game`.
 
 - Outside watch mode, run `world gen` first after changing registered types.
   Review and commit `world.lock`, `wire.gen.go`, the protobuf schema and any
   generated bindings with the change.
 - A wire rename needs `world gen --rename FROM=TO` to keep its number.
-  Review [compatibility](/world/journal#types) before accepting a breaking change.
+  Review [compatibility](/world/snapshots#types) before accepting a breaking change.
 - In CI, use `world check --json`. Before a release, add `--race --released v1.0.0`
   using your last release tag and a platform with cgo and Go race detection.
 
-## 7. Record and replay
+## 7. Snapshots and restarts
 
-Stop the disposable playtest with <kbd>Ctrl+C</kbd>. Start a recorded run.
+Stop the disposable playtest with <kbd>Ctrl+C</kbd>. Start a persistent run.
 
 ```bash
 world dev
 ```
 
 Run `world send Collect` from the second terminal. Stop the server with
-<kbd>Ctrl+C</kbd> so it finishes writing `journal/game`. Replay that run with the same build.
-
-```bash
-world replay
-```
-
-Replay checks every tick's state digest against the journal. Keep the same
-build and configuration. If you chose `world dev --journal DIR`, pass
-`--journal DIR` to replay. Keep `journal/` out of version control.
+<kbd>Ctrl+C</kbd> so it writes a final snapshot under `snapshots/game`. Start
+`world dev` again and run `world state Score` to confirm the player's score is
+restored. Pass `--snapshots DIR` or set `WORLD_SNAPSHOT_DIR` to store snapshots
+elsewhere, and keep `snapshots/` out of version control.
 
 ## Optional Docker stack
 
@@ -263,19 +263,18 @@ build stages its dependencies from the checkout. If you maintain a `vendor/`
 directory, refresh it after dependency changes.
 
 Use `world state Score --instance game` to inspect the Docker shard.
-Press <kbd>Ctrl+C</kbd> to stop and keep the data. Run `world replay game --docker`
-to replay the stopped shard's Docker volume with the image that wrote it.
-See [journal and upgrades](/world/journal#running-a-shard) for configuration,
+Press <kbd>Ctrl+C</kbd> to stop and keep the snapshot volume.
+See [snapshots and upgrades](/world/snapshots#running-a-shard) for configuration,
 restarts and recovery.
 
 ## Next steps
 
 <CardGroup cols={2}>
-  <Card title="Modules and systems" icon="cubes" href="/world/systems">
-    Tables, systems and their access, commands, events and the rules state follows
+  <Card title="Games and state" icon="cubes" href="/world/systems">
+    Registration, stores, explicit tick updates, commands, events and testing
   </Card>
-  <Card title="Journal and upgrades" icon="clock-rotate-left" href="/world/journal">
-    What a shard keeps, what a restart recovers, and how to change a running game
+  <Card title="Snapshots and upgrades" icon="clock-rotate-left" href="/world/snapshots">
+    What a shard keeps on disk, what a restart recovers, and how to upgrade a running game
   </Card>
   <Card title="Clients" icon="plug" href="/world/clients">
     Go, TypeScript, Three.js and Unity clients

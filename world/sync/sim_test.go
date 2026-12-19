@@ -40,9 +40,13 @@ func newLoad(tb testing.TB, count, players int) *load {
 	require.NoError(tb, err)
 	tb.Cleanup(func() { _ = shard.Close() })
 
-	catalog, err := wire.ReflectCatalog(shard.Schema())
+	catalog, err := loadtest.WireCatalog(shard.Schema())
 	require.NoError(tb, err)
 	require.NoError(tb, shard.BindCodecs(catalog.Codecs()))
+
+	for _, entry := range catalog.Entries() {
+		require.True(tb, entry.Codec.Generated(), entry.Name)
+	}
 
 	require.NoError(tb, shard.Do(func(ctx *world.Context) {
 		for i := range count {

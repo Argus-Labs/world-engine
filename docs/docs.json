@@ -21,7 +21,7 @@
 
           {
             "group": "World",
-            "pages": ["world/systems", "world/journal", "world/clients", "world/operations", "world/telemetry"]
+            "pages": ["world/systems", "world/snapshots", "world/clients", "world/operations", "world/telemetry"]
           },
 
           {
