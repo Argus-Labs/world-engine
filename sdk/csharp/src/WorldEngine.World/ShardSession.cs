@@ -477,10 +477,18 @@ namespace WorldEngine.World
             }
             else
             {
+                bool automatic;
+                ITransport? transport;
+                int generation;
+                OutboundConnection connection;
                 lock (_outboundBatch)
                 {
                     _outboundBatch.Add(new OutboundCommand(seq, type.TypeId, payload));
-                    AutoFlushCommands();
+                    automatic = TryReserveAutoFlush(out transport, out generation, out connection);
+                }
+                if (automatic)
+                {
+                    _ = SendOutboundBatchesAsync(transport!, generation, connection, CancellationToken.None, automatic: true);
                 }
             }
 
@@ -520,12 +528,17 @@ namespace WorldEngine.World
                 }
             }
 
+            int generation;
+            OutboundConnection connection;
             lock (_outboundBatch)
             {
                 if (_outboundBatch.Count == 0) return Task.CompletedTask;
+                generation = _connGen;
+                connection = _outboundConnection;
+                connection.FlushRequests++;
             }
 
-            return StartFlush(transport, _connGen, _outboundConnection, ct, automatic: false);
+            return SendOutboundBatchesAsync(transport, generation, connection, ct, automatic: false);
         }
 
         /// <summary>
@@ -814,22 +827,18 @@ namespace WorldEngine.World
             return writer.ToArray();
         }
 
-        // Called with _outboundBatch locked. One request drains full batches as I/O
-        // completes; Send must not queue another request for each newly added command.
-        private void AutoFlushCommands()
+        // Called with _outboundBatch locked. Reserve here, but invoke the sender only
+        // after releasing the lock: transport code may coordinate with another thread.
+        private bool TryReserveAutoFlush(out ITransport? transport, out int generation,
+            out OutboundConnection connection)
         {
-            if (_transport != null && _outboundConnection.FlushRequests == 0 &&
-                _outboundBatch.Count >= _maxCommandBatchSize)
-            {
-                _ = StartFlush(_transport, _connGen, _outboundConnection, CancellationToken.None, automatic: true);
-            }
-        }
-
-        private Task StartFlush(ITransport transport, int generation, OutboundConnection connection,
-            CancellationToken ct, bool automatic)
-        {
-            lock (_outboundBatch) { connection.FlushRequests++; }
-            return SendOutboundBatchesAsync(transport, generation, connection, ct, automatic);
+            transport = _transport;
+            generation = _connGen;
+            connection = _outboundConnection;
+            if (transport == null || connection.FlushRequests != 0 ||
+                _outboundBatch.Count < _maxCommandBatchSize) return false;
+            connection.FlushRequests++;
+            return true;
         }
 
         private async Task SendOutboundBatchesAsync(ITransport transport, int generation,
@@ -900,13 +909,21 @@ namespace WorldEngine.World
             finally
             {
                 if (acquired) connection.Gate.Release();
+                bool automaticFlush = false;
+                ITransport? nextTransport = null;
+                int nextGeneration = 0;
+                OutboundConnection nextConnection = connection;
                 lock (_outboundBatch)
                 {
                     connection.FlushRequests--;
                     if (completed && generation == _connGen && transport == _transport)
                     {
-                        AutoFlushCommands();
+                        automaticFlush = TryReserveAutoFlush(out nextTransport, out nextGeneration, out nextConnection);
                     }
+                }
+                if (automaticFlush)
+                {
+                    _ = SendOutboundBatchesAsync(nextTransport!, nextGeneration, nextConnection, CancellationToken.None, automatic: true);
                 }
             }
         }

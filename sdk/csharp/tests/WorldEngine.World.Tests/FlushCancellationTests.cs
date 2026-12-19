@@ -335,6 +335,82 @@ namespace WorldEngine.World.Tests
             await Reply(session, tr, commands);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task AutomaticFlushAllowsAnotherThreadToReserveAFlushDuringTransportSend(bool followUp)
+        {
+            var tr = new ControlledTransport();
+            using var session = await Connect(tr, 2);
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var probed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task? probe = null;
+            bool lockFree = false;
+            int calls = 0;
+            tr.BeforeSend = ct =>
+            {
+                if (Interlocked.Increment(ref calls) == 1 && followUp) return gate.Task;
+                // The worker only reserves a flush, without awaiting its send. This must
+                // finish even while the transport's synchronous SendAsync entry is active.
+                probe = Task.Run(() => { _ = session.FlushCommandsAsync(); });
+                lockFree = probe.Wait(TimeSpan.FromSeconds(2));
+                probed.TrySetResult(true);
+                return Task.CompletedTask;
+            };
+            var commands = Enumerable.Range(0, followUp ? 4 : 2).Select(i => session.Send(Command, i)).ToArray();
+            gate.TrySetResult(true);
+            await probed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await probe!.WaitAsync(TimeSpan.FromSeconds(5));
+            // Assert outside the transport callback: send failures are intentionally consumed.
+            Assert.That(lockFree, Is.True);
+            await session.FlushCommandsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(calls, Is.EqualTo(followUp ? 2 : 1));
+            Assert.That(Sequences(tr), Is.EqualTo(Enumerable.Range(1, commands.Length).Select(i => (ulong)i)));
+            await Reply(session, tr, commands);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task SecondChunkFailureCountsOnlyFirstChunkAndRetainsTheRest(bool retry)
+        {
+            double ms = 0;
+            var tr = new ControlledTransport();
+            using var session = await Connect(tr, 2, new ShardSession(Schema, () => ms));
+            session.SimulateLatency(100, 0);
+            var commands = Enumerable.Range(0, 5).Select(i => session.Send(Command, i)).ToArray();
+            ms = 200;
+            int calls = 0;
+            tr.BeforeSend = ct =>
+            {
+                if (++calls >= 2) throw new IOException("second chunk failed");
+                return Task.CompletedTask;
+            };
+            await session.FlushCommandsAsync();
+            Assert.That(calls, Is.EqualTo(2));
+            Assert.That(Sequences(tr), Is.EqualTo(new ulong[] { 1, 2 }));
+            Assert.That(session.CommandBytes, Is.EqualTo(tr.Inner.Sent[1].Length));
+            Assert.That(session.PendingCommands, Is.EqualTo(5));
+            if (retry)
+            {
+                tr.BeforeSend = null;
+                await session.FlushCommandsAsync();
+                Assert.That(Sequences(tr), Is.EqualTo(new ulong[] { 1, 2, 3, 4, 5 }));
+                Assert.That(session.CommandBytes, Is.EqualTo(tr.Inner.Sent.Skip(1).Sum(f => (long)f.Length)));
+                await Reply(session, tr, commands);
+            }
+            else
+            {
+                tr.Inner.SimulateClose(WebSocketCloseCodes.Abnormal);
+                session.Poll();
+                Assert.That(session.PendingCommands, Is.Zero);
+                Assert.That(session.CommandBytes, Is.EqualTo(tr.Inner.Sent[1].Length));
+                foreach (Task<Result> command in commands)
+                {
+                    Assert.That(command.IsCompleted, Is.True);
+                    Assert.That((await command).Ok, Is.False);
+                }
+            }
+        }
+
         [Test]
         public async Task CallerCancellationNormalizesNonCancellationTransportError()
         {
