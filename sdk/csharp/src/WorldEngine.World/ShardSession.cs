@@ -123,6 +123,7 @@ namespace WorldEngine.World
 
         private readonly Dictionary<ulong, PendingCommand> _pending = new Dictionary<ulong, PendingCommand>();
         private readonly List<OutboundCommand> _outboundBatch = new List<OutboundCommand>();
+        private readonly SemaphoreSlim _flushLock = new SemaphoreSlim(1, 1);
         private readonly MsgPackWriter _cmdBodyWriter = new MsgPackWriter(256);
         private readonly MsgPackWriter _frameWriter = new MsgPackWriter(512);
 
@@ -384,7 +385,7 @@ namespace WorldEngine.World
             DetachCurrentTransport(dispose: true);
             FailPendingCommands("reconnecting");
             ClearInboundQueue();
-            _outboundBatch.Clear();
+            lock (_outboundBatch) { _outboundBatch.Clear(); }
             _latency?.Clear();
             _nextSeq = 1;
             Ready = false;
@@ -468,8 +469,13 @@ namespace WorldEngine.World
             }
             else
             {
-                _outboundBatch.Add(new OutboundCommand(seq, type.TypeId, payload));
-                if (_outboundBatch.Count >= _maxCommandBatchSize)
+                bool flush;
+                lock (_outboundBatch)
+                {
+                    _outboundBatch.Add(new OutboundCommand(seq, type.TypeId, payload));
+                    flush = _outboundBatch.Count >= _maxCommandBatchSize;
+                }
+                if (flush)
                 {
                     FlushCommands();
                 }
@@ -484,9 +490,15 @@ namespace WorldEngine.World
             _ = FlushCommandsAsync(CancellationToken.None);
         }
 
-        /// <summary>Flushes any queued outbound commands asynchronously as CommandBatch frames.</summary>
+        /// <summary>
+        /// Flushes queued outbound commands as CommandBatch frames. Caller cancellation leaves
+        /// the canceled chunk queued for a later flush while the transport remains live.
+        /// Transport termination and pending command failure are processed by Poll.
+        /// </summary>
         public Task FlushCommandsAsync(CancellationToken ct = default)
         {
+            if (ct.IsCancellationRequested) return Task.FromCanceled(ct);
+
             ITransport? transport = _transport;
             if (transport == null || (Status != SessionStatus.Syncing && Status != SessionStatus.Live))
             {
@@ -500,17 +512,17 @@ namespace WorldEngine.World
                 {
                     if (_pending.ContainsKey(seq))
                     {
-                        _outboundBatch.Add(new OutboundCommand(seq, typeId, payload));
+                        lock (_outboundBatch) { _outboundBatch.Add(new OutboundCommand(seq, typeId, payload)); }
                     }
                 }
             }
 
-            if (_outboundBatch.Count == 0)
+            lock (_outboundBatch)
             {
-                return Task.CompletedTask;
+                if (_outboundBatch.Count == 0) return Task.CompletedTask;
             }
 
-            return SendOutboundBatchesAsync(transport, ct);
+            return SendOutboundBatchesAsync(transport, _connGen, ct);
         }
 
         /// <summary>
@@ -639,7 +651,7 @@ namespace WorldEngine.World
                 {
                     if (_pending.ContainsKey(seq))
                     {
-                        _outboundBatch.Add(new OutboundCommand(seq, typeId, payload));
+                        lock (_outboundBatch) { _outboundBatch.Add(new OutboundCommand(seq, typeId, payload)); }
                     }
                 }
             }
@@ -689,7 +701,7 @@ namespace WorldEngine.World
             }
 
             ClearInboundQueue();
-            _outboundBatch.Clear();
+            lock (_outboundBatch) { _outboundBatch.Clear(); }
             _latency?.Clear();
             Ready = false;
             SetStatus(SessionStatus.Closed);
@@ -724,7 +736,7 @@ namespace WorldEngine.World
             _disposed = true;
             DetachCurrentTransport(dispose: true);
             ClearInboundQueue();
-            _outboundBatch.Clear();
+            lock (_outboundBatch) { _outboundBatch.Clear(); }
             _latency?.Clear();
             Ready = false;
             SetStatus(SessionStatus.Closed);
@@ -799,45 +811,67 @@ namespace WorldEngine.World
             return _frameWriter.ToArray();
         }
 
-        private Task SendOutboundBatchesAsync(ITransport transport, CancellationToken ct)
+        private async Task SendOutboundBatchesAsync(ITransport transport, int generation, CancellationToken ct)
         {
-            Task? lastTask = null;
-            int offset = 0;
-            int total = _outboundBatch.Count;
-
-            while (offset < total)
+            await _flushLock.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                int chunk = Math.Min(_maxCommandBatchSize, total - offset);
-                _frameWriter.Reset();
-                _frameWriter.WriteArrayHeader(2);
-                _frameWriter.WriteUInt64(ClientFrameCommandBatch);
-                _frameWriter.WriteArrayHeader(chunk);
-
-                for (int i = 0; i < chunk; i++)
+                int remaining;
+                lock (_outboundBatch) { remaining = _outboundBatch.Count; }
+                while (remaining > 0)
                 {
-                    OutboundCommand cmd = _outboundBatch[offset + i];
-                    _frameWriter.WriteArrayHeader(3);
-                    _frameWriter.WriteUInt64(cmd.Seq);
-                    _frameWriter.WriteUInt64(cmd.TypeId);
-                    _frameWriter.WriteBytes(cmd.Payload);
+                    ct.ThrowIfCancellationRequested();
+                    byte[] raw;
+                    int chunk;
+                    lock (_outboundBatch)
+                    {
+                        if (generation != _connGen || transport != _transport) return;
+                        chunk = Math.Min(_maxCommandBatchSize, Math.Min(remaining, _outboundBatch.Count));
+                        if (chunk == 0) return;
+                        // Encoding can resume on an I/O thread; do not share the session's writer.
+                        var writer = new MsgPackWriter();
+                        writer.WriteArrayHeader(2);
+                        writer.WriteUInt64(ClientFrameCommandBatch);
+                        writer.WriteArrayHeader(chunk);
+                        for (int i = 0; i < chunk; i++)
+                        {
+                            OutboundCommand cmd = _outboundBatch[i];
+                            writer.WriteArrayHeader(3);
+                            writer.WriteUInt64(cmd.Seq);
+                            writer.WriteUInt64(cmd.TypeId);
+                            writer.WriteBytes(cmd.Payload);
+                        }
+                        raw = writer.ToArray();
+                    }
+
+                    // Retain this chunk until the send completes. A canceled send on a live
+                    // transport can be retried; a closed transport is cleaned up by Poll.
+                    await SendObservedAsync(transport, raw, ct).ConfigureAwait(false);
+                    lock (_outboundBatch)
+                    {
+                        if (generation != _connGen || transport != _transport) return;
+                        _outboundBatch.RemoveRange(0, chunk);
+                        CommandBytes += raw.Length;
+                    }
+                    remaining -= chunk;
                 }
-
-                byte[] raw = _frameWriter.ToArray();
-                CommandBytes += raw.Length;
-                Task sendTask = SendObservedAsync(transport, raw, ct);
-                lastTask = sendTask;
-                offset += chunk;
             }
-
-            _outboundBatch.Clear();
-            return lastTask ?? Task.CompletedTask;
+            finally
+            {
+                _flushLock.Release();
+            }
         }
 
         private async Task SendObservedAsync(ITransport transport, byte[] raw, CancellationToken ct)
         {
             try
             {
+                ct.ThrowIfCancellationRequested();
                 await transport.SendAsync(raw, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception)
             {
@@ -1370,7 +1404,7 @@ namespace WorldEngine.World
         {
             DetachCurrentTransport(dispose: true);
             ClearInboundQueue();
-            _outboundBatch.Clear();
+            lock (_outboundBatch) { _outboundBatch.Clear(); }
             _latency?.Clear();
             Ready = false;
             LastEnd = end;
