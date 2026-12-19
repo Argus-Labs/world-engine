@@ -1,29 +1,40 @@
 package physics
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"runtime"
+	"unsafe"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/bag"
+	"github.com/argus-labs/world-engine/world/msgpack"
 )
 
-// The wire names of what a Space registers.
+// ErrCorruptSnapshot reports malformed bytes passed to [Space.Decode].
+var ErrCorruptSnapshot = errors.New("physics: corrupt snapshot")
+
+// The table names a Space registers on its [bag.Bag].
 const (
-	TransformName      = "physics.Transform2D"
-	VelocityName       = "physics.Velocity2D"
-	BodyName           = "physics.Body2D"
-	ActiveContactsName = "physics.ActiveContacts"
+	TransformName = "physics.Transform2D"
+	VelocityName  = "physics.Velocity2D"
+	BodyName      = "physics.Body2D"
 )
 
 // defaultSubSteps is the number of solver sub-steps per step when WithSubSteps is not given.
 const defaultSubSteps = 4
 
-// Space is a 2D physics simulation driven from three tables. A game makes one in its factory,
-// keeps it in a field, and calls Step once a tick from its Update:
+// Space is a 2D physics simulation driven from three [bag.Table] stores. A game makes one in its
+// factory, keeps it in a field, and calls Step once a tick from its Update:
 //
 //	func NewMatch(reg *world.Registry) *Match {
-//		return &Match{Physics: physics.NewSpace(reg, physics.WithGravity(physics.Vec2{Y: -10}))}
+//		b := bag.New(reg)
+//		return &Match{
+//			Bag:     b,
+//			Physics: physics.NewSpace(reg, b, physics.WithGravity(physics.Vec2{Y: -10})),
+//		}
 //	}
 //
 //	func (m *Match) Update(ctx *world.Context) {
@@ -34,67 +45,89 @@ const defaultSubSteps = 4
 //
 // An entity is simulated while it has a row in all three tables and they pass Validate. The
 // tables are the whole truth: the Box2D world behind them is rebuilt from them when a snapshot is
-// loaded, and dropped when the run is reset.
+// restored, and dropped when the run is reset.
 type Space struct {
-	// Transforms holds the pose of every body. Private unless WithPublicMotion is given.
-	Transforms world.Table[Transform2D]
-	// Velocities holds the velocity of every body. Private unless WithPublicMotion is given.
-	Velocities world.Table[Velocity2D]
-	// Bodies holds the parameters and shapes of every body. It is private.
-	Bodies world.Table[Body2D]
+	// Transforms holds the pose of every body.
+	Transforms bag.Table[Transform2D]
+	// Velocities holds the velocity of every body.
+	Velocities bag.Table[Velocity2D]
+	// Bodies holds the parameters and shapes of every body.
+	Bodies bag.Table[Body2D]
 
-	contacts world.Var[ActiveContacts]
-	eng      engine
-	out      Contacts
-	cleanup  runtime.Cleanup
+	publicTransforms    world.SyncMap[world.ID, Transform2D]
+	hasPublicTransforms bool
+
+	contacts      []ContactPair
+	contactsCoder *msgpack.Coder
+	eng           engine
+	out           Contacts
+	cleanup       runtime.Cleanup
 }
 
-// SpaceOption configures a Space.
-type SpaceOption func(*spaceConfig)
+// Option configures a [Space].
+type Option func(*spaceConfig)
 
 type spaceConfig struct {
-	gravity  Vec2
-	subSteps int
-	workers  int
-	public   bool
+	gravity             Vec2
+	subSteps            int
+	workers             int
+	publicTransforms    world.SyncMap[world.ID, Transform2D]
+	hasPublicTransforms bool
 }
 
 // WithGravity sets the gravity, in metres per second squared. The default, zero, suits a top-down
 // game. Both components must be finite.
-func WithGravity(g Vec2) SpaceOption {
+func WithGravity(g Vec2) Option {
 	return func(c *spaceConfig) { c.gravity = g }
 }
 
 // WithSubSteps sets the number of solver sub-steps per step. Zero or less means 4.
-func WithSubSteps(n int) SpaceOption {
+func WithSubSteps(n int) Option {
 	return func(c *spaceConfig) { c.subSteps = n }
 }
 
 // WithWorkers sets the number of goroutines Box2D may use for a step. Zero or one steps on the
 // calling goroutine; values above 64 mean 64. It pays off from several hundred awake bodies up.
 // A space with more than one worker parks its goroutines until Close.
-func WithWorkers(n int) SpaceOption {
+func WithWorkers(n int) Option {
 	return func(c *spaceConfig) { c.workers = n }
 }
 
-// WithPublicMotion registers Transforms and Velocities as world.Public, so that they replicate
-// to every client.
-func WithPublicMotion() SpaceOption {
-	return func(c *spaceConfig) { c.public = true }
+// WithPublicTransforms configures a registered [world.SyncMap] that receives created and moved
+// body transforms during [Space.Step] and has destroyed IDs deleted during [bag.Bag.Destroy].
+// When unset, the space maintains no duplicate transform copy. Panics if poses is zero.
+func WithPublicTransforms(poses world.SyncMap[world.ID, Transform2D]) Option {
+	var zero world.SyncMap[world.ID, Transform2D]
+	if poses == zero {
+		panic("physics: WithPublicTransforms requires a registered SyncMap")
+	}
+
+	return func(c *spaceConfig) {
+		c.publicTransforms = poses
+		c.hasPublicTransforms = true
+	}
 }
 
-// NewSpace registers the physics tables and the space's private ActiveContacts var with reg, and
-// the hooks that keep the Box2D world in step with them:
+// NewSpace registers the physics tables on b and attaches the lifecycle hooks that keep the
+// Box2D world in step with b and reg:
 //
-//   - OnRestore builds a new Box2D world from the tables, with every body awake;
-//   - OnReset drops the Box2D world;
-//   - OnDestroy removes the destroyed entity's body at once.
+//   - b.OnDestroy removes the destroyed entity's Box2D body at once (and deletes it from the
+//     public transform map when configured);
+//   - reg.OnRestore builds a new Box2D world from the tables, with every body awake;
+//   - reg.OnReset drops the Box2D world and clears active contacts.
 //
-// A registry holds at most one Space. NewSpace panics if the gravity is not finite.
-func NewSpace(reg *world.Registry, opts ...SpaceOption) *Space {
+// NewSpace panics if b is nil or if the gravity is not finite.
+func NewSpace(reg *world.Registry, b *bag.Bag, opts ...Option) *Space {
+	if b == nil {
+		panic("physics: nil bag")
+	}
+
 	cfg := spaceConfig{}
+
 	for _, opt := range opts {
-		opt(&cfg)
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 
 	if !isFiniteVec(cfg.gravity) {
@@ -105,16 +138,12 @@ func NewSpace(reg *world.Registry, opts ...SpaceOption) *Space {
 		cfg.subSteps = defaultSubSteps
 	}
 
-	vis := world.Private
-	if cfg.public {
-		vis = world.Public
-	}
-
 	s := &Space{
-		Transforms: world.NewTable[Transform2D](reg, TransformName, vis),
-		Velocities: world.NewTable[Velocity2D](reg, VelocityName, vis),
-		Bodies:     world.NewTable[Body2D](reg, BodyName),
-		contacts:   world.NewVar[ActiveContacts](reg, ActiveContactsName),
+		Transforms:          bag.NewTable[Transform2D](b, TransformName),
+		Velocities:          bag.NewTable[Velocity2D](b, VelocityName),
+		Bodies:              bag.NewTable[Body2D](b, BodyName),
+		publicTransforms:    cfg.publicTransforms,
+		hasPublicTransforms: cfg.hasPublicTransforms,
 		eng: engine{
 			gravity:  box2d.Vec2{X: cfg.gravity.X, Y: cfg.gravity.Y},
 			subSteps: cfg.subSteps,
@@ -122,31 +151,79 @@ func NewSpace(reg *world.Registry, opts ...SpaceOption) *Space {
 		},
 	}
 
-	reg.OnRestore(func(ctx *world.RestoreContext) { s.rebuild(ctx) })
-	reg.OnReset(s.drop)
-	reg.OnDestroy(s.eng.remove)
+	b.OnDestroy(s.onDestroy)
+
+	if reg != nil {
+		reg.OnRestore(s.onRestore)
+		reg.OnReset(s.onReset)
+	}
 
 	return s
 }
 
-// Attach gives e all three components.
-func (s *Space) Attach(e world.Entity, tr Transform2D, vel Velocity2D, pb Body2D) {
-	s.Transforms.Set(e, tr)
-	s.Velocities.Set(e, vel)
-	s.Bodies.Set(e, pb)
+// Attach gives id all three components.
+func (s *Space) Attach(id world.ID, tr Transform2D, vel Velocity2D, pb Body2D) {
+	s.Transforms.Set(id, tr)
+	s.Velocities.Set(id, vel)
+	s.Bodies.Set(id, pb)
 }
 
-// Detach removes all three components of e. Its body leaves the simulation at the next Step.
-func (s *Space) Detach(e world.Entity) {
-	s.Transforms.Delete(e)
-	s.Velocities.Delete(e)
-	s.Bodies.Delete(e)
+// Detach removes all three components of id. Its body leaves the simulation at the next Step.
+func (s *Space) Detach(id world.ID) {
+	s.Transforms.Delete(id)
+	s.Velocities.Delete(id)
+	s.Bodies.Delete(id)
 }
 
 // Touching returns the pairs of shapes touching after the last step, in pair order. The slice
 // belongs to the space: do not modify it.
 func (s *Space) Touching() []ContactPair {
-	return s.contacts.Get().Pairs
+	return s.contacts
+}
+
+// Encode writes the space's [ActiveContacts] as MessagePack to w. A [world.Snapshotter] that also
+// calls [bag.Bag.Encode] should frame each payload separately (for example as a two-element
+// MessagePack array of byte slices) because both Decode methods read their [io.Reader] to EOF.
+func (s *Space) Encode(w io.Writer) error {
+	c, err := s.ensureContactsCoder()
+	if err != nil {
+		return err
+	}
+
+	ac := ActiveContacts{Pairs: s.contacts}
+	buf := c.Append(nil, unsafe.Pointer(&ac))
+
+	_, err = w.Write(buf)
+
+	return err
+}
+
+// Decode restores the space's [ActiveContacts] from r, reading r to EOF. Call it from
+// [world.Snapshotter.Restore] so that [world.Registry.OnRestore] seeds contact diffing from the
+// restored pairs and suppresses spurious Begin signals on the first step after restore.
+func (s *Space) Decode(r io.Reader) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return fmt.Errorf("physics: read snapshot: %w", err)
+	}
+
+	c, err := s.ensureContactsCoder()
+	if err != nil {
+		return err
+	}
+
+	var ac ActiveContacts
+	if err := c.Decode(raw, unsafe.Pointer(&ac)); err != nil {
+		return fmt.Errorf("%w: %w", ErrCorruptSnapshot, err)
+	}
+
+	if len(ac.Pairs) == 0 {
+		s.contacts = nil
+	} else {
+		s.contacts = ac.Pairs
+	}
+
+	return nil
 }
 
 // Close destroys the Box2D world and stops its worker goroutines. A game that uses WithWorkers
@@ -155,8 +232,32 @@ func (s *Space) Close() {
 	s.drop()
 }
 
-// rebuild drops the Box2D world and builds a new one from the tables, with every body awake.
-func (s *Space) rebuild(ctx *world.RestoreContext) {
+func (s *Space) ensureContactsCoder() (*msgpack.Coder, error) {
+	if s.contactsCoder != nil {
+		return s.contactsCoder, nil
+	}
+
+	c, err := msgpack.CompileTyped[ActiveContacts]()
+	if err != nil {
+		return nil, err
+	}
+
+	s.contactsCoder = c
+
+	return c, nil
+}
+
+func (s *Space) onDestroy(id world.ID) {
+	s.eng.remove(id)
+
+	if s.hasPublicTransforms && s.publicTransforms.Has(id) {
+		s.publicTransforms.Delete(id)
+	}
+}
+
+// onRestore drops the Box2D world and builds a new one from the tables, with every body awake,
+// preserving any [ActiveContacts] restored by [Space.Decode].
+func (s *Space) onRestore(ctx *world.Context) {
 	s.drop()
 	s.ensureWorld()
 
@@ -164,6 +265,12 @@ func (s *Space) rebuild(ctx *world.RestoreContext) {
 	s.sync(ctx.Log)
 	s.eng.wakeAll = false
 	s.eng.sleepRequested = false
+}
+
+// onReset drops the Box2D world and clears active contacts.
+func (s *Space) onReset(*world.Context) {
+	s.drop()
+	s.contacts = nil
 }
 
 func (s *Space) ensureWorld() {

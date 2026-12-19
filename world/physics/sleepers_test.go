@@ -52,13 +52,13 @@ func TestSleepRequestIsHonoured(t *testing.T) {
 
 // buildSleepingStack stacks boxes on a dynamic plank that lies on the ground, and runs until all
 // of it is asleep.
-func buildSleepingStack(t *testing.T, h *worldHelper, height int) (world.Entity, []world.Entity) {
+func buildSleepingStack(t *testing.T, h *worldHelper, height int) (world.ID, []world.ID) {
 	t.Helper()
 
 	h.spawn("floor", 0, -0.5, body(physics.BodyTypeStatic, box(20, 0.5)))
 	plank := h.spawn("plank", 0, 0.25, body(physics.BodyTypeDynamic, box(3, 0.25)))
 
-	boxes := make([]world.Entity, height)
+	boxes := make([]world.ID, height)
 	for i := range boxes {
 		boxes[i] = h.spawn(fmt.Sprintf("box-%d", i), 0, 1+float64(i), body(physics.BodyTypeDynamic, box(0.5, 0.5)))
 	}
@@ -173,7 +173,7 @@ func TestLonePairEndsInTheStepThatPartsIt(t *testing.T) {
 
 	type scene struct {
 		h           *worldHelper
-		floor, ball world.Entity
+		floor, ball world.ID
 	}
 
 	cases := []struct {

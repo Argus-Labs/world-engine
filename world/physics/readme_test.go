@@ -7,7 +7,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/bag"
 	"github.com/argus-labs/world-engine/world/physics"
+	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
 // The code of README.md, compiled and run. Keep the two in step: a name here is the README's
@@ -25,14 +27,24 @@ type readmeHero struct {
 }
 
 type readmeMatch struct {
+	Bag     *bag.Bag
+	Poses   world.SyncMap[world.ID, physics.Transform2D]
 	Physics *physics.Space
-	Heroes  world.Table[readmeHero]
+	Heroes  bag.Table[readmeHero]
 }
 
 func readmeNewMatch(reg *world.Registry) *readmeMatch {
+	b := bag.New(reg)
+	poses := world.NewSyncMap[world.ID, physics.Transform2D](reg, "game.Pose")
+
 	return &readmeMatch{
-		Physics: physics.NewSpace(reg, physics.WithGravity(physics.Vec2{Y: -10}), physics.WithPublicMotion()),
-		Heroes:  world.NewTable[readmeHero](reg, "game.Hero"),
+		Bag:   b,
+		Poses: poses,
+		Physics: physics.NewSpace(reg, b,
+			physics.WithGravity(physics.Vec2{Y: -10}),
+			physics.WithPublicTransforms(poses),
+		),
+		Heroes: bag.NewTable[readmeHero](b, "game.Hero"),
 	}
 }
 
@@ -44,7 +56,7 @@ func (m *readmeMatch) Update(ctx *world.Context) {
 
 func (m *readmeMatch) Init(ctx *world.Context) {
 	// A dynamic circle.
-	ball := ctx.Entities.Spawn(world.HostIdentity)
+	ball := m.Bag.Spawn(ctx)
 	m.Heroes.Set(ball, readmeHero{})
 	m.Physics.Attach(ball, physics.Transform2D{Position: physics.Vec2{X: 0, Y: 10}}, physics.Velocity2D{},
 		physics.NewBody2D(physics.BodyTypeDynamic, physics.ColliderShape{
@@ -58,7 +70,7 @@ func (m *readmeMatch) Init(ctx *world.Context) {
 		}))
 
 	// A static box: world geometry. Its top is at y = 0.
-	floor := ctx.Entities.Spawn(world.HostIdentity)
+	floor := m.Bag.Spawn(ctx)
 	m.Physics.Attach(floor, physics.Transform2D{Position: physics.Vec2{X: 0, Y: -1}}, physics.Velocity2D{},
 		physics.NewBody2D(physics.BodyTypeStatic, physics.ColliderShape{
 			ShapeType:    physics.ShapeTypeBox,
@@ -69,8 +81,10 @@ func (m *readmeMatch) Init(ctx *world.Context) {
 		}))
 }
 
-func (m *readmeMatch) grip(hero world.Entity) {
-	m.Physics.Bodies.Mut(hero).Shapes[0].Friction = 0.9
+func (m *readmeMatch) grip(hero world.ID) {
+	if pb, ok := m.Physics.Bodies.Mut(hero); ok {
+		pb.Shapes[0].Friction = 0.9
+	}
 }
 
 var readmeWedge = physics.ColliderShape{
@@ -108,26 +122,28 @@ func (m *readmeMatch) checkGround() {
 		below := physics.Vec2{X: at.Position.X, Y: at.Position.Y - 0.6}
 
 		hit := m.Physics.Raycast(physics.RaycastRequest{Origin: at.Position, End: below, Filter: &ground})
-		m.Heroes.Mut(hero).Grounded = hit.Hit
+		if row, ok := m.Heroes.Mut(hero); ok {
+			row.Grounded = hit.Hit
+		}
 	}
 }
 
 func (m *readmeMatch) land(contacts physics.Contacts) {
 	for _, hit := range contacts.Begin {
-		// A is the lower entity of the two, whichever moved: look at both ends.
+		// A is the lower entity ID of the two, whichever moved: look at both ends.
 		m.landed(hit.EntityA, hit.EntityB, hit.ShapeB)
 		m.landed(hit.EntityB, hit.EntityA, hit.ShapeA)
 	}
 }
 
 // landed records, if e is a hero, the shape of the other body it ran into.
-func (m *readmeMatch) landed(e, other world.Entity, shape int) {
-	hero := m.Heroes.Mut(e)
-	if hero == nil {
+func (m *readmeMatch) landed(e, other world.ID, shape int) {
+	hero, ok := m.Heroes.Mut(e)
+	if !ok {
 		return
 	}
 
-	if pb, ok := m.Physics.Bodies.Get(other); ok {
+	if pb, found := m.Physics.Bodies.Get(other); found {
 		hero.Landings++
 		hero.Surface = pb.Shapes[shape].Friction
 	}
@@ -138,18 +154,22 @@ func (m *readmeMatch) landed(e, other world.Entity, shape int) {
 func TestReadme(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.New(world.MakeFactory(readmeNewMatch), world.Options{TickRate: 60})
-	require.NoError(t, err)
+	h := worldtest.New(t, readmeNewMatch, world.Options{TickRate: 60})
+	h.TickN(240)
 
-	for range 240 {
-		_, err = w.Tick()
-		require.NoError(t, err)
+	m := h.Game()
+
+	var (
+		ball world.ID
+		hero readmeHero
+		ok   bool
+	)
+
+	for id, row := range m.Heroes.All() {
+		ball, hero, ok = id, row, true
+		break
 	}
 
-	m, ok := w.Game().(*readmeMatch)
-	require.True(t, ok)
-
-	ball, hero, ok := m.Heroes.FirstOwnedBy(world.HostIdentity)
 	require.True(t, ok)
 	assert.GreaterOrEqual(t, hero.Landings, 1)
 	assert.InDelta(t, 0.5, hero.Surface, 0)
@@ -158,7 +178,11 @@ func TestReadme(t *testing.T) {
 	at, _ := m.Physics.Transforms.Get(ball)
 	assert.InDelta(t, 0.5, at.Position.Y, 0.02)
 
-	require.NoError(t, w.Do(func(*world.Context) { m.grip(ball) }))
+	pubAt, ok := m.Poses.Get(ball)
+	require.True(t, ok)
+	assert.Equal(t, at, pubAt)
+
+	h.Do(func(*world.Context) { m.grip(ball) })
 
 	pb, _ := m.Physics.Bodies.Get(ball)
 	assert.InDelta(t, 0.9, pb.Shapes[0].Friction, 0)

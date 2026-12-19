@@ -1,17 +1,22 @@
 // Package physics is 2D rigid-body physics for a world: Box2D (pkg/box2d) driven from three
-// tables.
+// [bag.Table] stores.
 //
 // # Using it
 //
-// Make a [Space] in the game's factory, keep it in a field, and step it once a tick from Update.
-// Give an entity a [Transform2D], a [Velocity2D] and a [Body2D] to have it simulated:
+// Make a [bag.Bag] and a [Space] in the game's factory, keep them in fields, and step the space
+// once a tick from Update. Give an entity ID a [Transform2D], a [Velocity2D] and a [Body2D] to
+// have it simulated:
 //
 //	func NewMatch(reg *world.Registry) *Match {
-//		return &Match{Physics: physics.NewSpace(reg, physics.WithGravity(physics.Vec2{Y: -10}))}
+//		b := bag.New(reg)
+//		return &Match{
+//			Bag:     b,
+//			Physics: physics.NewSpace(reg, b, physics.WithGravity(physics.Vec2{Y: -10})),
+//		}
 //	}
 //
 //	func (m *Match) Init(ctx *world.Context) {
-//		ball := ctx.Entities.Spawn(world.HostIdentity)
+//		ball := m.Bag.Spawn(ctx)
 //		m.Physics.Attach(ball, physics.Transform2D{Position: physics.Vec2{Y: 5}}, physics.Velocity2D{},
 //			physics.NewBody2D(physics.BodyTypeDynamic, circle))
 //	}
@@ -29,8 +34,9 @@
 //
 // To move a body the game writes its components: a velocity to push it, a transform to teleport
 // it, a new shape list to reshape it. Velocity2D.Linear is the velocity of the body's centre of
-// mass, which is not its origin when its shapes are lopsided. Transforms and velocities are
-// private unless the space is made [WithPublicMotion].
+// mass, which is not its origin when its shapes are lopsided. Transforms stay private in the bag
+// unless the space is given [WithPublicTransforms], which writes created and moved transforms into
+// a caller-owned [world.SyncMap] and deletes destroyed IDs from it.
 //
 // # What is simulated
 //
@@ -48,31 +54,33 @@
 //
 // # Contacts
 //
-// Contacts come back from Step, in pair order, the lower entity first in each pair. They are not
-// events: no client receives them. A game that wants clients to see a hit emits an event of its
-// own from the code that handles the contact.
+// Contacts come back from Step, in pair order, the lower entity ID first in each pair. They are
+// not events: no client receives them. A game that wants clients to see a hit emits an event of
+// its own from the code that handles the contact.
 //
-// The space keeps the list of pairs touching after the last step in a private var,
-// [ActiveContacts]. Each step diffs what Box2D holds against it: a pair that enters the list
-// begins, one that leaves it ends. A pair one of whose bodies is removed, deactivated, filtered
-// out or destroyed ends in the next step.
+// The space keeps the list of pairs touching after the last step privately ([ActiveContacts]).
+// Each step diffs what Box2D holds against it: a pair that enters the list begins, one that
+// leaves it ends. A pair one of whose bodies is removed, deactivated, filtered out or destroyed
+// ends in the next step. Games implementing [world.Snapshotter] can persist and restore these
+// active contacts via [Space.Encode] and [Space.Decode].
 //
 // # The Box2D world is ephemeral
 //
 // The Box2D world lives in the Space and in no store. It is built by the first Step, and runs
 // continuously from then on: the step applies the tables' changes to it incrementally. The space
-// registers three hooks with the registry, so that it stays in step with the stores:
+// registers three hooks so that it stays in step with the bag and the world:
 //
-//   - OnRestore (World.Load, a crash restore) builds a new Box2D world from the tables, in which
-//     every body is awake. Box2D then looks at every contact in the first step, and finds the
-//     pairs that were touching: because ActiveContacts was in the snapshot, none of them begins
-//     again. What the solver had accumulated (contact impulses, sleep timers) is gone, so a
-//     restored pile settles again from a solver with no history and may move by a millimetre or
-//     so; bodies that were asleep fall asleep again half a second later.
-//   - OnReset drops the Box2D world with the run's tables and ActiveContacts. The next Step builds
-//     a new one, and no end is reported for the wiped pairs.
-//   - OnDestroy removes a destroyed entity's body, and its children's, at once: a query made in
-//     the same tick no longer finds it.
+//   - OnRestore (snapshot restore) builds a new Box2D world from the tables, in which every body
+//     is awake. Box2D then looks at every contact in the first step, and finds the pairs that were
+//     touching: when [Space.Encode] and [Space.Decode] persisted [ActiveContacts] in the snapshot,
+//     none of them begins again. What the solver had accumulated (contact impulses, sleep timers)
+//     is gone, so a restored pile settles again from a solver with no history and may move by a
+//     millimetre or so; bodies that were asleep fall asleep again half a second later.
+//   - OnReset drops the Box2D world and clears active contacts along with the bag's tables. The
+//     next Step builds a new one, and no end is reported for the wiped pairs.
+//   - OnDestroy (on the [bag.Bag]) removes a destroyed entity's body at once and deletes its
+//     entry from the public transform map when configured: a query made in the same tick no longer
+//     finds it.
 //
 // A query sees the world as the last Step or restore left it: what the game has written since is
 // not in it until the next Step. A space that has not stepped yet answers every query with

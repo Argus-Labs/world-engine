@@ -121,7 +121,7 @@ func TestReconcileContinuesPastMultipleErrors(t *testing.T) {
 	// Staying invalid for more ticks logs nothing more.
 	h.tickN(5)
 
-	for _, id := range []world.Entity{first, third} {
+	for _, id := range []world.ID{first, third} {
 		records := sink.about(id)
 		require.Len(t, records, 1, "%s is reported once", h.label(id))
 		assert.Equal(t, slog.LevelError, records[0].Level)
@@ -413,7 +413,7 @@ type shapeDiffProps struct {
 
 // shapeDiffRead reads every Box2D shape of an entity's body, in Box2D's order. A chain shows up
 // as one shape per segment.
-func shapeDiffRead(h *worldHelper, id world.Entity) []shapeDiffProps {
+func shapeDiffRead(h *worldHelper, id world.ID) []shapeDiffProps {
 	h.t.Helper()
 
 	return queryBoth(h, func(q *physics.Space) []shapeDiffProps {
@@ -473,7 +473,7 @@ func TestClassifyShapeDiff(t *testing.T) {
 	t.Parallel()
 
 	// setup returns a world with one sleeping unit box in it and the box's shape ids per shard.
-	setup := func(t *testing.T) (*worldHelper, world.Entity, [][]box2d.ShapeID) {
+	setup := func(t *testing.T) (*worldHelper, world.ID, [][]box2d.ShapeID) {
 		t.Helper()
 
 		h := newWorld(t, withZeroGravity())
@@ -493,7 +493,7 @@ func TestClassifyShapeDiff(t *testing.T) {
 		return h, id, before
 	}
 
-	requireUntouched := func(t *testing.T, h *worldHelper, id world.Entity, before [][]box2d.ShapeID) {
+	requireUntouched := func(t *testing.T, h *worldHelper, id world.ID, before [][]box2d.ShapeID) {
 		t.Helper()
 
 		assert.Equal(t, before, miscShapeIDs(h, id), "the shapes are the ones the body had")
@@ -742,7 +742,7 @@ func TestEffectiveBox2DVelocity(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			requireEffective := func(h *worldHelper, id world.Entity, vel physics.Velocity2D, phase string) {
+			requireEffective := func(h *worldHelper, id world.ID, vel physics.Velocity2D, phase string) {
 				t.Helper()
 
 				wantLin, wantAng := physics.Vec2{}, 0.0

@@ -16,7 +16,7 @@ import (
 func TestDefaults(t *testing.T) {
 	t.Parallel()
 
-	var constructed, literal world.Entity
+	var constructed, literal world.ID
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
 		constructed = h.spawn("constructed", -6, 20, body(physics.BodyTypeDynamic, circle(0.5)))
@@ -177,9 +177,9 @@ func TestShapes(t *testing.T) {
 	const dropY = 8.0
 
 	var (
-		floor, ball, crate, wedge, pill          world.Entity
-		chainRail, chainBall, edgeRail, edgeBall world.Entity
-		loop, loopBall, capRail, capRailBall     world.Entity
+		floor, ball, crate, wedge, pill          world.ID
+		chainRail, chainBall, edgeRail, edgeBall world.ID
+		loop, loopBall, capRail, capRailBall     world.ID
 	)
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
@@ -213,7 +213,7 @@ func TestShapes(t *testing.T) {
 	h.tickN(4)
 
 	present := []struct {
-		id                     world.Entity
+		id                     world.ID
 		name                   string
 		minX, minY, maxX, maxY float64
 	}{
@@ -235,7 +235,7 @@ func TestShapes(t *testing.T) {
 	h.tickN(167)
 
 	rest := []struct {
-		id           world.Entity
+		id           world.ID
 		name         string
 		wantY, wantX float64
 	}{
@@ -258,7 +258,7 @@ func TestShapes(t *testing.T) {
 	assert.Greater(t, h.pos(loopBall).Y, 0.9, "chain loop keeps ball inside")
 
 	statics := []struct {
-		id           world.Entity
+		id           world.ID
 		name         string
 		wantX, wantY float64
 	}{
@@ -295,9 +295,9 @@ func TestBodyTypes(t *testing.T) {
 	)
 
 	var (
-		staticBox, dynamicBox, kinematic, pusher, pushed world.Entity
-		manualPose, sweeper, sweepBall, dozer, sleeper   world.Entity
-		wall, ghost                                      world.Entity
+		staticBox, dynamicBox, kinematic, pusher, pushed world.ID
+		manualPose, sweeper, sweepBall, dozer, sleeper   world.ID
+		wall, ghost                                      world.ID
 	)
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
@@ -397,11 +397,11 @@ func TestFlags(t *testing.T) {
 	)
 
 	var (
-		inactive, asleep, forcedAwake, teleSleep       world.Entity
-		gravity0, gravity1, gravity2, gravityUp        world.Entity
-		staticWall, staticShot, bulletWall, bullet     world.Entity
-		plainWall, notBullet, spinLocked, spinFree     world.Entity
-		damped, undamped, spinDamped, spinKeeps, speed world.Entity
+		inactive, asleep, forcedAwake, teleSleep       world.ID
+		gravity0, gravity1, gravity2, gravityUp        world.ID
+		staticWall, staticShot, bulletWall, bullet     world.ID
+		plainWall, notBullet, spinLocked, spinFree     world.ID
+		damped, undamped, spinDamped, spinKeeps, speed world.ID
 	)
 
 	thinWall := func(kind physics.BodyType) physics.Body2D {
@@ -550,7 +550,7 @@ func TestFlags(t *testing.T) {
 	// Tick 200: final resting positions.
 	h.tickN(58)
 
-	for _, id := range []world.Entity{inactive, asleep, forcedAwake, gravity1} {
+	for _, id := range []world.ID{inactive, asleep, forcedAwake, gravity1} {
 		assert.InDelta(t, 0.5, h.pos(id).Y, 0.15, "body %s rests on floor", h.label(id))
 	}
 

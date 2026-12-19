@@ -4,7 +4,7 @@
 [`pkg/box2d`](../../pkg/box2d).
 
 The reference is the package documentation: `go doc ./world/physics`, or [doc.go](doc.go). It
-says what is simulated, what the registry hooks do on a restore, a reset and a destroy, and every
+says what is simulated, what the lifecycle hooks do on a restore, a reset and a destroy, and every
 type documents its own fields and limits. This file shows how to do the usual things.
 
 The Go in this file is the code of [readme_test.go](readme_test.go), where it is compiled and
@@ -12,18 +12,28 @@ run under names that start with `readme` (`Match` here is `readmeMatch` there).
 
 ## Adding a space
 
-A `Space` is a plain value the game makes in its factory and keeps:
+A `Space` is a plain value the game makes in its factory on a `bag.Bag` and keeps:
 
 ```go
 type Match struct {
+	Bag     *bag.Bag
+	Poses   world.SyncMap[world.ID, physics.Transform2D]
 	Physics *physics.Space
-	Heroes  world.Table[Hero]
+	Heroes  bag.Table[Hero]
 }
 
 func NewMatch(reg *world.Registry) *Match {
+	b := bag.New(reg)
+	poses := world.NewSyncMap[world.ID, physics.Transform2D](reg, "game.Pose")
+
 	return &Match{
-		Physics: physics.NewSpace(reg, physics.WithGravity(physics.Vec2{Y: -10}), physics.WithPublicMotion()),
-		Heroes:  world.NewTable[Hero](reg, "game.Hero"),
+		Bag:   b,
+		Poses: poses,
+		Physics: physics.NewSpace(reg, b,
+			physics.WithGravity(physics.Vec2{Y: -10}),
+			physics.WithPublicTransforms(poses),
+		),
+		Heroes: bag.NewTable[Hero](b, "game.Hero"),
 	}
 }
 
@@ -34,11 +44,14 @@ func (m *Match) Update(ctx *world.Context) {
 }
 ```
 
-- `NewSpace` registers `physics.Transform2D`, `physics.Velocity2D`, `physics.Body2D` and the
-  private var `physics.ActiveContacts`, and the `OnRestore`, `OnReset` and `OnDestroy` hooks that
-  keep its Box2D world in step with them. A registry holds one space.
-- `WithPublicMotion` replicates transforms and velocities to every client. Without it all three
-  tables are private.
+- `NewSpace` registers `physics.Transform2D`, `physics.Velocity2D` and `physics.Body2D` on `b`,
+  keeps `ActiveContacts` privately on the space (persisted via `Space.Encode` / `Space.Decode`
+  for `world.Snapshotter` games), and attaches `b.OnDestroy`, `reg.OnRestore` and `reg.OnReset`
+  hooks so its Box2D world stays in step with the bag.
+- `WithPublicTransforms` syncs created and moved body transforms into a caller-owned
+  `world.SyncMap[world.ID, physics.Transform2D]` during `Step` and deletes destroyed IDs on
+  `b.Destroy`. Without it, all three physics tables stay private in the bag with no duplicate
+  transform copy.
 - There is no tick rate to keep in step with the world's: `Step` advances Box2D by
   `ctx.Interval()`.
 - A space made `WithWorkers` parks Box2D worker goroutines; the game's `Close` calls
@@ -46,13 +59,13 @@ func (m *Match) Update(ctx *world.Context) {
 
 ## Giving an entity a body
 
-An entity is simulated while it has a `Transform2D`, a `Velocity2D` and a `Body2D`. `Attach` sets
-all three:
+An entity ID is simulated while it has a `Transform2D`, a `Velocity2D` and a `Body2D`. `Attach`
+sets all three:
 
 ```go
 func (m *Match) Init(ctx *world.Context) {
 	// A dynamic circle.
-	ball := ctx.Entities.Spawn(world.HostIdentity)
+	ball := m.Bag.Spawn(ctx)
 	m.Heroes.Set(ball, Hero{})
 	m.Physics.Attach(ball, physics.Transform2D{Position: physics.Vec2{X: 0, Y: 10}}, physics.Velocity2D{},
 		physics.NewBody2D(physics.BodyTypeDynamic, physics.ColliderShape{
@@ -66,7 +79,7 @@ func (m *Match) Init(ctx *world.Context) {
 		}))
 
 	// A static box: world geometry. Its top is at y = 0.
-	floor := ctx.Entities.Spawn(world.HostIdentity)
+	floor := m.Bag.Spawn(ctx)
 	m.Physics.Attach(floor, physics.Transform2D{Position: physics.Vec2{X: 0, Y: -1}}, physics.Velocity2D{},
 		physics.NewBody2D(physics.BodyTypeStatic, physics.ColliderShape{
 			ShapeType:    physics.ShapeTypeBox,
@@ -97,11 +110,14 @@ material and its own filter, so a body with several is a compound body. Shape `i
 slot `i`, and contacts and query hits name a shape by that number: deleting or inserting a shape
 renumbers the ones after it.
 
-To change a shape, change the row. `Mut` gives the row itself, so the edit is the write:
+To change a shape, change the row. `Mut` gives a pointer to the row itself, so the edit is the
+write:
 
 ```go
-func (m *Match) grip(hero world.Entity) {
-	m.Physics.Bodies.Mut(hero).Shapes[0].Friction = 0.9
+func (m *Match) grip(hero world.ID) {
+	if pb, ok := m.Physics.Bodies.Mut(hero); ok {
+		pb.Shapes[0].Friction = 0.9
+	}
 }
 ```
 
@@ -164,7 +180,9 @@ func (m *Match) checkGround() {
 		below := physics.Vec2{X: at.Position.X, Y: at.Position.Y - 0.6}
 
 		hit := m.Physics.Raycast(physics.RaycastRequest{Origin: at.Position, End: below, Filter: &ground})
-		m.Heroes.Mut(hero).Grounded = hit.Hit
+		if row, ok := m.Heroes.Mut(hero); ok {
+			row.Grounded = hit.Hit
+		}
 	}
 }
 ```
@@ -176,26 +194,26 @@ func (m *Match) checkGround() {
 ## Contacts
 
 `Step` returns the `Contacts` that began and ended in it: `Begin` and `End` for solid shapes,
-`TriggerBegin` and `TriggerEnd` where either shape is a sensor. Each carries both entities and
+`TriggerBegin` and `TriggerEnd` where either shape is a sensor. Each carries both entity IDs and
 both collider slots, so the shape that was hit can be looked up:
 
 ```go
 func (m *Match) land(contacts physics.Contacts) {
 	for _, hit := range contacts.Begin {
-		// A is the lower entity of the two, whichever moved: look at both ends.
+		// A is the lower entity ID of the two, whichever moved: look at both ends.
 		m.landed(hit.EntityA, hit.EntityB, hit.ShapeB)
 		m.landed(hit.EntityB, hit.EntityA, hit.ShapeA)
 	}
 }
 
 // landed records, if e is a hero, the shape of the other body it ran into.
-func (m *Match) landed(e, other world.Entity, shape int) {
-	hero := m.Heroes.Mut(e)
-	if hero == nil {
+func (m *Match) landed(e, other world.ID, shape int) {
+	hero, ok := m.Heroes.Mut(e)
+	if !ok {
 		return
 	}
 
-	if pb, ok := m.Physics.Bodies.Get(other); ok {
+	if pb, found := m.Physics.Bodies.Get(other); found {
 		hero.Landings++
 		hero.Surface = pb.Shapes[shape].Friction
 	}
@@ -210,7 +228,8 @@ func (m *Match) landed(e, other world.Entity, shape int) {
   and the end comes when it touches none of them.
 - When an end comes because the other entity was destroyed, that entity's rows are gone. The
   contact still carries both shapes' filters.
-- A restore begins nothing that was already touching: `ActiveContacts` is in the snapshot.
+- A restore begins nothing that was already touching when the game snapshots `ActiveContacts`
+  with `Space.Encode` / `Space.Decode`.
 
 ## What the tests pin
 
@@ -227,6 +246,6 @@ Behaviour a game can rely on, each with the test that holds it:
 - `Transform2D.Rotation` comes back from the step within `[-pi, pi]` (`TestCompound`).
 - A restore wakes every body, repeats no contact, and goes on from the tables
   (`TestRestoreDoesNotRefireContactBegin`, `TestRestoreContinuesStepping`, `TestRestoreScenario`).
-- A destroyed entity's body, and its children's, leave the Box2D world in the `Destroy` call
+- A destroyed entity's body leaves the Box2D world in the `bag.Destroy` call
   (`TestOnDestroyRemovesTheBodyAtOnce`); a reset drops the world and reports no end for the wiped
   pairs (`TestResetDropsTheWorld`).

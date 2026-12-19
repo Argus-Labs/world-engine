@@ -17,7 +17,7 @@ func WorldOf(s *Space) *box2d.World {
 }
 
 // BodyOf returns the Box2D body of an entity, and whether it has one.
-func BodyOf(s *Space, entity world.Entity) (box2d.BodyID, bool) {
+func BodyOf(s *Space, entity world.ID) (box2d.BodyID, bool) {
 	b := s.eng.bodies[entity]
 	if b == nil || !b.live {
 		return box2d.BodyID{}, false
@@ -28,7 +28,7 @@ func BodyOf(s *Space, entity world.Entity) (box2d.BodyID, bool) {
 
 // ShapesOf returns a copy of the Box2D shape ids of an entity, indexed by collider slot. A chain
 // slot holds the null id.
-func ShapesOf(s *Space, entity world.Entity) ([]box2d.ShapeID, bool) {
+func ShapesOf(s *Space, entity world.ID) ([]box2d.ShapeID, bool) {
 	b := s.eng.bodies[entity]
 	if b == nil || !b.live {
 		return nil, false
@@ -38,7 +38,7 @@ func ShapesOf(s *Space, entity world.Entity) ([]box2d.ShapeID, bool) {
 }
 
 // Rejected returns the validation error that keeps an entity out of the simulation, or "".
-func Rejected(s *Space, entity world.Entity) string {
+func Rejected(s *Space, entity world.ID) string {
 	if b := s.eng.bodies[entity]; b != nil {
 		return b.rejected
 	}

@@ -28,8 +28,8 @@ func TestMaterial(t *testing.T) {
 	)
 
 	var (
-		deadBall, bouncyBall, slickBox, grippyBox world.Entity
-		heavy, light, evenA, evenB                world.Entity
+		deadBall, bouncyBall, slickBox, grippyBox world.ID
+		heavy, light, evenA, evenB                world.ID
 	)
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
@@ -54,13 +54,13 @@ func TestMaterial(t *testing.T) {
 		evenB = h.spawnMoving("even-mass-b", 50, 40, -headOnSpeed, 0, zeroG(box(0.5, 0.5)))
 	}))
 
-	apex := map[world.Entity]float64{}
+	apex := map[world.ID]float64{}
 
 	for tick := range finalTick + 1 {
 		h.tick()
 
 		if tick >= firstImpact {
-			for _, id := range []world.Entity{deadBall, bouncyBall} {
+			for _, id := range []world.ID{deadBall, bouncyBall} {
 				if y := h.pos(id).Y; y > apex[id] {
 					apex[id] = y
 				}
@@ -115,7 +115,7 @@ func TestFiltering(t *testing.T) {
 		rCat, rMask     uint64
 		lGroup, rGroup  int32
 		shouldHit       bool
-		leftID, rightID world.Entity
+		leftID, rightID world.ID
 	}
 
 	specs := []pairSpec{
@@ -141,7 +141,7 @@ func TestFiltering(t *testing.T) {
 		return pb
 	}
 
-	var queryWall, groupedWall world.Entity
+	var queryWall, groupedWall world.ID
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
 		for i := range specs {
@@ -205,10 +205,10 @@ func TestSensors(t *testing.T) {
 	}
 
 	var (
-		floor, fallSensor, faller, compound, visitor world.Entity
-		staticGate, staticBlock, sleepy, sleepVisit  world.Entity
-		offGate, gateA, gateB, doomedGate, sitter    world.Entity
-		earlyBlock, lateGate                         world.Entity
+		floor, fallSensor, faller, compound, visitor world.ID
+		staticGate, staticBlock, sleepy, sleepVisit  world.ID
+		offGate, gateA, gateB, doomedGate, sitter    world.ID
+		earlyBlock, lateGate                         world.ID
 	)
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
@@ -385,7 +385,7 @@ func TestContacts(t *testing.T) {
 		floorGroup = int32(-2)
 	)
 
-	var floor, ball, liftPad, lifted, bouncePad, bouncer, restPad, rester world.Entity
+	var floor, ball, liftPad, lifted, bouncePad, bouncer, restPad, rester world.ID
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
 		floor = h.spawn("floor", offsetX, groundY, body(physics.BodyTypeStatic,
@@ -480,7 +480,7 @@ func TestCompound(t *testing.T) {
 		tiltAngle   = math.Pi / 4
 	)
 
-	var shelf, tilted, dumbbell, targets, dropper, lopsided, evenTop world.Entity
+	var shelf, tilted, dumbbell, targets, dropper, lopsided, evenTop world.ID
 
 	spinner := func(leftDensity, rightDensity float64) physics.Body2D {
 		return zeroG(

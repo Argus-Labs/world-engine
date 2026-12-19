@@ -29,9 +29,9 @@ func TestQueries(t *testing.T) {
 	)
 
 	var (
-		nearWall, farWall, sensorWall, solidWall world.Entity
-		boxes                                    []world.Entity
-		sweepWall, post, plank                   world.Entity
+		nearWall, farWall, sensorWall, solidWall world.ID
+		boxes                                    []world.ID
+		sweepWall, post, plank                   world.ID
 	)
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
@@ -167,11 +167,11 @@ func TestLifecycle(t *testing.T) {
 	)
 
 	var (
-		lateWall, doomedWall, mover                        world.Entity
-		growCircle, growBox, growCapsule, fatCapsule       world.Entity
-		filterWall, filterBox, controlWall, controlBox     world.Entity
-		sensorWall, sensorBox, freezer, thawed, multiShape world.Entity
-		gripLater, gripControl                             world.Entity
+		lateWall, doomedWall, mover                        world.ID
+		growCircle, growBox, growCapsule, fatCapsule       world.ID
+		filterWall, filterBox, controlWall, controlBox     world.ID
+		sensorWall, sensorBox, freezer, thawed, multiShape world.ID
+		gripLater, gripControl                             world.ID
 	)
 
 	zeroGLocked := func(shapes ...physics.ColliderShape) physics.Body2D {
@@ -219,11 +219,11 @@ func TestLifecycle(t *testing.T) {
 			body(physics.BodyTypeDynamic, withFriction(box(0.5, 0.5), 0)))
 	}))
 
-	hits := func(id world.Entity, x, y float64) bool {
+	hits := func(id world.ID, x, y float64) bool {
 		res := h.raycast(x, y+4, x, y-4, nil)
 		return res.Hit && res.Entity == id
 	}
-	spans := func(id world.Entity, x, height float64) bool {
+	spans := func(id world.ID, x, height float64) bool {
 		res := h.raycast(x-6, height, x+6, height, nil)
 		return res.Hit && res.Entity == id
 	}
@@ -319,9 +319,9 @@ func TestStability(t *testing.T) {
 	)
 
 	var (
-		stack                       []world.Entity
-		jamA, jamB, tiny, big, huge world.Entity
-		farBody, rester             world.Entity
+		stack                       []world.ID
+		jamA, jamB, tiny, big, huge world.ID
+		farBody, rester             world.ID
 	)
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
@@ -413,11 +413,11 @@ const resetDriftVX = 1.0
 type resetScenario struct {
 	h *worldHelper
 
-	pad, rester, drifter, gate, visitor, wall world.Entity
+	pad, rester, drifter, gate, visitor, wall world.ID
 	// The visitor falls through the gate and is long gone at the cut. These two are not in the
 	// plugin's test: they float inside the gate, one asleep and one awake, so that trigger pairs
 	// are live when the world is restored.
-	dozer, hoverer world.Entity
+	dozer, hoverer world.ID
 
 	restPos, driftPos, driftVel   physics.Vec2
 	begins, ends, trigs, trigEnds int
@@ -478,7 +478,7 @@ func newResetScenario(t *testing.T) *resetScenario {
 	require.False(t, h.body(s.dozer).Awake, "the dozer is asleep at the cut")
 	require.True(t, h.body(s.hoverer).Awake, "the hoverer is awake at the cut")
 
-	for _, id := range []world.Entity{s.dozer, s.hoverer} {
+	for _, id := range []world.ID{s.dozer, s.hoverer} {
 		require.True(t, scenarioHasPair(s.pairs, id, s.gate), "%s overlaps the gate at the cut", h.label(id))
 		require.Equal(t, 1, h.countBetween(triggerBegin, id, s.gate))
 		require.Zero(t, h.countBetween(triggerEnd, id, s.gate))
@@ -500,7 +500,7 @@ func (s *resetScenario) checkNothingReplayed(t *testing.T) {
 	assert.Equal(t, s.trigs, h.countBetween(triggerBegin, s.visitor, s.gate))
 	assert.Equal(t, s.trigEnds, h.countBetween(triggerEnd, s.visitor, s.gate))
 
-	for _, id := range []world.Entity{s.dozer, s.hoverer} {
+	for _, id := range []world.ID{s.dozer, s.hoverer} {
 		assert.Equal(t, 1, h.countBetween(triggerBegin, id, s.gate), "%s enters the gate once", h.label(id))
 		assert.Zero(t, h.countBetween(triggerEnd, id, s.gate), "%s never leaves the gate", h.label(id))
 	}

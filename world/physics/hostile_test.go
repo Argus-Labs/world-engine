@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/bag"
 	"github.com/argus-labs/world-engine/world/physics"
 )
 
@@ -69,7 +70,7 @@ func (c hostileCase) invalid() bool {
 // with a ball dropped on it.
 type hostileScene struct {
 	h       *worldHelper
-	witness world.Entity
+	witness world.ID
 }
 
 func newHostileScene(t *testing.T) *hostileScene {
@@ -102,7 +103,7 @@ type hostileView struct {
 	sweep   physics.CircleSweepResult
 }
 
-func (sc *hostileScene) view(victim world.Entity) []hostileView {
+func (sc *hostileScene) view(victim world.ID) []hostileView {
 	sc.h.t.Helper()
 
 	return miscPerShard(sc.h, func(q *physics.Space) hostileView {
@@ -128,7 +129,7 @@ func hostileFinite(values ...float64) bool {
 
 // rowsError is what Validate says about the entity's three components as the tables hold them
 // now, or nil.
-func (sc *hostileScene) rowsError(victim world.Entity) error {
+func (sc *hostileScene) rowsError(victim world.ID) error {
 	sc.h.t.Helper()
 
 	if err := sc.h.transform(victim).Validate(); err != nil {
@@ -146,7 +147,7 @@ func (sc *hostileScene) rowsError(victim world.Entity) error {
 // its components pass Validate, a body that is simulated has a shape for every collider slot and
 // holds finite numbers only, the rows of one that is not are left alone, and neither disturbs the
 // witness or a query.
-func (sc *hostileScene) check(t *testing.T, phase string, victim world.Entity) {
+func (sc *hostileScene) check(t *testing.T, phase string, victim world.ID) {
 	t.Helper()
 
 	rowsErr := sc.rowsError(victim)
@@ -196,7 +197,7 @@ func (sc *hostileScene) check(t *testing.T, phase string, victim world.Entity) {
 
 // checkQueries requires the answers of one shard to be finite and to leave out a body that does
 // not exist.
-func (*hostileScene) checkQueries(t *testing.T, phase string, victim world.Entity, view hostileView) {
+func (*hostileScene) checkQueries(t *testing.T, phase string, victim world.ID, view hostileView) {
 	t.Helper()
 
 	rejected := view.victim.Rejected != ""
@@ -704,7 +705,7 @@ func TestHostile(t *testing.T) {
 			"the ball must be in contact before it is destroyed")
 		require.True(t, h.destroy(ball))
 
-		destroyedAt := h.w.TickNum()
+		destroyedAt := h.tickNum()
 
 		miscTickNNoAbort(h, 5, "stepping after a body in contact was destroyed")
 
@@ -768,7 +769,7 @@ func TestHostileQueriesAndGravity(t *testing.T) {
 		} {
 			assert.PanicsWithValue(t, fmt.Sprintf("physics: gravity must be finite, got (%v, %v)", g.X, g.Y), func() {
 				_, _ = world.New(func(reg *world.Registry) world.Game {
-					physics.NewSpace(reg, physics.WithGravity(g))
+					physics.NewSpace(reg, bag.New(reg), physics.WithGravity(g))
 					return &testGame{}
 				})
 			}, "gravity %v", g)

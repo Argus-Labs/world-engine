@@ -1,7 +1,10 @@
 package physics_test
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"testing"
@@ -9,7 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/bag"
+	"github.com/argus-labs/world-engine/world/msgpack"
 	"github.com/argus-labs/world-engine/world/physics"
+	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
 const (
@@ -27,11 +33,12 @@ type probe struct {
 	Label string
 }
 
-// testGame is the game every test runs: a Space, a probe table, and an Update that runs the
-// test's hook and then steps the space.
+// testGame is the game every test runs: a Bag, a Space, a probe table, and an Update that runs
+// the test's hook and then steps the space.
 type testGame struct {
+	bag    *bag.Bag
 	space  *physics.Space
-	probes world.Table[probe]
+	probes bag.Table[probe]
 	// before runs in Update, before the step.
 	before func(ctx *world.Context)
 	// noStep makes Update skip the step.
@@ -59,6 +66,60 @@ func (g *testGame) Update(ctx *world.Context) {
 	}
 }
 
+func (g *testGame) Close() error {
+	g.space.Close()
+	return nil
+}
+
+func (g *testGame) Snapshot(w io.Writer) error {
+	var bagBuf, physBuf bytes.Buffer
+	if err := g.bag.Encode(&bagBuf); err != nil {
+		return err
+	}
+
+	if err := g.space.Encode(&physBuf); err != nil {
+		return err
+	}
+
+	var buf []byte
+
+	buf = msgpack.AppendArrayHeader(buf, 2)
+	buf = msgpack.AppendBytes(buf, bagBuf.Bytes())
+	buf = msgpack.AppendBytes(buf, physBuf.Bytes())
+
+	_, err := w.Write(buf)
+
+	return err
+}
+
+func (g *testGame) Restore(r io.Reader) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+
+	rd := msgpack.NewReader(raw)
+	if n, err := rd.ReadArrayLen(); err != nil || n != 2 {
+		return errors.New("testGame: corrupt snapshot header")
+	}
+
+	bagBytes, err := rd.ReadBytesView()
+	if err != nil {
+		return err
+	}
+
+	physBytes, err := rd.ReadBytesView()
+	if err != nil {
+		return err
+	}
+
+	if err := g.bag.Decode(bytes.NewReader(bagBytes)); err != nil {
+		return err
+	}
+
+	return g.space.Decode(bytes.NewReader(physBytes))
+}
+
 type eventKind uint8
 
 const (
@@ -74,12 +135,12 @@ type loggedEvent struct {
 	kind    eventKind
 }
 
-func (e loggedEvent) involves(a, b world.Entity) bool {
+func (e loggedEvent) involves(a, b world.ID) bool {
 	return (e.payload.EntityA == a && e.payload.EntityB == b) ||
 		(e.payload.EntityA == b && e.payload.EntityB == a)
 }
 
-func (e loggedEvent) shapeIndexFor(id world.Entity) (int, bool) {
+func (e loggedEvent) shapeIndexFor(id world.ID) (int, bool) {
 	switch id {
 	case e.payload.EntityA:
 		return e.payload.ShapeA, true
@@ -90,7 +151,7 @@ func (e loggedEvent) shapeIndexFor(id world.Entity) (int, bool) {
 	}
 }
 
-func (e loggedEvent) filterFor(id world.Entity) (physics.ShapeFilter, bool) {
+func (e loggedEvent) filterFor(id world.ID) (physics.ShapeFilter, bool) {
 	switch id {
 	case e.payload.EntityA:
 		return e.payload.FilterA, true
@@ -101,7 +162,7 @@ func (e loggedEvent) filterFor(id world.Entity) (physics.ShapeFilter, bool) {
 	}
 }
 
-func (e loggedEvent) touches(id world.Entity) bool {
+func (e loggedEvent) touches(id world.ID) bool {
 	return e.payload.Involves(id)
 }
 
@@ -140,17 +201,18 @@ func withInit(fn func(*worldHelper)) worldOption {
 	return func(c *worldConfig) { c.initFn = fn }
 }
 
-// worldHelper wraps a world running a testGame: terse entity builders, queries, a log of every
-// contact the step reported, and a check after every tick that nothing went non-finite.
+// worldHelper wraps a worldtest.Harness running a testGame: terse entity builders, queries, a
+// log of every contact the step reported, and a check after every tick that nothing went
+// non-finite.
 type worldHelper struct {
 	t           testing.TB
 	cfg         worldConfig
-	w           *world.World
+	h           *worldtest.Harness[*testGame]
 	g           *testGame
 	events      []loggedEvent
-	labels      map[world.Entity]string
-	nanReported map[world.Entity]bool
-	spawned     []world.Entity
+	labels      map[world.ID]string
+	nanReported map[world.ID]bool
+	spawned     []world.ID
 }
 
 func newWorld(t testing.TB, opts ...worldOption) *worldHelper {
@@ -164,10 +226,11 @@ func newWorld(t testing.TB, opts ...worldOption) *worldHelper {
 	h := &worldHelper{
 		t:           t,
 		cfg:         cfg,
-		labels:      make(map[world.Entity]string),
-		nanReported: make(map[world.Entity]bool),
+		labels:      make(map[world.ID]string),
+		nanReported: make(map[world.ID]bool),
 	}
-	h.w, h.g = h.build()
+	h.h = worldtest.New(t, h.factory(), h.worldOpts())
+	h.g = h.h.Game()
 
 	if cfg.initFn != nil {
 		cfg.initFn(h)
@@ -176,30 +239,40 @@ func newWorld(t testing.TB, opts ...worldOption) *worldHelper {
 	return h
 }
 
-// build makes a new world running a testGame with the helper's configuration.
-func (h *worldHelper) build() (*world.World, *testGame) {
-	h.t.Helper()
+func (h *worldHelper) worldOpts() world.Options {
+	opts := world.Options{TickRate: h.cfg.tickRate}
+	if h.cfg.log != nil {
+		opts.Logger = slog.New(h.cfg.log)
+	}
 
-	var g *testGame
+	return opts
+}
 
-	w, err := world.New(func(reg *world.Registry) world.Game {
-		g = &testGame{
-			space: physics.NewSpace(reg,
+func (h *worldHelper) factory() func(reg *world.Registry) *testGame {
+	return func(reg *world.Registry) *testGame {
+		b := bag.New(reg)
+
+		return &testGame{
+			bag: b,
+			space: physics.NewSpace(reg, b,
 				physics.WithGravity(h.cfg.gravity),
 				physics.WithSubSteps(h.cfg.subSteps),
 				physics.WithWorkers(h.cfg.workers),
 			),
-			probes: world.NewTable[probe](reg, "probe.Probe"),
+			probes: bag.NewTable[probe](b, "probe.Probe"),
 		}
+	}
+}
 
-		return g
-	}, world.Options{TickRate: h.cfg.tickRate, Log: h.cfg.log})
+// buildRaw makes a standalone world.World without registering a per-iteration [testing.TB] cleanup
+// (used by BenchmarkRestore).
+func (h *worldHelper) buildRaw() (*world.World, *testGame) {
+	h.t.Helper()
+
+	w, err := world.New(world.MakeFactory(h.factory()), h.worldOpts())
 	require.NoError(h.t, err)
 
-	h.t.Cleanup(func() {
-		g.space.Close()
-		_ = w.Close()
-	})
+	g, _ := w.Game().(*testGame)
 
 	return w, g
 }
@@ -209,8 +282,7 @@ func (h *worldHelper) space() *physics.Space { return h.g.space }
 func (h *worldHelper) tick() {
 	h.t.Helper()
 
-	_, err := h.w.Tick()
-	require.NoError(h.t, err)
+	h.h.Tick()
 	h.collect()
 	h.checkFinite()
 }
@@ -224,17 +296,17 @@ func (h *worldHelper) tickN(n int) {
 }
 
 // tickNum returns the last committed tick.
-func (h *worldHelper) tickNum() world.TickNum { return h.w.TickNum() }
+func (h *worldHelper) tickNum() world.TickNum { return h.h.World().TickNum() }
 
 // do runs fn between ticks, as World.Do does.
 func (h *worldHelper) do(fn func(ctx *world.Context)) {
 	h.t.Helper()
-	require.NoError(h.t, h.w.Do(fn))
+	h.h.Do(fn)
 }
 
 // collect appends the contacts of the tick that just ran to the event log.
 func (h *worldHelper) collect() {
-	tick := h.w.TickNum()
+	tick := h.h.World().TickNum()
 	add := func(kind eventKind, cs []physics.Contact) {
 		for _, c := range cs {
 			h.events = append(h.events, loggedEvent{kind: kind, tick: tick, payload: c})
@@ -247,16 +319,18 @@ func (h *worldHelper) collect() {
 	add(triggerEnd, h.g.last.TriggerEnd)
 }
 
-// restore crash-restores the world: a new world, built by the same factory, loads a view of the
-// current one and takes its place. The space of the new world builds its Box2D world from the
-// tables, with every body awake.
+// restore crash-restores the world via SnapshotAndRestore: a new world, built by the same
+// factory, decodes the snapshotted engine state, bag, and physics active contacts, and takes its
+// place. The space of the new world builds its Box2D world from the tables, with every body awake.
 func (h *worldHelper) restore() {
 	h.t.Helper()
 
-	w, g := h.build()
-	require.NoError(h.t, w.Load(h.w.View()))
-	g.before, g.noStep = h.g.before, h.g.noStep
-	h.w, h.g = w, g
+	oldWorld := h.h.World()
+	before, noStep := h.g.before, h.g.noStep
+	h.h = h.h.SnapshotAndRestore()
+	_ = oldWorld.Close()
+	h.g = h.h.Game()
+	h.g.before, h.g.noStep = before, noStep
 }
 
 func (h *worldHelper) checkFinite() {
@@ -287,7 +361,7 @@ func (h *worldHelper) checkFinite() {
 		}
 
 		h.nanReported[id] = true
-		h.t.Errorf("t=%d body %q (entity %v) went non-finite: %s", h.w.TickNum(), h.label(id), id, bad)
+		h.t.Errorf("t=%d body %q (entity %v) went non-finite: %s", h.h.World().TickNum(), h.label(id), id, bad)
 	}
 }
 
@@ -296,13 +370,13 @@ func (h *worldHelper) spawnFull(
 	t physics.Transform2D,
 	v physics.Velocity2D,
 	pb physics.Body2D,
-) world.Entity {
+) world.ID {
 	h.t.Helper()
 
-	var id world.Entity
+	var id world.ID
 
 	h.do(func(ctx *world.Context) {
-		id = ctx.Entities.Spawn(world.HostIdentity)
+		id = h.g.bag.Spawn(ctx)
 		h.g.probes.Set(id, probe{Label: label})
 		h.space().Attach(id, t, v, pb)
 	})
@@ -313,27 +387,27 @@ func (h *worldHelper) spawnFull(
 	return id
 }
 
-func (h *worldHelper) spawn(label string, x, y float64, pb physics.Body2D) world.Entity {
+func (h *worldHelper) spawn(label string, x, y float64, pb physics.Body2D) world.ID {
 	h.t.Helper()
 
 	return h.spawnFull(label, physics.Transform2D{Position: vec(x, y)}, physics.Velocity2D{}, pb)
 }
 
-func (h *worldHelper) spawnMoving(label string, x, y, vx, vy float64, pb physics.Body2D) world.Entity {
+func (h *worldHelper) spawnMoving(label string, x, y, vx, vy float64, pb physics.Body2D) world.ID {
 	h.t.Helper()
 
 	return h.spawnFull(label, physics.Transform2D{Position: vec(x, y)},
 		physics.Velocity2D{Linear: vec(vx, vy)}, pb)
 }
 
-func (h *worldHelper) spawnSpinning(label string, x, y, angular float64, pb physics.Body2D) world.Entity {
+func (h *worldHelper) spawnSpinning(label string, x, y, angular float64, pb physics.Body2D) world.ID {
 	h.t.Helper()
 
 	return h.spawnFull(label, physics.Transform2D{Position: vec(x, y)},
 		physics.Velocity2D{Angular: angular}, pb)
 }
 
-func (h *worldHelper) label(id world.Entity) string {
+func (h *worldHelper) label(id world.ID) string {
 	if s, ok := h.labels[id]; ok {
 		return s
 	}
@@ -341,15 +415,11 @@ func (h *worldHelper) label(id world.Entity) string {
 	return fmt.Sprintf("entity#%v", id)
 }
 
-func (h *worldHelper) alive(id world.Entity) bool {
-	alive := false
-
-	h.do(func(ctx *world.Context) { alive = ctx.Entities.Alive(id) })
-
-	return alive
+func (h *worldHelper) alive(id world.ID) bool {
+	return h.g.bag.Alive(id)
 }
 
-func (h *worldHelper) transform(id world.Entity) physics.Transform2D {
+func (h *worldHelper) transform(id world.ID) physics.Transform2D {
 	h.t.Helper()
 
 	tr, ok := h.space().Transforms.Get(id)
@@ -358,7 +428,7 @@ func (h *worldHelper) transform(id world.Entity) physics.Transform2D {
 	return tr
 }
 
-func (h *worldHelper) velocity(id world.Entity) physics.Velocity2D {
+func (h *worldHelper) velocity(id world.ID) physics.Velocity2D {
 	h.t.Helper()
 
 	v, ok := h.space().Velocities.Get(id)
@@ -367,21 +437,21 @@ func (h *worldHelper) velocity(id world.Entity) physics.Velocity2D {
 	return v
 }
 
-func (h *worldHelper) pos(id world.Entity) physics.Vec2 { return h.transform(id).Position }
+func (h *worldHelper) pos(id world.ID) physics.Vec2 { return h.transform(id).Position }
 
-func (h *worldHelper) rot(id world.Entity) float64 { return h.transform(id).Rotation }
+func (h *worldHelper) rot(id world.ID) float64 { return h.transform(id).Rotation }
 
-func (h *worldHelper) vel(id world.Entity) physics.Vec2 { return h.velocity(id).Linear }
+func (h *worldHelper) vel(id world.ID) physics.Vec2 { return h.velocity(id).Linear }
 
-func (h *worldHelper) angVel(id world.Entity) float64 { return h.velocity(id).Angular }
+func (h *worldHelper) angVel(id world.ID) float64 { return h.velocity(id).Angular }
 
-func (h *worldHelper) speed(id world.Entity) float64 {
+func (h *worldHelper) speed(id world.ID) float64 {
 	v := h.vel(id)
 	return math.Hypot(v.X, v.Y)
 }
 
 // body returns a deep copy of an entity's Body2D, safe to edit.
-func (h *worldHelper) body(id world.Entity) physics.Body2D {
+func (h *worldHelper) body(id world.ID) physics.Body2D {
 	h.t.Helper()
 
 	pb, ok := h.space().Bodies.Get(id)
@@ -399,54 +469,56 @@ func cloneBody(pb physics.Body2D) physics.Body2D {
 	return pb
 }
 
-func (h *worldHelper) setTransform(id world.Entity, tr physics.Transform2D) {
+func (h *worldHelper) setTransform(id world.ID, tr physics.Transform2D) {
 	h.do(func(*world.Context) { h.space().Transforms.Set(id, tr) })
 }
 
-func (h *worldHelper) setVelocity(id world.Entity, v physics.Velocity2D) {
+func (h *worldHelper) setVelocity(id world.ID, v physics.Velocity2D) {
 	h.do(func(*world.Context) { h.space().Velocities.Set(id, v) })
 }
 
-func (h *worldHelper) setBody(id world.Entity, pb physics.Body2D) {
+func (h *worldHelper) setBody(id world.ID, pb physics.Body2D) {
 	h.do(func(*world.Context) { h.space().Bodies.Set(id, pb) })
 }
 
-func (h *worldHelper) setPos(id world.Entity, x, y float64) {
+func (h *worldHelper) setPos(id world.ID, x, y float64) {
 	tr := h.transform(id)
 	tr.Position = vec(x, y)
 	h.setTransform(id, tr)
 }
 
-func (h *worldHelper) setRot(id world.Entity, radians float64) {
+func (h *worldHelper) setRot(id world.ID, radians float64) {
 	tr := h.transform(id)
 	tr.Rotation = radians
 	h.setTransform(id, tr)
 }
 
-func (h *worldHelper) setVel(id world.Entity, vx, vy float64) {
+func (h *worldHelper) setVel(id world.ID, vx, vy float64) {
 	v := h.velocity(id)
 	v.Linear = vec(vx, vy)
 	h.setVelocity(id, v)
 }
 
-func (h *worldHelper) editBody(id world.Entity, edit func(pb *physics.Body2D)) {
+func (h *worldHelper) editBody(id world.ID, edit func(pb *physics.Body2D)) {
 	pb := h.body(id)
 	edit(&pb)
 	h.setBody(id, pb)
 }
 
-func (h *worldHelper) editShape0(id world.Entity, edit func(sh *physics.ColliderShape)) {
+func (h *worldHelper) editShape0(id world.ID, edit func(sh *physics.ColliderShape)) {
 	h.editBody(id, func(pb *physics.Body2D) { edit(&pb.Shapes[0]) })
 }
 
-func (h *worldHelper) destroy(id world.Entity) bool {
+func (h *worldHelper) destroy(id world.ID) bool {
 	if !h.alive(id) {
 		return false
 	}
 
-	h.do(func(ctx *world.Context) { ctx.Entities.Destroy(id) })
+	var destroyed bool
 
-	return true
+	h.do(func(*world.Context) { destroyed = h.g.bag.Destroy(id) })
+
+	return destroyed
 }
 
 // query runs fn with the space, between ticks.
@@ -489,7 +561,7 @@ func (h *worldHelper) circleSweep(
 	})
 }
 
-func overlapHits(hits []physics.OverlapHit, id world.Entity) bool {
+func overlapHits(hits []physics.OverlapHit, id world.ID) bool {
 	for _, hit := range hits {
 		if hit.Entity == id {
 			return true
@@ -499,7 +571,7 @@ func overlapHits(hits []physics.OverlapHit, id world.Entity) bool {
 	return false
 }
 
-func (h *worldHelper) eventsBetween(kind eventKind, a, b world.Entity) []loggedEvent {
+func (h *worldHelper) eventsBetween(kind eventKind, a, b world.ID) []loggedEvent {
 	var out []loggedEvent
 
 	for _, e := range h.events {
@@ -511,11 +583,11 @@ func (h *worldHelper) eventsBetween(kind eventKind, a, b world.Entity) []loggedE
 	return out
 }
 
-func (h *worldHelper) countBetween(kind eventKind, a, b world.Entity) int {
+func (h *worldHelper) countBetween(kind eventKind, a, b world.ID) int {
 	return len(h.eventsBetween(kind, a, b))
 }
 
-func (h *worldHelper) countTouching(kind eventKind, id world.Entity) int {
+func (h *worldHelper) countTouching(kind eventKind, id world.ID) int {
 	n := 0
 
 	for _, e := range h.events {
@@ -675,7 +747,7 @@ func sampleShape(kind physics.ShapeType) physics.ColliderShape {
 }
 
 // hset writes one physics component of an entity between ticks.
-func hset(h *worldHelper, id world.Entity, v any) {
+func hset(h *worldHelper, id world.ID, v any) {
 	h.t.Helper()
 
 	switch v := v.(type) {

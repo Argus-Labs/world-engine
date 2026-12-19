@@ -32,7 +32,11 @@ func (s *Space) sync(log *slog.Logger) {
 
 		b := e.bodies[entity]
 		if b == nil {
-			e.admit(e.track(entity), &en, log)
+			b = e.track(entity)
+			if e.admit(b, &en, log) && s.hasPublicTransforms {
+				s.publicTransforms.Set(entity, b.transform)
+			}
+
 			continue
 		}
 
@@ -43,7 +47,9 @@ func (s *Space) sync(log *slog.Logger) {
 			continue
 		}
 
-		e.update(b, &en, log)
+		if e.update(b, &en, log) && s.hasPublicTransforms {
+			s.publicTransforms.Set(entity, b.transform)
+		}
 	}
 
 	// A record the walk did not stamp is an entity that no longer has all three components.
@@ -82,11 +88,11 @@ func validateChanged(b *body, en *entry) error {
 	return nil
 }
 
-// update applies an entity's edited components to its record.
-func (e *engine) update(b *body, en *entry, log *slog.Logger) {
+// update applies an entity's edited components to its record and reports whether the live body's
+// transform should be written to the public transform map (newly admitted or transform changed).
+func (e *engine) update(b *body, en *entry, log *slog.Logger) bool {
 	if !b.live {
-		e.admit(b, en, log)
-		return
+		return e.admit(b, en, log)
 	}
 
 	if err := validateChanged(b, en); err != nil {
@@ -94,7 +100,7 @@ func (e *engine) update(b *body, en *entry, log *slog.Logger) {
 		e.destroyBody(b)
 		e.admit(b, en, log)
 
-		return
+		return false
 	}
 
 	prev := entry{transform: b.transform, velocity: b.velocity, def: b.def}
@@ -111,7 +117,8 @@ func (e *engine) update(b *body, en *entry, log *slog.Logger) {
 		e.applyParams(b, pb)
 	}
 
-	if !sameTransform(prev.transform, en.transform) {
+	transformChanged := !sameTransform(prev.transform, en.transform)
+	if transformChanged {
 		e.world.SetBodyTransform(b.id,
 			box2d.Vec2{X: en.transform.Position.X, Y: en.transform.Position.Y}, box2d.MakeRot(en.transform.Rotation))
 	}
@@ -147,6 +154,8 @@ func (e *engine) update(b *body, en *entry, log *slog.Logger) {
 		// Putting one body to sleep puts its whole island to sleep, and Box2D reports none of them.
 		e.sleepRequested = e.sleepRequested || !awake
 	}
+
+	return transformChanged
 }
 
 // applyParams sets everything about a body that is neither its pose, its velocity nor its shapes.

@@ -27,7 +27,7 @@ func TestRestoreDoesNotRefireContactBegin(t *testing.T) {
 	floater := h.spawn("floater", 8, 5, zeroG(circle(0.5)))
 	h.tickN(5)
 
-	movers := append([]world.Entity{plank, floater}, boxes...)
+	movers := append([]world.ID{plank, floater}, boxes...)
 	untilAsleep(t, h, movers)
 
 	pairs := h.activePairs()
@@ -68,7 +68,7 @@ func TestRestoreContinuesStepping(t *testing.T) {
 		kept := newWorld(t, withWorkers(workers))
 		restored := newWorld(t, withWorkers(workers))
 
-		var ids [2][]world.Entity
+		var ids [2][]world.ID
 
 		for i, h := range []*worldHelper{kept, restored} {
 			h.spawn("floor", 0, -1, ground(20))
@@ -108,7 +108,7 @@ func TestRestoreContinuesStepping(t *testing.T) {
 
 // TestOnDestroyRemovesTheBodyAtOnce destroys an entity between steps. Its body leaves the Box2D
 // world in the Destroy call: a query made before the next step no longer finds it. The next step
-// ends its pairs. Destroying a parent removes the bodies of its children too.
+// ends its pairs.
 func TestOnDestroyRemovesTheBodyAtOnce(t *testing.T) {
 	t.Parallel()
 
@@ -116,14 +116,14 @@ func TestOnDestroyRemovesTheBodyAtOnce(t *testing.T) {
 	floor := h.spawn("floor", 0, groundY, ground(10))
 	ball := h.spawn("ball", 0, 0.5, body(physics.BodyTypeDynamic, circle(0.5)))
 
-	var parent, child world.Entity
+	var crateA, crateB world.ID
 
 	h.do(func(ctx *world.Context) {
-		parent = ctx.Entities.Spawn(world.HostIdentity)
-		child = ctx.Entities.SpawnChild(parent)
-		h.space().Attach(parent, physics.Transform2D{Position: vec(5, 0.5)}, physics.Velocity2D{},
+		crateA = h.g.bag.Spawn(ctx)
+		crateB = h.g.bag.Spawn(ctx)
+		h.space().Attach(crateA, physics.Transform2D{Position: vec(5, 0.5)}, physics.Velocity2D{},
 			body(physics.BodyTypeDynamic, box(0.5, 0.5)))
-		h.space().Attach(child, physics.Transform2D{Position: vec(-5, 0.5)}, physics.Velocity2D{},
+		h.space().Attach(crateB, physics.Transform2D{Position: vec(-5, 0.5)}, physics.Velocity2D{},
 			body(physics.BodyTypeDynamic, box(0.5, 0.5)))
 	})
 
@@ -141,14 +141,15 @@ func TestOnDestroyRemovesTheBodyAtOnce(t *testing.T) {
 	assert.Equal(t, 1, h.countBetween(contactEnd, ball, floor), "the next step ends the pair")
 	assert.False(t, scenarioHasPair(h.activePairs(), ball, floor))
 
-	require.True(t, h.destroy(parent))
-	assert.Equal(t, [2]int{1, 1}, miscTracked(h), "destroying a parent removes its child's body too")
-	assert.False(t, h.raycast(-5, 5, -5, 0.2, nil).Hit, "the child's body is gone")
-	assert.False(t, h.raycast(5, 5, 5, 0.2, nil).Hit, "the parent's body is gone")
+	require.True(t, h.destroy(crateA))
+	require.True(t, h.destroy(crateB))
+	assert.Equal(t, [2]int{1, 1}, miscTracked(h), "destroying both crates removes their bodies at once")
+	assert.False(t, h.raycast(-5, 5, -5, 0.2, nil).Hit, "crateB's body is gone")
+	assert.False(t, h.raycast(5, 5, 5, 0.2, nil).Hit, "crateA's body is gone")
 
 	h.tick()
-	assert.Equal(t, 1, h.countBetween(contactEnd, parent, floor))
-	assert.Equal(t, 1, h.countBetween(contactEnd, child, floor))
+	assert.Equal(t, 1, h.countBetween(contactEnd, crateA, floor))
+	assert.Equal(t, 1, h.countBetween(contactEnd, crateB, floor))
 	assert.Empty(t, h.activePairs())
 }
 
@@ -165,7 +166,7 @@ func TestResetDropsTheWorld(t *testing.T) {
 	require.Len(t, h.activePairs(), 1)
 
 	// The step runs in the reset tick too, before the reset commits.
-	h.g.before = func(ctx *world.Context) { ctx.Reset() }
+	h.g.before = func(ctx *world.Context) { ctx.RequestReset() }
 	h.tick()
 	h.g.before = nil
 
@@ -208,7 +209,7 @@ func TestStepInsideDo(t *testing.T) {
 }
 
 // untilAsleep ticks until every listed body is asleep.
-func untilAsleep(t *testing.T, h *worldHelper, ids []world.Entity) {
+func untilAsleep(t *testing.T, h *worldHelper, ids []world.ID) {
 	t.Helper()
 
 	for range 600 {

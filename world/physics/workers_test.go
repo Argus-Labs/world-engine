@@ -16,6 +16,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/bag"
 	"github.com/argus-labs/world-engine/world/physics"
 )
 
@@ -96,19 +97,24 @@ func TestWorkersReleaseGoroutinesOnCleanupAndGC(t *testing.T) {
 	t.Run("GC cleanup destroys workers of discarded multi-worker worlds", func(t *testing.T) {
 		spawnAndDiscard := func() {
 			s, err := world.New(func(reg *world.Registry) world.Game {
-				return &testGame{space: physics.NewSpace(reg, physics.WithGravity(vec(0, -10)), physics.WithWorkers(4))}
+				b := bag.New(reg)
+
+				return &testGame{
+					bag:   b,
+					space: physics.NewSpace(reg, b, physics.WithGravity(vec(0, -10)), physics.WithWorkers(4)),
+				}
 			})
 			require.NoError(t, err)
 
-			require.NoError(t, s.Do(func(ctx *world.Context) {
+			s.Do(func(ctx *world.Context) {
 				g, _ := s.Game().(*testGame)
 				g.space.Attach(
-					ctx.Entities.Spawn("p:a"),
+					g.bag.Spawn(ctx),
 					physics.Transform2D{Position: vec(0, 5)},
 					physics.Velocity2D{},
 					body(physics.BodyTypeDynamic, circle(0.5)),
 				)
-			}))
+			})
 
 			_, err = s.Tick()
 			require.NoError(t, err)

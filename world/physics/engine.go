@@ -20,8 +20,8 @@ type engine struct {
 
 	// world is nil until the first step or restore, and after a reset or Close.
 	world *box2d.World
-	// bodies finds a record by entity. It is never ranged over.
-	bodies map[world.Entity]*body
+	// bodies finds a record by entity ID. It is never ranged over.
+	bodies map[world.ID]*body
 	// order holds every record, in the order the sync first saw them. Removal swaps in the last.
 	order []*body
 	// epoch stamps the records the sync saw in the body table this step.
@@ -47,7 +47,7 @@ type engine struct {
 
 // body is what the space remembers about one entity it simulates, or refused to.
 type body struct {
-	entity world.Entity
+	entity world.ID
 	// live is set when the entity has a body in Box2D. A record that is not live is an entity
 	// whose components failed Validate: it stays out of the simulation until they change.
 	live bool
@@ -73,7 +73,7 @@ type body struct {
 
 // entry is one entity's physics components as read from the tables. def may alias the table.
 type entry struct {
-	entity    world.Entity
+	entity    world.ID
 	transform Transform2D
 	velocity  Velocity2D
 	def       Body2D
@@ -90,7 +90,7 @@ func (e *engine) ensureWorld() {
 	def.WorkerCount = e.workers
 
 	e.world = box2d.NewWorld(&def)
-	e.bodies = make(map[world.Entity]*body)
+	e.bodies = make(map[world.ID]*body)
 	e.contactsDirty = true
 }
 
@@ -103,7 +103,7 @@ func (e *engine) drop() {
 	*e = engine{gravity: e.gravity, subSteps: e.subSteps, workers: e.workers}
 }
 
-func (e *engine) track(entity world.Entity) *body {
+func (e *engine) track(entity world.ID) *body {
 	b := &body{entity: entity, slot: len(e.order), seen: e.epoch}
 	e.bodies[entity] = b
 	e.order = append(e.order, b)
@@ -123,7 +123,7 @@ func (e *engine) untrack(b *body) {
 }
 
 // remove takes an entity out of the simulation at once, if the space knows it.
-func (e *engine) remove(entity world.Entity) {
+func (e *engine) remove(entity world.ID) {
 	if e.world == nil {
 		return
 	}
@@ -134,19 +134,21 @@ func (e *engine) remove(entity world.Entity) {
 	}
 }
 
-// admit gives a record that is not live a body in Box2D, if the entity's components allow one.
-// Either way the record remembers the values, so that the entity is looked at again only when
-// they change.
-func (e *engine) admit(b *body, en *entry, log *slog.Logger) {
+// admit gives a record that is not live a body in Box2D, if the entity's components allow one,
+// and reports whether the record became live. Either way the record remembers the values, so
+// that the entity is looked at again only when they change.
+func (e *engine) admit(b *body, en *entry, log *slog.Logger) bool {
 	b.transform, b.velocity, b.def = en.transform, en.velocity, cloneBody(en.def)
 
 	if err := validateEntry(en); err != nil {
 		e.reject(b, err, log)
-		return
+		return false
 	}
 
 	b.rejected = ""
 	e.createBody(b, &b.def)
+
+	return true
 }
 
 // reject records why a record has no body, and logs it unless it is the reason already recorded.

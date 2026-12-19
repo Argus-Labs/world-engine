@@ -11,9 +11,9 @@ import (
 // ContactPair is one pair of shapes that are touching: a Begin has been sent for it and no End
 // yet. A is the shape that sorts first by entity and then by shape index.
 type ContactPair struct {
-	EntityA world.Entity
+	EntityA world.ID
 	ShapeA  int
-	EntityB world.Entity
+	EntityB world.ID
 	ShapeB  int
 	// SensorA and SensorB say which of the two shapes is a sensor. If either is, the pair is a
 	// trigger overlap; otherwise it is a contact.
@@ -40,9 +40,9 @@ type ActiveContacts struct {
 // Contact is one contact or trigger begin or end, as Space.Step reports it. The shapes are in the
 // order of ContactPair.
 type Contact struct {
-	EntityA world.Entity
+	EntityA world.ID
 	ShapeA  int
-	EntityB world.Entity
+	EntityB world.ID
 	ShapeB  int
 	SensorA bool
 	SensorB bool
@@ -65,10 +65,10 @@ func (c Contact) Pair() ContactPair {
 }
 
 // Involves reports whether e is one of the two entities.
-func (c Contact) Involves(e world.Entity) bool { return c.EntityA == e || c.EntityB == e }
+func (c Contact) Involves(e world.ID) bool { return c.EntityA == e || c.EntityB == e }
 
 // Other returns the entity that is not e, and whether e is one of the two.
-func (c Contact) Other(e world.Entity) (world.Entity, bool) {
+func (c Contact) Other(e world.ID) (world.ID, bool) {
 	switch e {
 	case c.EntityA:
 		return c.EntityB, true
@@ -144,7 +144,7 @@ func comparePairs(a, b ContactPair) int {
 
 // shapeRef is one end of a pair as Box2D names it.
 type shapeRef struct {
-	entity world.Entity
+	entity world.ID
 	shape  int
 	sensor bool
 	filter ShapeFilter
@@ -168,8 +168,8 @@ func (e *engine) shapeRef(id box2d.ShapeID) shapeRef {
 
 // shapeIdentity resolves a Box2D shape to the entity and collider slot it was built from, which
 // the sync stores as user data.
-func (e *engine) shapeIdentity(id box2d.ShapeID) (world.Entity, int) {
-	entity := world.Entity(e.world.BodyUserData(e.world.ShapeBody(id)))
+func (e *engine) shapeIdentity(id box2d.ShapeID) (world.ID, int) {
+	entity := world.ID(e.world.BodyUserData(e.world.ShapeBody(id)))
 	//nolint:gosec // G115: the user data is a collider slot index.
 	shape := int(e.world.ShapeUserData(id))
 

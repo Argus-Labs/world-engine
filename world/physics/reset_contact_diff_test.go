@@ -14,10 +14,10 @@ import (
 // exercise the contact diff of the step that follows a restore.
 type resetDiffScene struct {
 	h      *worldHelper
-	floor  world.Entity
-	sensor world.Entity
-	ball   world.Entity
-	newBox world.Entity
+	floor  world.ID
+	sensor world.ID
+	ball   world.ID
+	newBox world.ID
 }
 
 func newResetDiffScene(t *testing.T, withNewBox bool) *resetDiffScene {

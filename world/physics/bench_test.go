@@ -1,6 +1,7 @@
 package physics_test
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"testing"
@@ -30,7 +31,7 @@ const (
 func benchTick(b *testing.B, h *worldHelper) {
 	b.Helper()
 
-	if _, err := h.w.Tick(); err != nil {
+	if _, err := h.h.World().Tick(); err != nil {
 		b.Fatalf("tick: %v", err)
 	}
 }
@@ -169,21 +170,35 @@ func BenchmarkTick(b *testing.B) {
 	})
 }
 
-// BenchmarkRestore is World.Load of a view of the scene into a new world: decoding the state and
+// BenchmarkRestore is snapshot decode of the scene into a new world: decoding the state and
 // the space's OnRestore, which builds a Box2D world from the tables.
 func BenchmarkRestore(b *testing.B) {
 	benchMatrix(b, func(b *testing.B, h *worldHelper) {
 		b.Helper()
 
+		var engBuf, userBuf bytes.Buffer
+		if err := h.h.World().EncodeEngineState(&engBuf); err != nil {
+			b.Fatalf("encode engine: %v", err)
+		}
+
+		if err := h.g.Snapshot(&userBuf); err != nil {
+			b.Fatalf("snapshot: %v", err)
+		}
+
+		engBytes := engBuf.Bytes()
+		userBytes := userBuf.Bytes()
+
 		for b.Loop() {
 			b.StopTimer()
 
-			w, g := h.build()
+			w, g := h.buildRaw()
 
 			b.StartTimer()
 
-			if err := w.Load(h.w.View()); err != nil {
-				b.Fatalf("load: %v", err)
+			if err := w.DecodeEngineState(engBytes, func() error {
+				return g.Restore(bytes.NewReader(userBytes))
+			}); err != nil {
+				b.Fatalf("restore: %v", err)
 			}
 
 			b.StopTimer()
@@ -192,7 +207,6 @@ func BenchmarkRestore(b *testing.B) {
 				b.Fatalf("the restored world has %d bodies, the scene %d", live, h.space().Bodies.Len())
 			}
 
-			g.space.Close()
 			_ = w.Close()
 
 			b.StartTimer()

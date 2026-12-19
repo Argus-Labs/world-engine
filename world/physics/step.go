@@ -56,7 +56,7 @@ func (s *Space) flushContacts() {
 	e.contactsDirty = false
 
 	live := e.gatherLive()
-	prev := s.contacts.Get().Pairs
+	prev := s.contacts
 
 	if samePairs(prev, live) {
 		return
@@ -64,7 +64,7 @@ func (s *Space) flushContacts() {
 
 	next, changed := diffContacts(prev, live, &s.out)
 	if changed {
-		s.contacts.Set(ActiveContacts{Pairs: next})
+		s.contacts = next
 	}
 }
 
@@ -107,7 +107,7 @@ func (s *Space) writeBack(log *slog.Logger) {
 	for i := range moveEvents {
 		ev := &moveEvents[i]
 
-		b := e.bodies[world.Entity(ev.UserData)]
+		b := e.bodies[world.ID(ev.UserData)]
 		if b == nil || !b.live {
 			continue
 		}
@@ -160,9 +160,14 @@ func (s *Space) writeMotion(b *body, transform box2d.Transform, log *slog.Logger
 		return false
 	}
 
+	prevTr := b.transform
 	b.transform, b.velocity = tr, vel
 	s.Transforms.Set(b.entity, tr)
 	s.Velocities.Set(b.entity, vel)
+
+	if s.hasPublicTransforms && !sameTransform(prevTr, tr) {
+		s.publicTransforms.Set(b.entity, tr)
+	}
 
 	if err := validateMotion(tr, vel); err != nil {
 		e.destroyBody(b)
@@ -183,7 +188,7 @@ func finiteMotion(tr Transform2D, vel Velocity2D) bool {
 // table still holds for it.
 func (s *Space) deactivate(b *body, log *slog.Logger) {
 	b.def.Active = false
-	if row := s.Bodies.Mut(b.entity); row != nil {
+	if row, ok := s.Bodies.Mut(b.entity); ok {
 		row.Active = false
 	}
 
@@ -202,7 +207,7 @@ func (s *Space) setAwake(b *body, awake bool) {
 	}
 
 	b.def.Awake = awake
-	if row := s.Bodies.Mut(b.entity); row != nil {
+	if row, ok := s.Bodies.Mut(b.entity); ok {
 		row.Awake = awake
 	}
 }

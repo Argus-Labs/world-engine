@@ -28,7 +28,7 @@ type RaycastRequest struct {
 // RaycastResult is the closest hit along a ray. When Hit is false the rest is zero.
 type RaycastResult struct {
 	Hit    bool
-	Entity world.Entity
+	Entity world.ID
 	Shape  int
 	Point  Vec2
 	Normal Vec2
@@ -46,7 +46,7 @@ type AABBOverlapRequest struct {
 
 // OverlapHit names one shape that overlaps a query box.
 type OverlapHit struct {
-	Entity world.Entity
+	Entity world.ID
 	Shape  int
 }
 
@@ -65,7 +65,7 @@ type CircleSweepRequest struct {
 // zero.
 type CircleSweepResult struct {
 	Hit    bool
-	Entity world.Entity
+	Entity world.ID
 	Shape  int
 	Point  Vec2
 	Normal Vec2

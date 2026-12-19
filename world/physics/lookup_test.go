@@ -13,7 +13,7 @@ import (
 
 // lookupSpawnTwoShapeBody spawns one static entity with two collider slots: a box in slot 0 and
 // a circle in slot 1.
-func lookupSpawnTwoShapeBody(h *worldHelper) world.Entity {
+func lookupSpawnTwoShapeBody(h *worldHelper) world.ID {
 	h.t.Helper()
 
 	return h.spawn("lookup", 1, 2, body(physics.BodyTypeStatic,
@@ -26,7 +26,7 @@ func lookupSpawnTwoShapeBody(h *worldHelper) world.Entity {
 type lookupView struct {
 	world      bool
 	hasBody    bool
-	owner      world.Entity
+	owner      world.ID
 	shapeCount int
 	hasShapes  bool
 	shapes     []box2d.ShapeID
@@ -40,7 +40,7 @@ type lookupSlot struct {
 	userData uint64
 }
 
-func lookupRead(q *physics.Space, id world.Entity) lookupView {
+func lookupRead(q *physics.Space, id world.ID) lookupView {
 	var view lookupView
 
 	w := physics.WorldOf(q)
@@ -54,7 +54,7 @@ func lookupRead(q *physics.Space, id world.Entity) lookupView {
 		return view
 	}
 
-	view.owner = world.Entity(w.BodyUserData(bodyID))
+	view.owner = world.ID(w.BodyUserData(bodyID))
 	view.shapeCount = w.BodyShapeCount(bodyID)
 
 	for _, shapeID := range view.shapes {
@@ -67,14 +67,14 @@ func lookupRead(q *physics.Space, id world.Entity) lookupView {
 	return view
 }
 
-func lookupViews(h *worldHelper, id world.Entity) []lookupView {
+func lookupViews(h *worldHelper, id world.ID) []lookupView {
 	h.t.Helper()
 
 	return miscPerShard(h, func(q *physics.Space) lookupView { return lookupRead(q, id) })
 }
 
 // requireNoLookup requires that neither shard resolves the entity to a body or to shapes.
-func requireNoLookup(t *testing.T, h *worldHelper, id world.Entity, why string) {
+func requireNoLookup(t *testing.T, h *worldHelper, id world.ID, why string) {
 	t.Helper()
 
 	for shard, view := range lookupViews(h, id) {
@@ -120,13 +120,13 @@ func TestLookup_UnknownAndDestroyedEntity(t *testing.T) {
 	h := newWorld(t, withZeroGravity())
 	id := lookupSpawnTwoShapeBody(h)
 
-	var bare world.Entity
+	var bare world.ID
 
-	h.do(func(ctx *world.Context) { bare = ctx.Entities.Spawn(world.HostIdentity) })
+	h.do(func(ctx *world.Context) { bare = h.g.bag.Spawn(ctx) })
 	h.tickN(3)
 
-	// An index no test spawns up to, with a live-looking generation.
-	unknown := world.Entity(999_999<<32 | 1)
+	// An ID no test spawns up to.
+	unknown := world.ID(999_999)
 	require.False(t, h.alive(unknown))
 	requireNoLookup(t, h, unknown, "an entity that never existed")
 	requireNoLookup(t, h, bare, "an entity with no physics components")
@@ -185,7 +185,7 @@ func TestLookup_WorldLifecycle(t *testing.T) {
 	h.tick()
 	assert.Same(t, built, physics.WorldOf(h.space()), "the step keeps the restored world")
 
-	h.g.before = func(ctx *world.Context) { ctx.Reset() }
+	h.g.before = func(ctx *world.Context) { ctx.RequestReset() }
 	h.g.noStep = true
 	h.tick()
 	require.False(t, miscWorldBuilt(h), "no world after a reset")
