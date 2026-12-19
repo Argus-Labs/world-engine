@@ -27,6 +27,14 @@ const (
 	testToken    = "fixture-token"
 )
 
+type testISCGame struct {
+	isc *intershard.State
+}
+
+func (g *testISCGame) Update(ctx *world.Context) {
+	g.isc.Process(ctx)
+}
+
 func containsCredential(s string) bool {
 	return strings.Contains(s, testUser) ||
 		strings.Contains(s, testPassword) ||
@@ -35,16 +43,20 @@ func containsCredential(s string) bool {
 		strings.Contains(s, "tail")
 }
 
-func newTestShardAndLock(t *testing.T) (*world.World, string) {
+func newTestShardAndCatalog(t *testing.T) (*world.World, *wire.Catalog) {
 	t.Helper()
 
-	shard, err := world.New(intershard.Module())
+	shard, err := world.New(func(reg *world.Registry) world.Game {
+		return &testISCGame{isc: intershard.NewState(reg)}
+	})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = shard.Close() })
 
-	schema, err := wire.Reflect(shard.Schema())
+	catalog, err := wire.ReflectCatalog(shard.Schema())
 	require.NoError(t, err)
+	require.NoError(t, shard.BindCodecs(catalog.Codecs()))
 
-	return shard, string(wire.NewLock(schema).Format())
+	return shard, catalog
 }
 
 func TestRedactNATSURL(t *testing.T) {
@@ -94,7 +106,7 @@ func TestRedactNATSServerURL(t *testing.T) {
 func TestLinkInvalidURLErrorOmitsCredentials(t *testing.T) {
 	t.Parallel()
 
-	shard, lock := newTestShardAndLock(t)
+	shard, catalog := newTestShardAndCatalog(t)
 
 	for _, tc := range []struct {
 		name string
@@ -115,11 +127,11 @@ func TestLinkInvalidURLErrorOmitsCredentials(t *testing.T) {
 			link := New(Options{
 				Address: "local.game",
 				URL:     tc.raw,
-				Lock:    lock,
+				Catalog: catalog,
 				Log:     zerolog.Nop(),
 			})
 
-			err := link.Recovered(shard, 1, 0)
+			err := link.Recovered(shard, 1, 0, nil)
 			require.Error(t, err)
 			require.ErrorIs(t, err, errInvalidNATSURL)
 			assert.False(t, containsCredential(err.Error()), "connect error leaked credentials: %v", err)
@@ -215,11 +227,11 @@ func TestLinkLifecycleRaceFreeAndCloseIdempotent(t *testing.T) {
 		srv.WaitForShutdown()
 	})
 
-	shard, lock := newTestShardAndLock(t)
+	shard, catalog := newTestShardAndCatalog(t)
 	link := New(Options{
 		Address: "local.game",
 		URL:     srv.ClientURL(),
-		Lock:    lock,
+		Catalog: catalog,
 		Log:     zerolog.Nop(),
 	})
 
@@ -256,7 +268,7 @@ func TestLinkLifecycleRaceFreeAndCloseIdempotent(t *testing.T) {
 	recWG.Go(func() {
 		<-startRecover
 
-		recErr = link.Recovered(shard, 1, 0)
+		recErr = link.Recovered(shard, 1, 0, nil)
 	})
 
 	close(startRecover)
@@ -311,7 +323,7 @@ func TestConfigurePreservesExistingLogger(t *testing.T) {
 	custom := zerolog.New(&buf).Level(zerolog.WarnLevel)
 	opts := server.Options{Log: custom}
 
-	Configure("game", "proj", nil)(&opts)
+	Configure("game", "proj")(&opts)
 
 	require.Len(t, opts.Links, 1)
 

@@ -32,7 +32,7 @@ Try restarting the shard with both players connected. Each client waits for
 its own seat before accepting movement again.
 
 All launchers run `world dev --ephemeral --json` and wait for the first successful tick.
-The CLI cleans up the temporary journal when the game stops. To use an existing one, set
+The CLI cleans up the temporary snapshots when the game stops. To use an existing shard, set
 `WORLD_URL` to its address. For example, run `world dev` in `arcade/` and
 `WORLD_URL=http://127.0.0.1:5000 npm run arcade` in this folder.
 
@@ -61,10 +61,10 @@ the beacon at the displayed tick and awards a single pickup. The
 interpolates the other boats. The [two-client test](wake/live.test.ts)
 interrupts the stream during a command and verifies recovery.
 
-To keep a replay, run `world dev -C wake` from this directory and connect
-with `WORLD_URL=http://127.0.0.1:5000 npm run wake`. Note the server tick
-in the network panel. Stop the shard, then use `world replay -C wake --digests`
-with `--from` and `--to` to inspect the surrounding ticks.
+To inspect a live shard, run `world dev -C wake` from this directory and connect
+with `WORLD_URL=http://127.0.0.1:5000 npm run wake`. The CLI prints a `world inspect`
+command for the management listener, where `world inspect` and `world state` show the
+shard's live tables and vars, and `world dev` keeps its snapshots under `wake/snapshots/`.
 
 ## Test a game rule
 
@@ -75,7 +75,7 @@ while an input from the previous game is still pending. The
 tick a disconnected player loses their seat.
 
 Run `world check -C examples/wake` (or another game directory) to
-also check generated clients, build the server and enforce determinism.
+also check generated clients, build the server and run its tests.
 
 ## Measure Arcade under load
 

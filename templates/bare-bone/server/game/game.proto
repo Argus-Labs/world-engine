@@ -7,17 +7,5 @@ syntax = "proto3";
 
 package game;
 
-// The signal session.Connected, type ID 1.
-message session_Connected {
-  string Identity = 1;
-}
-
-// The signal session.Disconnected, type ID 2.
-message session_Disconnected {
-  string Identity = 1;
-}
-
-// The signal session.Started, type ID 3.
-message session_Started {
-  uint64 StreamEpoch = 1;
-}
+// Private tables and vars, timers, outboxes, inputs, snapshotters, and the structs only they
+// hold, are left out: no client receives them.

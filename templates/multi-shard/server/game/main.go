@@ -10,7 +10,7 @@ import (
 
 func main() {
 	cfg := game.Config{Project: shardlink.Project()}
-	link := shardlink.Configure(bridge.GameShard, cfg.Project, cfg.Encode())
+	link := shardlink.Configure(bridge.GameShard, cfg.Project)
 
 	world.Main(game.Definition(cfg, link))
 }

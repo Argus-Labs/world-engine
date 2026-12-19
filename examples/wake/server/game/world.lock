@@ -5,15 +5,26 @@
 # The revision lines at the end are its history, one for each run of `world gen` that changed it:
 # an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
 # locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
-version 1
+version 3
 epoch 1
 
 command game.Again = 1 {
   Round uint32 = 1
 }
 
-singleton game.CircleHistory = 2 {
-  Samples array<32,physics2d.CirclePose> = 1
+var game.CircleHistory = 2 {
+  Samples array<32,game.CircleHistory.Samples> = 1
+}
+
+struct game.CircleHistory.Samples {
+  Tick uint64 = 1
+  Center game.CircleHistory.Samples.Center = 2
+  Radius double = 3
+}
+
+struct game.CircleHistory.Samples.Center {
+  X double = 1
+  Y double = 2
 }
 
 command game.Collect = 3 {
@@ -22,7 +33,7 @@ command game.Collect = 3 {
   Viewed uint64 = 3
 }
 
-public singleton game.Course = 4 {
+public var game.Course = 4 {
   Round uint32 = 1
   Reached uint32 = 2
   Goal uint32 = 3
@@ -35,44 +46,54 @@ public singleton game.Course = 4 {
 command game.Drive = 5 {
   Round uint32 = 1
   First uint32 = 2
-  Steps list<game.Steering> = 3
+  Steps list<game.Drive.Steps> = 3
+}
+
+struct game.Drive.Steps {
+  X sint32 = 1
+  Z sint32 = 2
+  Boost bool = 3
 }
 
 event game.Finish = 6 {
-  Order uint32 = 1
-  Win bool = 2
+  Win bool = 1
 }
 
-owner component game.Helm = 7 {
-  Cursor session.InputCursor = 1
+owner table game.Helm = 7 {
+  Cursor game.Helm.Cursor = 1
 }
 
-struct game.Island {
-  X sint32 = 1
-  Z sint32 = 2
-  Radius sint32 = 3
+struct game.Helm.Cursor {
+  Through uint32 = 1
+  Available uint32 = 2
+  Refilled uint64 = 3
 }
 
 command game.Join = 8 {
 }
 
-public singleton game.Lagoon = 15 {
+public var game.Lagoon = 9 {
   HalfWidth sint32 = 1
   HalfDepth sint32 = 2
   Cruise sint32 = 3
   Boost sint32 = 4
-  Islands array<4,game.Island> = 5
+  Islands array<4,game.Lagoon.Islands> = 5
 }
 
-event game.Pickup = 9 {
-  Order uint32 = 1
-  Seat uint32 = 2
-  Gate uint32 = 3
-  X sint32 = 4
-  Z sint32 = 5
+struct game.Lagoon.Islands {
+  X sint32 = 1
+  Z sint32 = 2
+  Radius sint32 = 3
 }
 
-public component game.Skiff = 10 {
+event game.Pickup = 10 {
+  Seat uint32 = 1
+  Gate uint32 = 2
+  X sint32 = 3
+  Z sint32 = 4
+}
+
+public table game.Skiff = 11 {
   Seat uint32 = 1
   X sint32 = 2
   Z sint32 = 3
@@ -83,45 +104,17 @@ public component game.Skiff = 10 {
   Score uint32 = 8
 }
 
-struct game.Steering {
-  X sint32 = 1
-  Z sint32 = 2
-  Boost bool = 3
+input session.Connected = 12 {
+  Identity string = 1
 }
 
-struct physics2d.CirclePose {
-  Tick uint64 = 1
-  Center physics2d.Vec2 = 2
-  Radius double = 3
+input session.Disconnected = 13 {
+  Identity string = 1
 }
 
-struct physics2d.Vec2 {
-  X double = 1
-  Y double = 2
-}
-
-singleton players.Roster = 11 {
+var session.Roster = 14 {
   Members map<string,entity> = 1
   AwayUntil map<string,uint64> = 2
 }
 
-signal session.Connected = 12 {
-  Identity string = 1
-}
-
-signal session.Disconnected = 13 {
-  Identity string = 1
-}
-
-struct session.InputCursor {
-  Through uint32 = 1
-  Available uint32 = 2
-  Refilled uint64 = 3
-}
-
-signal session.Started = 14 {
-  StreamEpoch uint64 = 1
-}
-
-revision b7c7e6acd336847460b031eea4e1fa84dcdbd751f59e1b6186f3020ac9235fb1 epoch 1 schema 30a47c9c17791f10a9003f51ec9ea3ac3451c306688e93f98c685fb35e46e82a
-revision 99d18647b74c1f14d9da67b85b72cc7b8f124b2c5b1b10eb8ea842d368702ea2 epoch 1 schema 14530ae85b0b142f4665999c3030e01ec13daa71602f7c5afaeaed710a4f84dc
+revision 7465e5d0de356a6aaec9d8c7c006e9be9f62441a8efcbf6f9f314d1d3f92b4a6 epoch 1 schema 1ff8b54fe55ab3cc5e9dceca2c05770684e30a3e0f60fdaf139222996f3bd01d

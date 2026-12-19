@@ -5,19 +5,15 @@
 # The revision lines at the end are its history, one for each run of `world gen` that changed it:
 # an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
 # locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
-version 1
+version 3
 epoch 1
 
-signal session.Connected = 1 {
+input session.Connected = 1 {
   Identity string = 1
 }
 
-signal session.Disconnected = 2 {
+input session.Disconnected = 2 {
   Identity string = 1
 }
 
-signal session.Started = 3 {
-  StreamEpoch uint64 = 1
-}
-
-revision db3bda12af104e844510c5553f45de7bbc3875545df486015229e494fbf7bb43 epoch 1 schema ddda980ddb60744bc4875ec897c7cea7b87ce96798a4b76abb4a40c5883551ec
+revision 23ed5172f6f8a94e0e8a7e792f53ff1d59e8aa94d1816085ae2f5f0dd18e8b9e epoch 1 schema 4e5cb3d0c53ab891b6cfdefe1f866ae636ab24d9af7c77108f74cde2a0dbbe1e

@@ -8,36 +8,7 @@ import (
 	"github.com/argus-labs/world-engine/world/session"
 )
 
-//world:game
-func Modules() []world.ModuleDef {
-	return []world.ModuleDef{session.Module(), session.Players(5 * time.Second), world.Module("game",
-		world.Component[Flight](world.Owner), world.Component[Garden](world.Owner),
-		world.Command[Play](), world.Command[Steer](), world.Command[Tap](),
-		world.Event[Gate](world.To(func(g Gate) world.Identity { return g.Player })),
-		world.System(Lobby{}), world.System(Fly{}), world.System(Grow{}),
-	)}
-}
-
 type Play struct{ Puzzle bool }
-type Lobby struct {
-	Joined  session.PlayerCmds[Play]
-	Flights world.Write[Flight]
-	Gardens world.Write[Garden]
-}
-
-func (s Lobby) Run(world.Tick) {
-	s.Joined.Each(func(e world.Entity, play Play) error {
-		if play.Puzzle {
-			s.Flights.Delete(e)
-			s.Gardens.Set(e, newGarden())
-		} else {
-			s.Gardens.Delete(e)
-			s.Flights.Set(e, Flight{Target: -1})
-		}
-
-		return nil
-	})
-}
 
 // Sunskip. Catch eight before missing three.
 type Flight struct {
@@ -47,36 +18,83 @@ type Flight struct {
 }
 
 type Steer struct{ Direction int32 }
-type Gate struct {
-	Player world.Identity
-	Caught bool
-}
-type Fly struct {
-	World   world.Entities
-	Turns   session.PlayerCmds[Steer]
-	Flights world.Write[Flight]
-	Gates   world.Emit[Gate]
+type Gate struct{ Caught bool }
+
+// Night Bloom. A move flips a flower and its orthogonal neighbors on a 3x3 board.
+type Garden struct{ Bloom, Moves uint32 }
+type Tap struct{ Cell uint32 }
+
+// Game holds the stores, commands, events, and player roster of the arcade shard.
+type Game struct {
+	Roster  *session.Roster
+	Flights world.Table[Flight]
+	Gardens world.Table[Garden]
+	Play    session.PlayerCommand[Play]
+	Steer   session.PlayerCommand[Steer]
+	Tap     session.PlayerCommand[Tap]
+	Gates   world.Event[Gate]
 }
 
-func (s Fly) Run(world.Tick) {
-	s.Turns.Each(func(e world.Entity, steer Steer) error {
-		d := steer.Direction
+// New registers the arcade shard's stores, commands, events, and session roster.
+//
+//world:game
+func New(reg *world.Registry) *Game {
+	roster := session.NewRoster(reg, session.WithGrace(5*time.Second))
+
+	return &Game{
+		Roster:  roster,
+		Flights: world.NewTable[Flight](reg, "game.Flight", world.Owner),
+		Gardens: world.NewTable[Garden](reg, "game.Garden", world.Owner),
+		Play:    session.NewPlayerCommand[Play](reg, roster, "game.Play"),
+		Steer:   session.NewPlayerCommand[Steer](reg, roster, "game.Steer"),
+		Tap:     session.NewPlayerCommand[Tap](reg, roster, "game.Tap"),
+		Gates:   world.NewEvent[Gate](reg, "game.Gate"),
+	}
+}
+
+// Update advances both arcade games by one tick.
+func (g *Game) Update(ctx *world.Context) {
+	g.Roster.Process(ctx)
+	g.lobby(ctx)
+	g.fly(ctx)
+	g.grow(ctx)
+}
+
+func (g *Game) lobby(ctx *world.Context) {
+	for e, cmd := range g.Play.All(ctx) {
+		if cmd.Body.Puzzle {
+			g.Flights.Delete(e)
+			g.Gardens.Set(e, newGarden())
+		} else {
+			g.Gardens.Delete(e)
+			g.Flights.Set(e, Flight{Target: -1})
+		}
+	}
+}
+
+func (g *Game) fly(ctx *world.Context) {
+	for e, cmd := range g.Steer.All(ctx) {
+		d := cmd.Body.Direction
 		if d != 1 && d != -1 {
-			return world.Reject("steer left or right")
+			cmd.Reject("steer left or right")
+
+			continue
 		}
 
-		f, ok := s.Flights.Get(e)
+		f, ok := g.Flights.Get(e)
 		if !ok || f.Done {
-			return world.Reject("start a flight first")
+			cmd.Reject("start a flight first")
+
+			continue
 		}
 
 		f.Lane = max(-1, min(1, f.Lane+d))
-		s.Flights.Set(e, f)
+		g.Flights.Set(e, f)
+	}
 
-		return nil
-	})
+	course := [...]int32{-1, 1, 0, 1, -1, 0, -1, 1, 0, 1}
 
-	for e, f := range s.Flights.All() {
+	for e, f := range g.Flights.All() {
 		if f.Done {
 			continue
 		}
@@ -92,23 +110,14 @@ func (s Fly) Run(world.Tick) {
 				f.Misses++
 			}
 
-			s.Gates.Send(Gate{Player: s.World.Owner(e), Caught: caught})
+			g.Gates.To(ctx, ctx.Entities.Owner(e), Gate{Caught: caught})
 
 			f.Done = f.Misses == 3 || f.Score == 8
-			course := [...]int32{-1, 1, 0, 1, -1, 0, -1, 1, 0, 1}
 			f.Target = course[(f.Score+f.Misses)%uint32(len(course))]
 		}
 
-		s.Flights.Set(e, f)
+		g.Flights.Set(e, f)
 	}
-}
-
-// Night Bloom. A move flips a flower and its orthogonal neighbors on a 3x3 board.
-type Garden struct{ Bloom, Moves uint32 }
-type Tap struct{ Cell uint32 }
-type Grow struct {
-	Taps    session.PlayerCmds[Tap]
-	Gardens world.Write[Garden]
 }
 
 const full = 1<<9 - 1
@@ -132,21 +141,23 @@ func cross(cell uint32) uint32 {
 	return mask & full
 }
 
-func (s Grow) Run(world.Tick) {
-	s.Taps.Each(func(e world.Entity, tap Tap) error {
-		if tap.Cell >= 9 {
-			return world.Reject("pick a flower on the board")
+func (g *Game) grow(ctx *world.Context) {
+	for e, cmd := range g.Tap.All(ctx) {
+		if cmd.Body.Cell >= 9 {
+			cmd.Reject("pick a flower on the board")
+
+			continue
 		}
 
-		g, ok := s.Gardens.Get(e)
-		if !ok || g.Bloom == full {
-			return world.Reject("start a garden first")
+		board, ok := g.Gardens.Get(e)
+		if !ok || board.Bloom == full {
+			cmd.Reject("start a garden first")
+
+			continue
 		}
 
-		g.Bloom ^= cross(tap.Cell)
-		g.Moves++
-		s.Gardens.Set(e, g)
-
-		return nil
-	})
+		board.Bloom ^= cross(cmd.Body.Cell)
+		board.Moves++
+		g.Gardens.Set(e, board)
+	}
 }

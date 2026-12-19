@@ -22,19 +22,23 @@ export type Payloads = {
   "game.Drive": Message<"game.Drive"> & {
     "Round": number;
     "First": number;
-    "Steps": Payloads["game.Steering"][];
+    "Steps": Payloads["game.game_Drive_Steps"][];
+  };
+  "game.game_Drive_Steps": Message<"game.game_Drive_Steps"> & {
+    "X": number;
+    "Z": number;
+    "Boost": boolean;
   };
   "game.Finish": Message<"game.Finish"> & {
-    "Order": number;
     "Win": boolean;
   };
   "game.Helm": Message<"game.Helm"> & {
-    "Cursor": Payloads["game.session_InputCursor"] | undefined;
+    "Cursor": Payloads["game.game_Helm_Cursor"] | undefined;
   };
-  "game.Island": Message<"game.Island"> & {
-    "X": number;
-    "Z": number;
-    "Radius": number;
+  "game.game_Helm_Cursor": Message<"game.game_Helm_Cursor"> & {
+    "Through": number;
+    "Available": number;
+    "Refilled": bigint;
   };
   "game.Join": Message<"game.Join"> & {
   };
@@ -43,10 +47,14 @@ export type Payloads = {
     "HalfDepth": number;
     "Cruise": number;
     "Boost": number;
-    "Islands": Payloads["game.Island"][];
+    "Islands": Payloads["game.game_Lagoon_Islands"][];
+  };
+  "game.game_Lagoon_Islands": Message<"game.game_Lagoon_Islands"> & {
+    "X": number;
+    "Z": number;
+    "Radius": number;
   };
   "game.Pickup": Message<"game.Pickup"> & {
-    "Order": number;
     "Seat": number;
     "Gate": number;
     "X": number;
@@ -62,25 +70,6 @@ export type Payloads = {
     "Boosting": boolean;
     "Score": number;
   };
-  "game.Steering": Message<"game.Steering"> & {
-    "X": number;
-    "Z": number;
-    "Boost": boolean;
-  };
-  "game.session_Connected": Message<"game.session_Connected"> & {
-    "Identity": string;
-  };
-  "game.session_Disconnected": Message<"game.session_Disconnected"> & {
-    "Identity": string;
-  };
-  "game.session_InputCursor": Message<"game.session_InputCursor"> & {
-    "Through": number;
-    "Available": number;
-    "Refilled": bigint;
-  };
-  "game.session_Started": Message<"game.session_Started"> & {
-    "StreamEpoch": bigint;
-  };
 };
 
 export const project = { shardId: "wake", gameId: "examples/wake", authUrl: "" };
@@ -88,27 +77,27 @@ export const project = { shardId: "wake", gameId: "examples/wake", authUrl: "" }
 export function connect(options: ConnectOptions) {
   return openShard(options, {
     protocolEpoch: 1,
-    schemaHash: "FFMK6FsLFC9GZZmcMDDgHsE9qnFgL3xa+urtcQpPhNw=",
-    descriptor: "CgpnYW1lLnByb3RvEgRnYW1lIh0KBUFnYWluEhQKBVJvdW5kGAEgASgNUgVSb3VuZCJLCgdDb2xsZWN0EhQKBVJvdW5kGAEgASgNUgVSb3VuZBISCgRHYXRlGAIgASgNUgRHYXRlEhYKBlZpZXdlZBgDIAEoBFIGVmlld2VkIqABCgZDb3Vyc2USFAoFUm91bmQYASABKA1SBVJvdW5kEhgKB1JlYWNoZWQYAiABKA1SB1JlYWNoZWQSEgoER29hbBgDIAEoDVIER29hbBIMCgFYGAQgASgRUgFYEgwKAVoYBSABKBFSAVoSGgoIRGVhZGxpbmUYBiABKARSCERlYWRsaW5lEhoKCEZpbmlzaGVkGAcgASgEUghGaW5pc2hlZCJZCgVEcml2ZRIUCgVSb3VuZBgBIAEoDVIFUm91bmQSFAoFRmlyc3QYAiABKA1SBUZpcnN0EiQKBVN0ZXBzGAMgAygLMg4uZ2FtZS5TdGVlcmluZ1IFU3RlcHMiMAoGRmluaXNoEhQKBU9yZGVyGAEgASgNUgVPcmRlchIQCgNXaW4YAiABKAhSA1dpbiI5CgRIZWxtEjEKBkN1cnNvchgBIAEoCzIZLmdhbWUuc2Vzc2lvbl9JbnB1dEN1cnNvclIGQ3Vyc29yIjwKBklzbGFuZBIMCgFYGAEgASgRUgFYEgwKAVoYAiABKBFSAVoSFgoGUmFkaXVzGAMgASgRUgZSYWRpdXMiBgoESm9pbiKaAQoGTGFnb29uEhwKCUhhbGZXaWR0aBgBIAEoEVIJSGFsZldpZHRoEhwKCUhhbGZEZXB0aBgCIAEoEVIJSGFsZkRlcHRoEhYKBkNydWlzZRgDIAEoEVIGQ3J1aXNlEhQKBUJvb3N0GAQgASgRUgVCb29zdBImCgdJc2xhbmRzGAUgAygLMgwuZ2FtZS5Jc2xhbmRSB0lzbGFuZHMiYgoGUGlja3VwEhQKBU9yZGVyGAEgASgNUgVPcmRlchISCgRTZWF0GAIgASgNUgRTZWF0EhIKBEdhdGUYAyABKA1SBEdhdGUSDAoBWBgEIAEoEVIBWBIMCgFaGAUgASgRUgFaIqEBCgVTa2lmZhISCgRTZWF0GAEgASgNUgRTZWF0EgwKAVgYAiABKBFSAVgSDAoBWhgDIAEoEVIBWhIOCgJWWBgEIAEoEVICVlgSDgoCVloYBSABKBFSAlZaEhYKBkNoYXJnZRgGIAEoEVIGQ2hhcmdlEhoKCEJvb3N0aW5nGAcgASgIUghCb29zdGluZxIUCgVTY29yZRgIIAEoDVIFU2NvcmUiPAoIU3RlZXJpbmcSDAoBWBgBIAEoEVIBWBIMCgFaGAIgASgRUgFaEhQKBUJvb3N0GAMgASgIUgVCb29zdCIvChFzZXNzaW9uX0Nvbm5lY3RlZBIaCghJZGVudGl0eRgBIAEoCVIISWRlbnRpdHkiMgoUc2Vzc2lvbl9EaXNjb25uZWN0ZWQSGgoISWRlbnRpdHkYASABKAlSCElkZW50aXR5ImkKE3Nlc3Npb25fSW5wdXRDdXJzb3ISGAoHVGhyb3VnaBgBIAEoDVIHVGhyb3VnaBIcCglBdmFpbGFibGUYAiABKA1SCUF2YWlsYWJsZRIaCghSZWZpbGxlZBgDIAEoBFIIUmVmaWxsZWQiMwoPc2Vzc2lvbl9TdGFydGVkEiAKC1N0cmVhbUVwb2NoGAEgASgEUgtTdHJlYW1FcG9jaGIGcHJvdG8z",
+    schemaHash: "H/i1T+Vas8xenc7KLAV3BoTjCj4PYP2vE5IimW870B0=",
+    descriptor: "CgpnYW1lLnByb3RvEgRnYW1lIh0KBUFnYWluEhQKBVJvdW5kGAEgASgNUgVSb3VuZCJLCgdDb2xsZWN0EhQKBVJvdW5kGAEgASgNUgVSb3VuZBISCgRHYXRlGAIgASgNUgRHYXRlEhYKBlZpZXdlZBgDIAEoBFIGVmlld2VkIqABCgZDb3Vyc2USFAoFUm91bmQYASABKA1SBVJvdW5kEhgKB1JlYWNoZWQYAiABKA1SB1JlYWNoZWQSEgoER29hbBgDIAEoDVIER29hbBIMCgFYGAQgASgRUgFYEgwKAVoYBSABKBFSAVoSGgoIRGVhZGxpbmUYBiABKARSCERlYWRsaW5lEhoKCEZpbmlzaGVkGAcgASgEUghGaW5pc2hlZCJhCgVEcml2ZRIUCgVSb3VuZBgBIAEoDVIFUm91bmQSFAoFRmlyc3QYAiABKA1SBUZpcnN0EiwKBVN0ZXBzGAMgAygLMhYuZ2FtZS5nYW1lX0RyaXZlX1N0ZXBzUgVTdGVwcyJEChBnYW1lX0RyaXZlX1N0ZXBzEgwKAVgYASABKBFSAVgSDAoBWhgCIAEoEVIBWhIUCgVCb29zdBgDIAEoCFIFQm9vc3QiGgoGRmluaXNoEhAKA1dpbhgBIAEoCFIDV2luIjYKBEhlbG0SLgoGQ3Vyc29yGAEgASgLMhYuZ2FtZS5nYW1lX0hlbG1fQ3Vyc29yUgZDdXJzb3IiZgoQZ2FtZV9IZWxtX0N1cnNvchIYCgdUaHJvdWdoGAEgASgNUgdUaHJvdWdoEhwKCUF2YWlsYWJsZRgCIAEoDVIJQXZhaWxhYmxlEhoKCFJlZmlsbGVkGAMgASgEUghSZWZpbGxlZCIGCgRKb2luIqcBCgZMYWdvb24SHAoJSGFsZldpZHRoGAEgASgRUglIYWxmV2lkdGgSHAoJSGFsZkRlcHRoGAIgASgRUglIYWxmRGVwdGgSFgoGQ3J1aXNlGAMgASgRUgZDcnVpc2USFAoFQm9vc3QYBCABKBFSBUJvb3N0EjMKB0lzbGFuZHMYBSADKAsyGS5nYW1lLmdhbWVfTGFnb29uX0lzbGFuZHNSB0lzbGFuZHMiSQoTZ2FtZV9MYWdvb25fSXNsYW5kcxIMCgFYGAEgASgRUgFYEgwKAVoYAiABKBFSAVoSFgoGUmFkaXVzGAMgASgRUgZSYWRpdXMiTAoGUGlja3VwEhIKBFNlYXQYASABKA1SBFNlYXQSEgoER2F0ZRgCIAEoDVIER2F0ZRIMCgFYGAMgASgRUgFYEgwKAVoYBCABKBFSAVoioQEKBVNraWZmEhIKBFNlYXQYASABKA1SBFNlYXQSDAoBWBgCIAEoEVIBWBIMCgFaGAMgASgRUgFaEg4KAlZYGAQgASgRUgJWWBIOCgJWWhgFIAEoEVICVloSFgoGQ2hhcmdlGAYgASgRUgZDaGFyZ2USGgoIQm9vc3RpbmcYByABKAhSCEJvb3N0aW5nEhQKBVNjb3JlGAggASgNUgVTY29yZWIGcHJvdG8z",
     limits: {"game.Lagoon":{"5":{"length":4}}},
   }, (s) => ({
     tables: {
-      ["Helm"]: s.table<Payloads["game.Helm"]>(7, 5),
-      ["Skiff"]: s.table<Payloads["game.Skiff"]>(10, 10),
+      ["Helm"]: s.table<Payloads["game.Helm"]>(7, 6),
+      ["Skiff"]: s.table<Payloads["game.Skiff"]>(11, 12),
     },
     singletons: {
       ["Course"]: s.singleton<Payloads["game.Course"]>(4, 2),
-      ["Lagoon"]: s.singleton<Payloads["game.Lagoon"]>(15, 8),
+      ["Lagoon"]: s.singleton<Payloads["game.Lagoon"]>(9, 9),
     },
     commands: {
       ["Again"]: s.command<Payloads["game.Again"]>(1, 0),
       ["Collect"]: s.command<Payloads["game.Collect"]>(3, 1),
       ["Drive"]: s.command<Payloads["game.Drive"]>(5, 3),
-      ["Join"]: s.command<Payloads["game.Join"]>(8, 7),
+      ["Join"]: s.command<Payloads["game.Join"]>(8, 8),
     },
     events: {
-      ["Finish"]: s.event<Payloads["game.Finish"]>(6, 4),
-      ["Pickup"]: s.event<Payloads["game.Pickup"]>(9, 9),
+      ["Finish"]: s.event<Payloads["game.Finish"]>(6, 5),
+      ["Pickup"]: s.event<Payloads["game.Pickup"]>(10, 11),
     },
   }));
 }

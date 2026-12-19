@@ -7,7 +7,9 @@ import (
 
 	"github.com/argus-labs/world-engine/templates/multi-shard/server/bridge"
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/intershard"
 	"github.com/argus-labs/world-engine/world/server"
+	"github.com/argus-labs/world-engine/world/session"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -22,25 +24,33 @@ func WireLock() string {
 
 // WireCatalog binds a world schema to the generated lock and codecs.
 func WireCatalog(schema []world.SchemaEntry) (*wire.Catalog, error) {
-	return wire.BindText(schema, WireLock(), WireCodecs()...)
+	return wire.BindText(schema, WireLock(), wire.WithCodecs(WireCodecs()...))
 }
 
-// Definition binds the game manifest to its generated protocol.
+// Definition binds the game constructor to its generated protocol.
 func Definition(arg0 Config, configure ...func(*server.Options)) world.Definition {
-	return server.Define(Modules(arg0), WireLock(), WireCodecs(), configure...)
+	return server.Define(func(reg *world.Registry) world.Game {
+		return New(reg, arg0)
+	}, WireLock(), WireCodecs(), configure...)
 }
 
-// WireCodecs returns the generated codec of every type this package's modules register. A server
-// passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
+// WireCodecs returns the generated wire codecs for this package.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{
-		wire.GeneratedCodec(0xe314a9141a5c330e, wireAppendBridgeMoved, wireDecodeBridgeMoved, wireEqualBridgeMoved), // bridge.Moved
-		wire.GeneratedCodec(0x7a724dc4f6299e56, wireAppendBridgeSaid, wireDecodeBridgeSaid, wireEqualBridgeSaid),    // bridge.Said
-		wire.GeneratedCodec(0x5407dd595cbe00d2, wireAppendLine, wireDecodeLine, wireEqualLine),                      // chat.Line
-		wire.GeneratedCodec(0xe289874b5a8c7657, wireAppendLog, wireDecodeLog, wireEqualLog),                         // chat.Log
-		wire.GeneratedCodec(0xaaa216543ebe659a, wireAppendMember, wireDecodeMember, wireEqualMember),                // chat.Member
-		wire.GeneratedCodec(0x76b77cc3a74e7d07, wireAppendSay, wireDecodeSay, wireEqualSay),                         // chat.Say
-		wire.GeneratedCodec(0x7f39ca6c70b30ee9, wireAppendSpoke, wireDecodeSpoke, wireEqualSpoke),                   // chat.Spoke
+		wire.GeneratedCodec(0xe314a9141a5c330e, wireAppendBridgeMoved, wireDecodeBridgeMoved, wireEqualBridgeMoved),                         // bridge.Moved
+		wire.GeneratedCodec(0x7a724dc4f6299e56, wireAppendBridgeSaid, wireDecodeBridgeSaid, wireEqualBridgeSaid),                            // bridge.Said
+		wire.GeneratedCodec(0xfcf748f3b8f48ae1, wireAppendLine, wireDecodeLine, wireEqualLine),                                              // chat.Line
+		wire.GeneratedCodec(0xc192b58e82f9a224, wireAppendLog, wireDecodeLog, wireEqualLog),                                                 // chat.Log
+		wire.GeneratedCodec(0x6d2d3dc2ec3eb4a0, wireAppendMember, wireDecodeMember, wireEqualMember),                                        // chat.Member
+		wire.GeneratedCodec(0x76b77cc3a74e7d07, wireAppendSay, wireDecodeSay, wireEqualSay),                                                 // chat.Say
+		wire.GeneratedCodec(0x7f39ca6c70b30ee9, wireAppendSpoke, wireDecodeSpoke, wireEqualSpoke),                                           // chat.Spoke
+		wire.GeneratedCodec(0xf0011c3664d0f324, wireAppendIntershardArrived, wireDecodeIntershardArrived, wireEqualIntershardArrived),       // isc.Arrived
+		wire.GeneratedCodec(0xcfaebb51d523369f, wireAppendIntershardBuried, wireDecodeIntershardBuried, wireEqualIntershardBuried),          // isc.Buried
+		wire.GeneratedCodec(0x61d4802e15e5911d, wireAppendIntershardInbox, wireDecodeIntershardInbox, wireEqualIntershardInbox),             // isc.Inbox
+		wire.GeneratedCodec(0xa7cc694aa2da2d6c, wireAppendIntershardOutbound, wireDecodeIntershardOutbound, wireEqualIntershardOutbound),    // isc.Outbound
+		wire.GeneratedCodec(0x76156e8f34ccfc07, wireAppendIntershardParking, wireDecodeIntershardParking, wireEqualIntershardParking),       // isc.Parking
+		wire.GeneratedCodec(0xb12ffdb53bd87acd, wireAppendSessionConnected, wireDecodeSessionConnected, wireEqualSessionConnected),          // session.Connected
+		wire.GeneratedCodec(0xb19f5504e1a69c08, wireAppendSessionDisconnected, wireDecodeSessionDisconnected, wireEqualSessionDisconnected), // session.Disconnected
 	}
 }
 
@@ -56,6 +66,75 @@ func wireAppendBridgeMoved(b []byte, v *bridge.Moved) []byte {
 func wireAppendBridgeSaid(b []byte, v *bridge.Said) []byte {
 	b = wire.AppendString(b, 1, v.Player)
 	b = wire.AppendString(b, 2, v.Text)
+
+	return b
+}
+
+func wireAppendIntershardArrived(b []byte, v *intershard.Arrived) []byte {
+	b = wire.AppendString(b, 1, v.Sender)
+	b = wire.AppendUint(b, 2, v.History)
+	b = wire.AppendUint(b, 3, v.Epoch)
+	b = wire.AppendUint(b, 4, v.Tick)
+	b = wire.AppendUint(b, 5, v.Seq)
+	b = wire.AppendBool(b, 6, v.Command)
+
+	return b
+}
+
+func wireAppendIntershardBuried(b []byte, v *intershard.Buried) []byte {
+	b = wire.AppendString(b, 1, v.Sender)
+	b = wire.AppendUint(b, 2, v.History)
+	b = wire.AppendUint(b, 3, v.Epoch)
+	b = wire.AppendUint(b, 4, v.Tick)
+	b = wire.AppendUint(b, 5, v.Seq)
+
+	return b
+}
+
+func wireAppendIntershardDebt(b []byte, v *intershard.Debt) []byte {
+	b = wire.AppendString(b, 1, v.Reason)
+	b = wire.AppendUint(b, 2, v.Tick)
+
+	return b
+}
+
+func wireAppendIntershardInbox(b []byte, v *intershard.Inbox) []byte {
+	b = wireFieldMapOfStringToIntershardMark(b, 1, v.Marks)
+	b = wireFieldMapOfStringToIntershardDebt(b, 2, v.Owed)
+
+	return b
+}
+
+func wireAppendIntershardMark(b []byte, v *intershard.Mark) []byte {
+	b = wire.AppendUint(b, 1, v.Epoch)
+	b = wire.AppendUint(b, 2, v.Tick)
+	b = wire.AppendUint(b, 3, v.Seq)
+
+	return b
+}
+
+func wireAppendIntershardOutbound(b []byte, v *intershard.Outbound) []byte {
+	b = wireFieldMapOfStringToIntershardParked(b, 1, v.Parked)
+
+	return b
+}
+
+func wireAppendIntershardParked(b []byte, v *intershard.Parked) []byte {
+	b = wire.AppendUint(b, 1, v.Epoch)
+	b = wire.AppendUint(b, 2, v.Tick)
+	b = wire.AppendUint(b, 3, v.Seq)
+	b = wire.AppendString(b, 4, v.Reason)
+
+	return b
+}
+
+func wireAppendIntershardParking(b []byte, v *intershard.Parking) []byte {
+	b = wire.AppendString(b, 1, v.To)
+	b = wire.AppendUint(b, 2, v.Epoch)
+	b = wire.AppendUint(b, 3, v.Tick)
+	b = wire.AppendUint(b, 4, v.Seq)
+	b = wire.AppendString(b, 5, v.Reason)
+	b = wire.AppendBool(b, 6, v.Resumed)
 
 	return b
 }
@@ -85,6 +164,18 @@ func wireAppendMember(b []byte, v *Member) []byte {
 
 func wireAppendSay(b []byte, v *Say) []byte {
 	b = wire.AppendString(b, 1, v.Text)
+
+	return b
+}
+
+func wireAppendSessionConnected(b []byte, v *session.Connected) []byte {
+	b = wire.AppendString(b, 1, v.Identity)
+
+	return b
+}
+
+func wireAppendSessionDisconnected(b []byte, v *session.Disconnected) []byte {
+	b = wire.AppendString(b, 1, v.Identity)
 
 	return b
 }
@@ -120,6 +211,140 @@ func wireDecodeBridgeSaid(r *wire.Reader, v *bridge.Said) {
 			v.Player = wire.ReadString[world.Identity](r)
 		case 2:
 			v.Text = wire.ReadString[string](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeIntershardArrived(r *wire.Reader, v *intershard.Arrived) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Sender = wire.ReadString[string](r)
+		case 2:
+			v.History = wire.ReadUint[uint64](r)
+		case 3:
+			v.Epoch = wire.ReadUint[uint64](r)
+		case 4:
+			v.Tick = wire.ReadUint[uint64](r)
+		case 5:
+			v.Seq = wire.ReadUint[uint32](r)
+		case 6:
+			v.Command = wire.ReadBool[bool](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeIntershardBuried(r *wire.Reader, v *intershard.Buried) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Sender = wire.ReadString[string](r)
+		case 2:
+			v.History = wire.ReadUint[uint64](r)
+		case 3:
+			v.Epoch = wire.ReadUint[uint64](r)
+		case 4:
+			v.Tick = wire.ReadUint[uint64](r)
+		case 5:
+			v.Seq = wire.ReadUint[uint32](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeIntershardDebt(r *wire.Reader, v *intershard.Debt) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Reason = wire.ReadString[string](r)
+		case 2:
+			v.Tick = wire.ReadUint[uint64](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeIntershardInbox(r *wire.Reader, v *intershard.Inbox) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			wireReadMapOfStringToIntershardMark(r, &v.Marks)
+		case 2:
+			wireReadMapOfStringToIntershardDebt(r, &v.Owed)
+		default:
+			r.Skip()
+		}
+	}
+
+	wireFillMapsIntershardInbox(v)
+}
+
+func wireDecodeIntershardMark(r *wire.Reader, v *intershard.Mark) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Epoch = wire.ReadUint[uint64](r)
+		case 2:
+			v.Tick = wire.ReadUint[uint64](r)
+		case 3:
+			v.Seq = wire.ReadUint[uint32](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeIntershardOutbound(r *wire.Reader, v *intershard.Outbound) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			wireReadMapOfStringToIntershardParked(r, &v.Parked)
+		default:
+			r.Skip()
+		}
+	}
+
+	wireFillMapsIntershardOutbound(v)
+}
+
+func wireDecodeIntershardParked(r *wire.Reader, v *intershard.Parked) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Epoch = wire.ReadUint[uint64](r)
+		case 2:
+			v.Tick = wire.ReadUint[uint64](r)
+		case 3:
+			v.Seq = wire.ReadUint[uint32](r)
+		case 4:
+			v.Reason = wire.ReadString[string](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeIntershardParking(r *wire.Reader, v *intershard.Parking) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.To = wire.ReadString[string](r)
+		case 2:
+			v.Epoch = wire.ReadUint[uint64](r)
+		case 3:
+			v.Tick = wire.ReadUint[uint64](r)
+		case 4:
+			v.Seq = wire.ReadUint[uint32](r)
+		case 5:
+			v.Reason = wire.ReadString[string](r)
+		case 6:
+			v.Resumed = wire.ReadBool[bool](r)
 		default:
 			r.Skip()
 		}
@@ -180,6 +405,28 @@ func wireDecodeSay(r *wire.Reader, v *Say) {
 	}
 }
 
+func wireDecodeSessionConnected(r *wire.Reader, v *session.Connected) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Identity = wire.ReadString[world.Identity](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeSessionDisconnected(r *wire.Reader, v *session.Disconnected) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Identity = wire.ReadString[world.Identity](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
 func wireDecodeSpoke(r *wire.Reader, v *Spoke) {
 	for r.Next() {
 		switch r.Num() {
@@ -201,12 +448,81 @@ func wireEqualBridgeSaid(a, b *bridge.Said) bool {
 	return *a == *b
 }
 
+func wireEqualIntershardArrived(a, b *intershard.Arrived) bool {
+	return *a == *b
+}
+
+func wireEqualIntershardBuried(a, b *intershard.Buried) bool {
+	return *a == *b
+}
+
+func wireEqualIntershardInbox(a, b *intershard.Inbox) bool {
+	return wireEqualMapOfStringToIntershardMark(&a.Marks, &b.Marks) &&
+		wireEqualMapOfStringToIntershardDebt(&a.Owed, &b.Owed)
+}
+
+func wireEqualIntershardOutbound(a, b *intershard.Outbound) bool {
+	return wireEqualMapOfStringToIntershardParked(&a.Parked, &b.Parked)
+}
+
+func wireEqualIntershardParking(a, b *intershard.Parking) bool {
+	return *a == *b
+}
+
 func wireEqualLine(a, b *Line) bool {
 	return *a == *b
 }
 
 func wireEqualLog(a, b *Log) bool {
 	return *a == *b
+}
+
+func wireEqualMapOfStringToIntershardDebt(a, b *map[string]intershard.Debt) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfStringToIntershardMark(a, b *map[string]intershard.Mark) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfStringToIntershardParked(a, b *map[string]intershard.Parked) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
 }
 
 func wireEqualMember(a, b *Member) bool {
@@ -217,6 +533,191 @@ func wireEqualSay(a, b *Say) bool {
 	return *a == *b
 }
 
+func wireEqualSessionConnected(a, b *session.Connected) bool {
+	return *a == *b
+}
+
+func wireEqualSessionDisconnected(a, b *session.Disconnected) bool {
+	return *a == *b
+}
+
 func wireEqualSpoke(a, b *Spoke) bool {
 	return *a == *b
+}
+
+func wireFieldMapOfStringToIntershardDebt(b []byte, num uint32, v map[string]intershard.Debt) []byte {
+	var s0, s1 int
+
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
+		b, s0 = wire.BeginMessage(b, num)
+		b = wire.PutString(b, 1, k)
+		b, s1 = wire.BeginMessage(b, 2)
+		b = wireAppendIntershardDebt(b, &e)
+		b = wire.EndMessage(b, s1)
+		b = wire.EndMessage(b, s0)
+	}
+
+	return b
+}
+
+func wireFieldMapOfStringToIntershardMark(b []byte, num uint32, v map[string]intershard.Mark) []byte {
+	var s0, s1 int
+
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
+		b, s0 = wire.BeginMessage(b, num)
+		b = wire.PutString(b, 1, k)
+		b, s1 = wire.BeginMessage(b, 2)
+		b = wireAppendIntershardMark(b, &e)
+		b = wire.EndMessage(b, s1)
+		b = wire.EndMessage(b, s0)
+	}
+
+	return b
+}
+
+func wireFieldMapOfStringToIntershardParked(b []byte, num uint32, v map[string]intershard.Parked) []byte {
+	var s0, s1 int
+
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
+		b, s0 = wire.BeginMessage(b, num)
+		b = wire.PutString(b, 1, k)
+		b, s1 = wire.BeginMessage(b, 2)
+		b = wireAppendIntershardParked(b, &e)
+		b = wire.EndMessage(b, s1)
+		b = wire.EndMessage(b, s0)
+	}
+
+	return b
+}
+
+func wireFillMapsIntershardInbox(v *intershard.Inbox) {
+	if v.Marks == nil {
+		v.Marks = make(map[string]intershard.Mark)
+	}
+	if v.Owed == nil {
+		v.Owed = make(map[string]intershard.Debt)
+	}
+}
+
+func wireFillMapsIntershardOutbound(v *intershard.Outbound) {
+	if v.Parked == nil {
+		v.Parked = make(map[string]intershard.Parked)
+	}
+}
+
+func wireReadMapOfStringToIntershardDebt(r *wire.Reader, v *map[string]intershard.Debt) {
+	entry := r.Message()
+
+	var (
+		k string
+		e intershard.Debt
+	)
+
+	for entry.Next() {
+		switch entry.Num() {
+		case 1:
+			k = wire.ReadString[string](&entry)
+		case 2:
+			sub := entry.Message()
+			wireDecodeIntershardDebt(&sub, &e)
+			entry.Fail(sub.Err())
+		default:
+			entry.Skip()
+		}
+	}
+
+	r.Fail(entry.Err())
+
+	if r.Err() != nil {
+		return
+	}
+
+	if *v == nil {
+		*v = make(map[string]intershard.Debt)
+	}
+
+	(*v)[k] = e
+}
+
+func wireReadMapOfStringToIntershardMark(r *wire.Reader, v *map[string]intershard.Mark) {
+	entry := r.Message()
+
+	var (
+		k string
+		e intershard.Mark
+	)
+
+	for entry.Next() {
+		switch entry.Num() {
+		case 1:
+			k = wire.ReadString[string](&entry)
+		case 2:
+			sub := entry.Message()
+			wireDecodeIntershardMark(&sub, &e)
+			entry.Fail(sub.Err())
+		default:
+			entry.Skip()
+		}
+	}
+
+	r.Fail(entry.Err())
+
+	if r.Err() != nil {
+		return
+	}
+
+	if *v == nil {
+		*v = make(map[string]intershard.Mark)
+	}
+
+	(*v)[k] = e
+}
+
+func wireReadMapOfStringToIntershardParked(r *wire.Reader, v *map[string]intershard.Parked) {
+	entry := r.Message()
+
+	var (
+		k string
+		e intershard.Parked
+	)
+
+	for entry.Next() {
+		switch entry.Num() {
+		case 1:
+			k = wire.ReadString[string](&entry)
+		case 2:
+			sub := entry.Message()
+			wireDecodeIntershardParked(&sub, &e)
+			entry.Fail(sub.Err())
+		default:
+			entry.Skip()
+		}
+	}
+
+	r.Fail(entry.Err())
+
+	if r.Err() != nil {
+		return
+	}
+
+	if *v == nil {
+		*v = make(map[string]intershard.Parked)
+	}
+
+	(*v)[k] = e
 }

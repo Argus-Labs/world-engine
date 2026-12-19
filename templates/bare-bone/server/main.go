@@ -1,4 +1,4 @@
-// Run the world, or inspect it with replay, schedule or version.
+// Run the world.
 package main
 
 import (

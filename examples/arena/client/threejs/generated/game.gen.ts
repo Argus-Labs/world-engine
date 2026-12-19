@@ -17,15 +17,6 @@ export type Payloads = {
     "Side": number;
     "X": number;
   };
-  "game.session_Connected": Message<"game.session_Connected"> & {
-    "Identity": string;
-  };
-  "game.session_Disconnected": Message<"game.session_Disconnected"> & {
-    "Identity": string;
-  };
-  "game.session_Started": Message<"game.session_Started"> & {
-    "StreamEpoch": bigint;
-  };
 };
 
 export const project = { shardId: "arena", gameId: "examples/arena", authUrl: "" };
@@ -33,8 +24,8 @@ export const project = { shardId: "arena", gameId: "examples/arena", authUrl: ""
 export function connect(options: ConnectOptions) {
   return openShard(options, {
     protocolEpoch: 1,
-    schemaHash: "ZhR2e7/LT6EkeGn8hKJLzIl5W5v29cNNCKEYcyn159E=",
-    descriptor: "CgpnYW1lLnByb3RvEgRnYW1lIgYKBEpvaW4iGwoFTG9jYWwSEgoEU2lkZRgBIAEoEVIEU2lkZSIkCgRNb3ZlEhwKCURpcmVjdGlvbhgBIAEoEVIJRGlyZWN0aW9uIh8KBVByaXplEhYKBldpbm5lchgBIAEoEVIGV2lubmVyIikKBVJhY2VyEhIKBFNpZGUYASABKBFSBFNpZGUSDAoBWBgCIAEoEVIBWCIvChFzZXNzaW9uX0Nvbm5lY3RlZBIaCghJZGVudGl0eRgBIAEoCVIISWRlbnRpdHkiMgoUc2Vzc2lvbl9EaXNjb25uZWN0ZWQSGgoISWRlbnRpdHkYASABKAlSCElkZW50aXR5IjMKD3Nlc3Npb25fU3RhcnRlZBIgCgtTdHJlYW1FcG9jaBgBIAEoBFILU3RyZWFtRXBvY2hiBnByb3RvMw==",
+    schemaHash: "ivVobUS1EUtaVbLHiHN7Oi78yjA7vn7MXJjVERA/lSE=",
+    descriptor: "CgpnYW1lLnByb3RvEgRnYW1lIgYKBEpvaW4iGwoFTG9jYWwSEgoEU2lkZRgBIAEoEVIEU2lkZSIkCgRNb3ZlEhwKCURpcmVjdGlvbhgBIAEoEVIJRGlyZWN0aW9uIh8KBVByaXplEhYKBldpbm5lchgBIAEoEVIGV2lubmVyIikKBVJhY2VyEhIKBFNpZGUYASABKBFSBFNpZGUSDAoBWBgCIAEoEVIBWGIGcHJvdG8z",
   }, (s) => ({
     tables: {
       ["Local"]: s.table<Payloads["game.Local"]>(2, 1),

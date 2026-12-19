@@ -16,7 +16,7 @@ function playerURL(line: string) {
   throw new Error("Expected a ready event from world dev");
 }
 
-// The CLI owns the temporary journal and chooses an available port. Each
+// The CLI owns the temporary snapshots and chooses an available port. Each
 // example owns only its child process and the binary built from this checkout.
 export async function startShard(game: string) {
   const dir = mkdtempSync(join(tmpdir(), `world-${game}-`));
@@ -27,7 +27,7 @@ export async function startShard(game: string) {
       cwd: game,
       env: {
         ...process.env,
-        WORLD_JOURNAL_DIR: undefined,
+        WORLD_SNAPSHOT_DIR: undefined,
         WORLD_MANAGEMENT_LISTEN: "127.0.0.1:0",
         LOG_LEVEL: process.env.LOG_LEVEL ?? "warn",
         OTEL_EXPORTER_OTLP_ENDPOINT: "",

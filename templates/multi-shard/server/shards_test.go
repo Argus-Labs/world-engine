@@ -25,8 +25,8 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/templates/multi-shard/server/bridge"
 	"github.com/argus-labs/world-engine/templates/multi-shard/server/chat/chat"
 	"github.com/argus-labs/world-engine/templates/multi-shard/server/game/game"
@@ -48,6 +48,18 @@ const (
 	timeout = 2 * time.Minute
 )
 
+func gameFactory() world.Factory {
+	return func(reg *world.Registry) world.Game {
+		return game.New(reg, game.Config{Project: project})
+	}
+}
+
+func chatFactory() world.Factory {
+	return func(reg *world.Registry) world.Game {
+		return chat.New(reg, chat.Config{Project: project})
+	}
+}
+
 // -------------------------------------------------------------------------------------------------
 // The two shards in one process
 // -------------------------------------------------------------------------------------------------
@@ -56,16 +68,16 @@ const (
 // each shard what the other posted, as a command from the other shard, and acknowledges it, which
 // is what the link does through NATS.
 type pair struct {
-	game *worldtest.Harness
-	chat *worldtest.Harness
+	game *worldtest.W
+	chat *worldtest.W
 }
 
 func newPair(t *testing.T) *pair {
 	t.Helper()
 
 	return &pair{
-		game: worldtest.New(t, game.Definition(game.Config{Project: project})),
-		chat: worldtest.New(t, chat.Definition(chat.Config{Project: project})),
+		game: worldtest.New(t, gameFactory()),
+		chat: worldtest.New(t, chatFactory()),
 	}
 }
 
@@ -104,10 +116,11 @@ func TestAMoveInTheGameIsHeardInTheChat(t *testing.T) {
 	p.tick() // The chat shard posts.
 	p.tick() // The game shard takes it.
 
-	avatars := p.game.OwnedBy(alice)
-	require.Len(t, avatars, 1)
+	g := worldtest.Game[*game.Game](p.game)
+	avatar, _, ok := g.Players.FirstOwnedBy(alice)
+	require.True(t, ok)
 
-	speech, ok := worldtest.Get[game.Speech](p.game, avatars[0])
+	speech, ok := g.Speech.Get(avatar)
 	require.True(t, ok)
 	assert.Equal(t, "hello", speech.Text)
 
@@ -117,9 +130,8 @@ func TestAMoveInTheGameIsHeardInTheChat(t *testing.T) {
 	assert.Empty(t, worldtest.Outbox[bridge.Said](p.chat))
 }
 
-// TestTheShardsAreDeterministic plays one script on two pairs of shards and compares the digests
-// of both shards after every tick. A shard's journal can be replayed only because the same
-// inputs always give the same state.
+// TestTheShardsAreDeterministic plays one script on two pairs of shards and compares the snapshot
+// hashes of both shards after every tick.
 func TestTheShardsAreDeterministic(t *testing.T) {
 	t.Parallel()
 
@@ -148,12 +160,14 @@ func TestTheShardsAreDeterministic(t *testing.T) {
 		first.tick()
 		second.tick()
 
-		require.Equal(t, first.game.Digest(), second.game.Digest(), "the game shards differ after tick %d", tick)
-		require.Equal(t, first.chat.Digest(), second.chat.Digest(), "the chat shards differ after tick %d", tick)
+		require.Equal(t, first.game.SnapshotHash(), second.game.SnapshotHash(),
+			"the game shards differ after tick %d", tick)
+		require.Equal(t, first.chat.SnapshotHash(), second.chat.SnapshotHash(),
+			"the chat shards differ after tick %d", tick)
 	}
 
 	// The script did something: messages crossed in both directions.
-	assert.NotZero(t, worldtest.GetSingleton[chat.Log](first.chat).Written)
+	assert.NotZero(t, worldtest.Game[*chat.Game](first.chat).Log.Get().Written)
 }
 
 // TestTheShardsAgreeOnTheMessagesTheyExchange compares the two shards' locks. Each shard numbers
@@ -172,7 +186,7 @@ func TestTheShardsAgreeOnTheMessagesTheyExchange(t *testing.T) {
 	exchanged := 0
 
 	for _, theirs := range gameLock.Types {
-		if !strings.HasPrefix(theirs.Name, bridge.ModuleName+".") {
+		if !strings.HasPrefix(theirs.Name, bridge.Namespace+".") {
 			continue
 		}
 
@@ -193,7 +207,7 @@ func TestTheShardsAgreeOnTheMessagesTheyExchange(t *testing.T) {
 	assert.Equal(t, 2, exchanged, "the bridge has two messages: bridge.Moved and bridge.Said")
 
 	for _, ours := range chatLock.Types {
-		if strings.HasPrefix(ours.Name, bridge.ModuleName+".") {
+		if strings.HasPrefix(ours.Name, bridge.Namespace+".") {
 			_, ok := gameLock.Type(ours.Name)
 			assert.True(t, ok, "the game shard's lock has no %s", ours.Name)
 		}
@@ -214,7 +228,7 @@ type probe struct {
 	shard *world.World
 
 	mu       sync.Mutex
-	queued   []world.Input
+	queued   []world.InputItem
 	seq      uint64
 	rejected []string
 }
@@ -227,7 +241,7 @@ func (p *probe) send(from world.Identity, command any) {
 	defer p.mu.Unlock()
 
 	p.seq++
-	p.queued = append(p.queued, world.Input{Sender: from, Seq: p.seq, Body: command})
+	p.queued = append(p.queued, world.InputItem{Sender: from, Seq: p.seq, Body: command})
 }
 
 // refused returns the replies to the test's commands that were not ok.
@@ -238,23 +252,23 @@ func (p *probe) refused() []string {
 	return slices.Clone(p.rejected)
 }
 
-func (p *probe) Recovered(shard *world.World, _ uint64, _ world.TickNum) error {
+func (p *probe) Recovered(shard *world.World, _ uint64, _ world.TickNum, _ []string) error {
 	p.shard = shard
 
 	return nil
 }
 
-func (p *probe) Admit(dst []world.Input) []world.Input {
+func (p *probe) Admit(dst []world.InputItem) ([]world.InputItem, []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	dst = append(dst, p.queued...)
 	p.queued = p.queued[:0]
 
-	return dst
+	return dst, nil
 }
 
-func (p *probe) Committed(res *world.TickResult, replies []world.Reply) {
+func (p *probe) Committed(res *world.TickResult, replies []world.Reply) []world.OutboxID {
 	p.mu.Lock()
 
 	for _, reply := range replies {
@@ -268,9 +282,13 @@ func (p *probe) Committed(res *world.TickResult, replies []world.Reply) {
 	if p.watch != nil {
 		p.watch(p.shard, res)
 	}
+
+	return nil
 }
 
 func (*probe) Durable(world.TickNum) {}
+
+func (*probe) Flush(context.Context) error { return nil }
 
 func (*probe) Close(context.Context) error { return nil }
 
@@ -293,14 +311,13 @@ func startBroker(t *testing.T) string {
 
 // shardOptions is what serve needs to run one of the two shards.
 type shardOptions struct {
-	name    string
-	journal string
-	nats    string
-	lock    string
-	codecs  []wire.Generated
-	config  []byte
-	modules []world.ModuleDef
-	probe   *probe
+	name      string
+	snapshots string
+	nats      string
+	lock      string
+	codecs    []wire.Generated
+	factory   world.Factory
+	probe     *probe
 	// meter receives the host's metrics, the link's among them. Nil means the global provider.
 	meter metric.MeterProvider
 }
@@ -312,24 +329,23 @@ type served struct {
 	stop func()
 }
 
-// serve boots a shard the way its main does, with a file journal and the link shardlink attaches,
-// and serves it on ports the system picks until stop is called.
+// serve boots a shard the way its main does, with on-disk snapshots and the link shardlink
+// attaches, and serves it on ports the system picks until stop is called.
 func serve(t *testing.T, opts shardOptions) served {
 	t.Helper()
 
 	log := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
 
 	hostOpts := server.Options{
-		Project:    project,
-		ShardID:    opts.name,
-		TickRate:   tickRate,
-		Listen:     "127.0.0.1:0", // never the default ports: other things run on this machine
-		JournalDir: opts.journal,
-		Lock:       opts.lock,
-		Codecs:     opts.codecs,
+		Project:     project,
+		ShardID:     opts.name,
+		TickRate:    tickRate,
+		Listen:      "127.0.0.1:0", // never the default ports: other things run on this machine
+		SnapshotDir: opts.snapshots,
+		Lock:        opts.lock,
+		Codecs:      opts.codecs,
 		// The link's operations are served on the management listener.
 		ManagementListen: "127.0.0.1:0",
-		ModuleConfig:     opts.config,
 		AuthMode:         session.AuthModeDev,
 		MeterProvider:    opts.meter,
 		Log:              log,
@@ -338,7 +354,7 @@ func serve(t *testing.T, opts shardOptions) served {
 	shardlink.Attach(&hostOpts, opts.nats, log)
 	hostOpts.Links = append(hostOpts.Links, opts.probe)
 
-	h, err := server.New(hostOpts, opts.modules...)
+	h, err := server.New(hostOpts, opts.factory)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -366,21 +382,17 @@ func serve(t *testing.T, opts shardOptions) served {
 	return served{host: h, stop: stop}
 }
 
-func gameShard(journal, nats string, p *probe) shardOptions {
-	cfg := game.Config{Project: project}
-
+func gameShard(snapshots, nats string, p *probe) shardOptions {
 	return shardOptions{
-		name: bridge.GameShard, journal: journal, nats: nats, probe: p,
-		lock: game.WireLock(), codecs: game.WireCodecs(), config: cfg.Encode(), modules: game.Modules(cfg),
+		name: bridge.GameShard, snapshots: snapshots, nats: nats, probe: p,
+		lock: game.WireLock(), codecs: game.WireCodecs(), factory: gameFactory(),
 	}
 }
 
-func chatShard(journal, nats string, p *probe) shardOptions {
-	cfg := chat.Config{Project: project}
-
+func chatShard(snapshots, nats string, p *probe) shardOptions {
 	return shardOptions{
-		name: bridge.ChatShard, journal: journal, nats: nats, probe: p,
-		lock: chat.WireLock(), codecs: chat.WireCodecs(), config: cfg.Encode(), modules: chat.Modules(cfg),
+		name: bridge.ChatShard, snapshots: snapshots, nats: nats, probe: p,
+		lock: chat.WireLock(), codecs: chat.WireCodecs(), factory: chatFactory(),
 	}
 }
 
@@ -397,8 +409,8 @@ type seen struct {
 	owedByGame, owedByChat int
 }
 
-// TestTheShardsTalkThroughNATS runs both shards as the hosts their mains run, each with a file
-// journal and a link to a NATS server the test starts: a player joins and moves in the game
+// TestTheShardsTalkThroughNATS runs both shards as the hosts their mains run, each with on-disk
+// snapshots and a link to a NATS server the test starts: a player joins and moves in the game
 // shard and the chat shard says so, the player says something in the chat shard and the game
 // shard shows it, and the game shard still has the player after a restart.
 func TestTheShardsTalkThroughNATS(t *testing.T) {
@@ -415,10 +427,11 @@ func TestTheShardsTalkThroughNATS(t *testing.T) {
 
 		saw.avatars, saw.speech = 0, ""
 
-		for e := range shard.OwnedBy(alice) {
-			saw.avatars++
+		g := shard.Game().(*game.Game)
+		if e, _, hasPlayer := g.Players.FirstOwnedBy(alice); hasPlayer {
+			saw.avatars = 1
 
-			if speech, ok := world.Get[game.Speech](shard, e); ok {
+			if speech, ok := g.Speech.Get(e); ok {
 				saw.speech = speech.Text
 			}
 		}
@@ -448,11 +461,11 @@ func TestTheShardsTalkThroughNATS(t *testing.T) {
 		}, timeout, 5*time.Millisecond, what)
 	}
 
-	gameJournal, chatJournal := t.TempDir(), t.TempDir()
+	gameSnapshots, chatSnapshots := t.TempDir(), t.TempDir()
 	gameProbe, chatProbe := &probe{watch: watchGame}, &probe{watch: watchChat}
 
-	stopGame := serve(t, gameShard(gameJournal, nats, gameProbe)).stop
-	serve(t, chatShard(chatJournal, nats, chatProbe))
+	stopGame := serve(t, gameShard(gameSnapshots, nats, gameProbe)).stop
+	serve(t, chatShard(chatSnapshots, nats, chatProbe))
 
 	// A player joins and moves in the game shard, and the chat shard hears of both, in order.
 	gameProbe.send(alice, game.Join{Nickname: "Alice", X: 1, Y: 2})
@@ -468,7 +481,7 @@ func TestTheShardsTalkThroughNATS(t *testing.T) {
 		return saw.owedByGame == 0 && saw.owedByChat == 0
 	})
 
-	// The game shard stops and starts again on its journal: the player is still there, and the
+	// The game shard stops and starts again on its snapshots: the player is still there, and the
 	// chat shard was told nothing twice.
 	stopGame()
 
@@ -477,7 +490,7 @@ func TestTheShardsTalkThroughNATS(t *testing.T) {
 	saw.mu.Unlock()
 
 	restarted := &probe{watch: watchGame}
-	serve(t, gameShard(gameJournal, nats, restarted))
+	serve(t, gameShard(gameSnapshots, nats, restarted))
 
 	eventually("the game shard lost the player in the restart", func() bool { return saw.avatars == 1 })
 
@@ -514,8 +527,10 @@ func TestAShardServesWithoutTheBroker(t *testing.T) {
 		defer saw.mu.Unlock()
 
 		saw.avatars = 0
-		for range shard.OwnedBy(alice) {
-			saw.avatars++
+
+		g := shard.Game().(*game.Game)
+		if _, _, ok := g.Players.FirstOwnedBy(alice); ok {
+			saw.avatars = 1
 		}
 
 		saw.owedByGame = len(world.OutboxOf[bridge.Moved](shard))
@@ -536,9 +551,9 @@ func TestAShardServesWithoutTheBroker(t *testing.T) {
 	assert.Empty(t, p.refused())
 }
 
-// TestAttachBoundsTheOutboxAndOffersTheLinkToOperators: Attach measures a message as the link
-// publishes it and caps one at the broker's max_payload, keeps a cap the environment set, and
-// adds a link the host can serve to operators, which has parked nothing before it starts.
+// TestAttachBoundsTheOutboxAndOffersTheLinkToOperators: Attach caps a message at the broker's
+// max_payload minus envelope overhead, keeps a cap the environment set, and adds a link the host
+// can serve to operators, which has parked nothing before it starts.
 func TestAttachBoundsTheOutboxAndOffersTheLinkToOperators(t *testing.T) {
 	t.Parallel()
 
@@ -550,8 +565,7 @@ func TestAttachBoundsTheOutboxAndOffersTheLinkToOperators(t *testing.T) {
 	}
 	shardlink.Attach(&opts, "", zerolog.Nop())
 
-	require.NotNil(t, opts.Outbox.Size, "a byte budget (WORLD_OUTBOX_BYTES) needs a measure")
-	assert.Equal(t, intershard.DefaultMaxPayload, opts.Outbox.MessageBytes)
+	assert.Equal(t, intershard.MaxMessageBytes(intershard.DefaultMaxPayload), opts.Outbox.MessageBytes)
 
 	require.Len(t, opts.Links, 1)
 
@@ -589,8 +603,9 @@ func TestAnOperatorReachesTheGameShardsLink(t *testing.T) {
 		saw.owedByGame = len(world.OutboxOf[bridge.Moved](shard))
 		saw.avatars = 0
 
-		for range shard.OwnedBy(alice) {
-			saw.avatars++
+		g := shard.Game().(*game.Game)
+		if _, _, ok := g.Players.FirstOwnedBy(alice); ok {
+			saw.avatars = 1
 		}
 	}}
 
@@ -617,13 +632,13 @@ func TestAnOperatorReachesTheGameShardsLink(t *testing.T) {
 	management := shard.host.ManagementAddr()
 	require.NotNil(t, management, "the game shard serves no management listener")
 
-	links := worldv2connect.NewLinkServiceClient(http.DefaultClient, "http://"+management.String())
+	links := worldv3connect.NewLinkServiceClient(http.DefaultClient, "http://"+management.String())
 
-	parked, err := links.Parked(t.Context(), connect.NewRequest(&worldv2.ParkedRequest{}))
+	parked, err := links.Parked(t.Context(), connect.NewRequest(&worldv3.ParkedRequest{}))
 	require.NoError(t, err)
 	assert.Empty(t, parked.Msg.GetDestinations())
 
-	retry := &worldv2.RetryRequest{Address: string(bridge.Chat(project))}
+	retry := &worldv3.RetryRequest{Address: string(bridge.Chat(project))}
 
 	_, err = links.Retry(t.Context(), connect.NewRequest(retry))
 	require.Equal(t, connect.CodeNotFound, connect.CodeOf(err), "retry of a destination that is not parked: %v", err)

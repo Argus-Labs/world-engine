@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/examples/arcade/server/game"
+	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/session"
 	"github.com/argus-labs/world-engine/world/worldtest"
 )
@@ -13,16 +14,19 @@ import (
 func TestSwitchGamesOnOneConnection(t *testing.T) {
 	t.Parallel()
 
-	w := worldtest.New(t, game.Definition())
-	lee := w.Player("lee")
-	worldtest.SendSignal(w, session.Connected{Identity: lee})
+	w := worldtest.New(t, world.MakeFactory(game.New), worldtest.WithConnectInputs(
+		func(id world.Identity) any { return session.Connected{Identity: id} },
+		func(id world.Identity) any { return session.Disconnected{Identity: id} },
+	))
+	g := worldtest.Game[*game.Game](w)
 
-	require.NoError(t, w.SendAndTick(lee, game.Play{Puzzle: true}))
+	lee := w.Connect("lee")
+	require.True(t, w.SendAndTick(lee, game.Play{Puzzle: true}).OK())
 
-	player := worldtest.GetSingleton[session.Roster](w).Entity(lee)
-	require.NoError(t, w.SendAndTick(lee, game.Tap{Cell: 4}))
+	player := g.Roster.Entity(lee)
+	require.True(t, w.SendAndTick(lee, game.Tap{Cell: 4}).OK())
 
-	board, ok := worldtest.Get[game.Garden](w, player)
+	board, ok := g.Gardens.Get(player)
 	require.True(t, ok)
 	require.Equal(t, uint32(1), board.Moves)
 
@@ -31,12 +35,14 @@ func TestSwitchGamesOnOneConnection(t *testing.T) {
 	late := w.Send(lee, game.Tap{Cell: 4})
 	turn := w.Send(lee, game.Steer{Direction: -1})
 	w.Tick()
-	require.NoError(t, fly.Err())
-	require.ErrorContains(t, late.Err(), "start a garden first")
-	require.NoError(t, turn.Err())
+	require.True(t, fly.Reply().OK())
+	require.Equal(t, world.CodeRejected, late.Reply().Code)
+	require.Contains(t, late.Reply().Message, "start a garden first")
+	require.True(t, turn.Reply().OK())
 
-	require.False(t, worldtest.Has[game.Garden](w, player))
-	flight, ok := worldtest.Get[game.Flight](w, player)
+	require.False(t, g.Gardens.Has(player))
+
+	flight, ok := g.Flights.Get(player)
 	require.True(t, ok)
 	require.Equal(t, int32(-1), flight.Lane)
 }

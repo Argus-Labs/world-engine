@@ -7,6 +7,7 @@ import (
 
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
+	"github.com/argus-labs/world-engine/world/session"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -21,26 +22,27 @@ func WireLock() string {
 
 // WireCatalog binds a world schema to the generated lock and codecs.
 func WireCatalog(schema []world.SchemaEntry) (*wire.Catalog, error) {
-	return wire.BindText(schema, WireLock(), WireCodecs()...)
+	return wire.BindText(schema, WireLock(), wire.WithCodecs(WireCodecs()...))
 }
 
-// Definition binds the game manifest to its generated protocol.
+// Definition binds the game constructor to its generated protocol.
 func Definition(configure ...func(*server.Options)) world.Definition {
-	return server.Define(Modules(), WireLock(), WireCodecs(), configure...)
+	return server.Define(world.MakeFactory(New), WireLock(), WireCodecs(), configure...)
 }
 
-// WireCodecs returns the generated codec of every type this package's modules register. A server
-// passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
+// WireCodecs returns the generated wire codecs for this package.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{
-		wire.GeneratedCodec(0x80d19d5a9a3802ac, wireAppendAttackPlayer, wireDecodeAttackPlayer, wireEqualAttackPlayer), // game.AttackPlayer
-		wire.GeneratedCodec(0x24c546bdafec0bc3, wireAppendCreatePlayer, wireDecodeCreatePlayer, wireEqualCreatePlayer), // game.CreatePlayer
-		wire.GeneratedCodec(0xd937a895eede2f75, wireAppendGravestone, wireDecodeGravestone, wireEqualGravestone),       // game.Gravestone
-		wire.GeneratedCodec(0xc491bf1df906a615, wireAppendHealth, wireDecodeHealth, wireEqualHealth),                   // game.Health
-		wire.GeneratedCodec(0x0bdc93c31e9e468e, wireAppendNewPlayer, wireDecodeNewPlayer, wireEqualNewPlayer),          // game.NewPlayer
-		wire.GeneratedCodec(0x1f84af51cdfb2a13, wireAppendPlayerDeath, wireDecodePlayerDeath, wireEqualPlayerDeath),    // game.PlayerDeath
-		wire.GeneratedCodec(0xb1633413a454fbc2, wireAppendPlayerTag, wireDecodePlayerTag, wireEqualPlayerTag),          // game.PlayerTag
-		wire.GeneratedCodec(0x5951b37543680e96, wireAppendPresence, wireDecodePresence, wireEqualPresence),             // game.Presence
+		wire.GeneratedCodec(0x80d19d5a9a3802ac, wireAppendAttackPlayer, wireDecodeAttackPlayer, wireEqualAttackPlayer),                      // game.AttackPlayer
+		wire.GeneratedCodec(0x24c546bdafec0bc3, wireAppendCreatePlayer, wireDecodeCreatePlayer, wireEqualCreatePlayer),                      // game.CreatePlayer
+		wire.GeneratedCodec(0xab870e769f277798, wireAppendGravestone, wireDecodeGravestone, wireEqualGravestone),                            // game.Gravestone
+		wire.GeneratedCodec(0x8d5bc74a6ec9d508, wireAppendHealth, wireDecodeHealth, wireEqualHealth),                                        // game.Health
+		wire.GeneratedCodec(0x0bdc93c31e9e468e, wireAppendNewPlayer, wireDecodeNewPlayer, wireEqualNewPlayer),                               // game.NewPlayer
+		wire.GeneratedCodec(0x1f84af51cdfb2a13, wireAppendPlayerDeath, wireDecodePlayerDeath, wireEqualPlayerDeath),                         // game.PlayerDeath
+		wire.GeneratedCodec(0x3813d704c4bcfe28, wireAppendPlayerTag, wireDecodePlayerTag, wireEqualPlayerTag),                               // game.PlayerTag
+		wire.GeneratedCodec(0xec179c8f3f82bb31, wireAppendPresence, wireDecodePresence, wireEqualPresence),                                  // game.Presence
+		wire.GeneratedCodec(0x446ea3a91708327b, wireAppendSessionConnected, wireDecodeSessionConnected, wireEqualSessionConnected),          // session.Connected
+		wire.GeneratedCodec(0x4cc1f03610aa437f, wireAppendSessionDisconnected, wireDecodeSessionDisconnected, wireEqualSessionDisconnected), // session.Disconnected
 	}
 }
 
@@ -91,6 +93,18 @@ func wireAppendPlayerTag(b []byte, v *PlayerTag) []byte {
 
 func wireAppendPresence(b []byte, v *Presence) []byte {
 	b = wire.AppendUint(b, 1, v.Online)
+
+	return b
+}
+
+func wireAppendSessionConnected(b []byte, v *session.Connected) []byte {
+	b = wire.AppendString(b, 1, v.Identity)
+
+	return b
+}
+
+func wireAppendSessionDisconnected(b []byte, v *session.Disconnected) []byte {
+	b = wire.AppendString(b, 1, v.Identity)
 
 	return b
 }
@@ -189,6 +203,28 @@ func wireDecodePresence(r *wire.Reader, v *Presence) {
 	}
 }
 
+func wireDecodeSessionConnected(r *wire.Reader, v *session.Connected) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Identity = wire.ReadString[world.Identity](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeSessionDisconnected(r *wire.Reader, v *session.Disconnected) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Identity = wire.ReadString[world.Identity](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
 func wireEqualAttackPlayer(a, b *AttackPlayer) bool {
 	return *a == *b
 }
@@ -218,5 +254,13 @@ func wireEqualPlayerTag(a, b *PlayerTag) bool {
 }
 
 func wireEqualPresence(a, b *Presence) bool {
+	return *a == *b
+}
+
+func wireEqualSessionConnected(a, b *session.Connected) bool {
+	return *a == *b
+}
+
+func wireEqualSessionDisconnected(a, b *session.Disconnected) bool {
 	return *a == *b
 }

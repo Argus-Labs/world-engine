@@ -8,90 +8,108 @@ import (
 	"github.com/argus-labs/world-engine/world/session"
 )
 
-//world:game
-func Modules() []world.ModuleDef {
-	return []world.ModuleDef{session.Module(), session.Players(5 * time.Second), world.Module("game",
-		world.Component[Racer](world.Public), world.Component[Local](world.Owner),
-		world.Singleton[Prize](world.Public), world.Command[Join](), world.Command[Move](), world.System(Race{}),
-	)}
-}
-
 type Racer struct{ Side, X int32 }
 type Local struct{ Side int32 }
 type Prize struct{ Winner int32 }
 type Join struct{}
 type Move struct{ Direction int32 }
 
-type Race struct {
-	Racers world.Write[Racer]
-	Local  world.Write[Local]
-	Prize  world.WriteSingleton[Prize]
-	Joins  session.PlayerCmds[Join]
-	Moves  session.PlayerCmds[Move]
+type Game struct {
+	Roster *session.Roster
+	Racers world.Table[Racer]
+	Local  world.Table[Local]
+	Prize  world.Var[Prize]
+	Joins  session.PlayerCommand[Join]
+	Moves  session.PlayerCommand[Move]
 }
 
-func (s Race) Run(world.Tick) {
-	s.Joins.Each(s.join)
-	s.Moves.Each(s.move)
+//world:game
+func New(reg *world.Registry) *Game {
+	roster := session.NewRoster(reg, session.WithGrace(5*time.Second))
+
+	return &Game{
+		Roster: roster,
+		Racers: world.NewTable[Racer](reg, "game.Racer", world.Public),
+		Local:  world.NewTable[Local](reg, "game.Local", world.Owner),
+		Prize:  world.NewVar[Prize](reg, "game.Prize", world.Public),
+		Joins:  session.NewPlayerCommand[Join](reg, roster, "game.Join"),
+		Moves:  session.NewPlayerCommand[Move](reg, roster, "game.Move"),
+	}
 }
 
-func (s Race) join(e world.Entity, _ Join) error {
-	if s.Racers.Has(e) {
-		return nil
+func (g *Game) Update(ctx *world.Context) {
+	g.Roster.Process(ctx)
+
+	for e, cmd := range g.Joins.All(ctx) {
+		g.join(e, cmd)
 	}
 
-	if s.Racers.Len() >= 2 {
-		return world.Reject("both seats taken")
+	for e, cmd := range g.Moves.All(ctx) {
+		g.move(e, cmd)
+	}
+}
+
+func (g *Game) join(e world.Entity, cmd world.Cmd[Join]) {
+	if g.Racers.Has(e) {
+		return
+	}
+
+	if g.Racers.Len() >= 2 {
+		cmd.Reject("both seats taken")
+
+		return
 	}
 
 	side := int32(-1)
 
-	if s.Racers.Len() == 0 {
-		s.Prize.Set(Prize{})
+	if g.Racers.Len() == 0 {
+		g.Prize.Set(Prize{})
 	}
 
-	for _, other := range s.Racers.All() {
+	for _, other := range g.Racers.All() {
 		side = -other.Side
 	}
 
 	x := side * 3
-	if s.occupied(x) {
+	if g.occupied(x) {
 		x = side * 4
 	}
 
-	s.Racers.Set(e, Racer{Side: side, X: x})
-	s.Local.Set(e, Local{Side: side})
-
-	return nil
+	g.Racers.Set(e, Racer{Side: side, X: x})
+	g.Local.Set(e, Local{Side: side})
 }
 
-func (s Race) move(e world.Entity, move Move) error {
-	racer, ok := s.Racers.Get(e)
+func (g *Game) move(e world.Entity, cmd world.Cmd[Move]) {
+	racer, ok := g.Racers.Get(e)
 	if !ok {
-		return world.Reject("join first")
+		cmd.Reject("join first")
+
+		return
 	}
 
-	d := move.Direction
+	d := cmd.Body.Direction
 	if d != 1 && d != -1 {
-		return world.Reject("move one step")
+		cmd.Reject("move one step")
+
+		return
 	}
 
 	racer.X += d
-	if racer.X < -8 || racer.X > 8 || s.occupied(racer.X) {
-		return world.Reject("blocked")
+	if racer.X < -8 || racer.X > 8 || g.occupied(racer.X) {
+		cmd.Reject("blocked")
+
+		return
 	}
 
-	s.Racers.Set(e, racer)
+	g.Racers.Set(e, racer)
 
-	if racer.X == 0 && s.Prize.Get().Winner == 0 {
-		s.Prize.Set(Prize{Winner: racer.Side})
+	if racer.X == 0 && g.Prize.Get().Winner == 0 {
+		g.Prize.Set(Prize{Winner: racer.Side})
 	}
-
-	return nil
 }
 
-func (s Race) occupied(x int32) bool {
-	for _, racer := range s.Racers.All() {
+func (g *Game) occupied(x int32) bool {
+	for _, racer := range g.Racers.All() {
 		if racer.X == x {
 			return true
 		}

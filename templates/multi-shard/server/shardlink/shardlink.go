@@ -1,18 +1,13 @@
-//world:allow nondet this package wires a shard to its broker and is not part of the simulation
-
 // Package shardlink connects a shard of the project to the others: it gives the World host
-// the inter-shard link that publishes what the shard's systems post and feeds it what the
-// other shards post to it, over the project's NATS server.
+// the inter-shard link that publishes what the shard posts and feeds it what the other shards
+// post to it, over the project's NATS server.
 //
-// Configure configures the link and project used by both the game and its journal.
-//
-// The link is built when the host has recovered the shard from its journal, so the binary's
-// other modes (replay, schedule, version) never open a connection. It does not wait for the
-// broker either: a shard started before NATS, or without it, serves its players as usual, keeps
+// The link is built when the host has recovered the shard from its snapshot. It does not wait for
+// the broker either: a shard started before NATS, or without it, serves its players as usual, keeps
 // what it posts in its outbox, and delivers when the broker is there.
 //
-// Configure also bounds the shard's outboxes, so that Post.To refuses a message the broker would
-// refuse, in the tick that posts it, and gives the link the host's meter provider for its
+// Configure also bounds the shard's outboxes, so that PostDurable refuses a message the broker
+// would refuse in the tick that posts it, and gives the link the host's meter provider for its
 // metrics (world.isc.*).
 //
 // # Operators
@@ -21,30 +16,16 @@
 // an operator retries it or drops the refused message. The link offers those operations to the
 // host, which serves them, with the debug service, on the shard's management listener
 // (WORLD_MANAGEMENT_LISTEN, 127.0.0.1:5001 by default). Every shard has one, so two shards run
-// by hand on one machine need a WORLD_MANAGEMENT_LISTEN each, as they need a WORLD_LISTEN
-// each. `world start` gives every shard its own.
+// by hand on one machine need a WORLD_MANAGEMENT_LISTEN each, as they need a WORLD_LISTEN each.
+// `world start` gives every shard its own.
 //
 // # Environment
 //
 //	WORLD_PROJECT   the project the shard belongs to (default "local"); `world start` sets it
-//	                   from world.toml
+//	                from world.toml
 //	WORLD_SHARD_ID  the shard's name in the project (default: the name its main passes)
-//	NATS_URL           the project's NATS server (default nats://127.0.0.1:4222, where
-//	                   `world start` publishes it)
-//
-// # Replaying a journal
-//
-// The project is part of each shard's configuration (it is in the address of the shard it posts
-// to), and a replay verifies only the ticks of the configuration and the build it runs:
-//
-//	world replay game --docker                 for the journal `world start` keeps: the image
-//	                                           that wrote it replays it, under the container's
-//	                                           environment (stop the shard first)
-//	world replay ./server/game --journal DIR   for a journal `go run ./server/game` wrote: the
-//	                                           shard is built under the environment, as by hand
-//
-// A replay under another configuration or another build replays every tick and verifies none:
-// `world replay` says so, and exits with status 3.
+//	NATS_URL        the project's NATS server (default nats://127.0.0.1:4222, where
+//	                `world start` publishes it)
 package shardlink
 
 import (
@@ -82,7 +63,7 @@ const invalidNATSURL = "<invalid NATS URL>"
 // (which can echo password fragments on malformed URLs) can surface in logs or error text.
 var errInvalidNATSURL = errors.New("invalid NATS URL")
 
-// Project resolves the address namespace shared by the systems and the link.
+// Project resolves the address namespace shared by the game logic and the link.
 func Project() string {
 	if project := os.Getenv("WORLD_PROJECT"); project != "" {
 		return project
@@ -91,12 +72,10 @@ func Project() string {
 	return DefaultProject
 }
 
-// Configure attaches the link after the generated definition supplies its
-// protocol. The journal records the same configuration as the systems.
-func Configure(shard, project string, config []byte) func(*server.Options) {
+// Configure attaches the link after the generated definition supplies its protocol.
+func Configure(shard, project string) func(*server.Options) {
 	return func(opts *server.Options) {
 		opts.Project = project
-		opts.ModuleConfig = config
 
 		if opts.ShardID == "" {
 			opts.ShardID = shard
@@ -128,12 +107,10 @@ func configureLogger(existing zerolog.Logger) zerolog.Logger {
 // built with its wire lock, codecs and tick rate, and sets what the link needs of the host, as
 // package intershard's documentation shows:
 //
-//   - The outbox limits. A message is measured as the link publishes it (intershard.Sizer), and the
-//     largest the shard may post is the broker's default max_payload, unless
-//     WORLD_OUTBOX_MESSAGE_BYTES says otherwise. Post.To then refuses a message the broker
-//     would refuse, and the systems see it in the tick that posts it, where it would otherwise
-//     park its destination. The limits are part of the journal's config hash, so every mode of
-//     the binary needs them, including replay. Configure sets them before server.Main.
+//   - The outbox message size cap: intershard.MaxMessageBytes(intershard.DefaultMaxPayload),
+//     unless WORLD_OUTBOX_MESSAGE_BYTES says otherwise. PostDurable then refuses a message the
+//     broker would refuse in the tick that posts it, where it would otherwise park its
+//     destination.
 //   - The link's metrics, on the host's meter provider: Options.MeterProvider, or else the
 //     process's global one, which server.Run installs.
 //
@@ -141,9 +118,8 @@ func configureLogger(existing zerolog.Logger) zerolog.Logger {
 func Attach(opts *server.Options, url string, log zerolog.Logger) {
 	addr := world.ShardAddress(opts.Project, opts.ShardID)
 
-	opts.Outbox.Size = intershard.Sizer(addr, opts.Lock, opts.Codecs...)
 	if opts.Outbox.MessageBytes == 0 {
-		opts.Outbox.MessageBytes = intershard.DefaultMaxPayload
+		opts.Outbox.MessageBytes = intershard.MaxMessageBytes(intershard.DefaultMaxPayload)
 	}
 
 	provider := opts.MeterProvider
@@ -156,6 +132,7 @@ func Attach(opts *server.Options, url string, log zerolog.Logger) {
 		URL:      url,
 		Lock:     opts.Lock,
 		Codecs:   opts.Codecs,
+		Catalog:  opts.Catalog,
 		TickRate: opts.TickRate,
 		Meter:    provider.Meter(intershard.MeterName),
 		Log:      log,
@@ -172,6 +149,8 @@ type Options struct {
 	// message bodies are encoded and decoded with them.
 	Lock   string
 	Codecs []wire.Generated
+	// Catalog, when set, is used directly instead of binding Lock and Codecs (for tests).
+	Catalog *wire.Catalog
 	// TickRate is the shard's tick rate. Zero means world.DefaultTickRate.
 	TickRate int
 	// Meter receives the link's metrics. Nil means the process's global meter provider's.
@@ -200,10 +179,27 @@ func New(opts Options) *Link {
 
 // Recovered implements server.Link: it binds the wire catalog to the recovered shard, starts
 // connecting to the broker, and starts the inter-shard link.
-func (l *Link) Recovered(shard *world.World, history uint64, durable world.TickNum) error {
-	catalog, err := wire.BindText(shard.Schema(), l.opts.Lock, l.opts.Codecs...)
-	if err != nil {
-		return fmt.Errorf("shardlink: bind the wire catalog: %w", err)
+func (l *Link) Recovered(shard *world.World, history uint64, durable world.TickNum, poisoned []string) error {
+	catalog := l.opts.Catalog
+	if catalog == nil {
+		view := shard.View()
+		snaps := make([]string, view.Customs())
+
+		for i := range snaps {
+			snaps[i] = view.Custom(i).Name()
+		}
+
+		var err error
+
+		catalog, err = wire.BindText(
+			shard.Schema(),
+			l.opts.Lock,
+			wire.WithCodecs(l.opts.Codecs...),
+			wire.WithSnapshotters(snaps...),
+		)
+		if err != nil {
+			return fmt.Errorf("shardlink: bind the wire catalog: %w", err)
+		}
 	}
 
 	rawURL := l.opts.URL
@@ -235,7 +231,7 @@ func (l *Link) Recovered(shard *world.World, history uint64, durable world.TickN
 		return fmt.Errorf("shardlink: build the link of %s: %w", l.opts.Address, err)
 	}
 
-	if err := inner.Recovered(shard, history, durable); err != nil {
+	if err := inner.Recovered(shard, history, durable, poisoned); err != nil {
 		conn.Close()
 
 		return fmt.Errorf("shardlink: start the link of %s: %w", l.opts.Address, err)
@@ -257,20 +253,23 @@ func (l *Link) innerLink() *intershard.Link {
 }
 
 // Admit implements server.Link.
-func (l *Link) Admit(dst []world.Input) []world.Input {
+func (l *Link) Admit(dst []world.InputItem) ([]world.InputItem, []string) {
 	inner := l.innerLink()
 	if inner == nil {
-		return dst
+		return dst, nil
 	}
 
 	return inner.Admit(dst)
 }
 
 // Committed implements server.Link.
-func (l *Link) Committed(res *world.TickResult, replies []world.Reply) {
-	if inner := l.innerLink(); inner != nil {
-		inner.Committed(res, replies)
+func (l *Link) Committed(res *world.TickResult, replies []world.Reply) []world.OutboxID {
+	inner := l.innerLink()
+	if inner == nil {
+		return nil
 	}
+
+	return inner.Committed(res, replies)
 }
 
 // Durable implements server.Link.
@@ -278,6 +277,20 @@ func (l *Link) Durable(through world.TickNum) {
 	if inner := l.innerLink(); inner != nil {
 		inner.Durable(through)
 	}
+}
+
+// Flush implements server.Link.
+func (l *Link) Flush(ctx context.Context) error {
+	inner := l.innerLink()
+	if inner == nil {
+		return nil
+	}
+
+	if err := inner.Flush(ctx); err != nil {
+		return fmt.Errorf("shardlink: flush the link of %s: %w", l.opts.Address, err)
+	}
+
+	return nil
 }
 
 // Close implements server.Link: it stops the inter-shard link and then closes the connection. A link that

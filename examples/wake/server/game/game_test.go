@@ -11,145 +11,175 @@ import (
 	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
-func players(t *testing.T) (*worldtest.Harness, world.Identity, world.Identity) {
+func players(t *testing.T) (*worldtest.W, world.Identity, world.Identity) {
 	t.Helper()
-	w := worldtest.New(t, game.Definition())
-	a, b := w.Player("a"), w.Player("b")
-	worldtest.SendSignal(w, session.Connected{Identity: a})
-	worldtest.SendSignal(w, session.Connected{Identity: b})
+
+	w := worldtest.New(t, world.MakeFactory(game.New), worldtest.WithConnectInputs(
+		func(id world.Identity) any { return session.Connected{Identity: id} },
+		func(id world.Identity) any { return session.Disconnected{Identity: id} },
+	))
+	a, b := w.Connect("a"), w.Connect("b")
 	first, second := w.Send(a, game.Join{}), w.Send(b, game.Join{})
 	w.Tick()
-	require.NoError(t, first.Err())
-	require.NoError(t, second.Err())
+	require.True(t, first.Reply().OK())
+	require.True(t, second.Reply().OK())
 
 	return w, a, b
 }
 
 func TestTwoPlayersCanOnlyCollectOneGateOnce(t *testing.T) {
 	t.Parallel()
+
 	w, a, b := players(t)
+	g := worldtest.Game[*game.Game](w)
 
-	roster := worldtest.GetSingleton[session.Roster](w)
 	for gate := range uint32(8) {
-		course := worldtest.GetSingleton[game.Course](w)
+		course := g.Route.Get()
 
-		for _, id := range []world.Identity{a, b} {
-			e := roster.Entity(id)
-			boat, ok := worldtest.Get[game.Skiff](w, e)
-			require.True(t, ok)
+		w.Do(func(*world.Context) {
+			for _, id := range []world.Identity{a, b} {
+				e := g.Roster.Entity(id)
+				boat, ok := g.Boats.Get(e)
+				require.True(t, ok)
 
-			boat.X, boat.Z = course.X, course.Z
-			worldtest.Set(w, e, boat)
-		}
+				boat.X, boat.Z = course.X, course.Z
+				g.Boats.Set(e, boat)
+			}
+		})
 
 		cmd := game.Collect{Round: course.Round, Gate: gate, Viewed: w.TickNum()}
 		first, second := w.Send(a, cmd), w.Send(b, cmd)
 		w.Tick()
-		require.NotEqual(t, first.Err() == nil, second.Err() == nil)
+		require.NotEqual(t, first.Reply().OK(), second.Reply().OK())
 		require.Len(t, worldtest.Events[game.Pickup](w), 1)
-		require.Equal(t, gate+1, worldtest.GetSingleton[game.Course](w).Reached)
+		require.Equal(t, gate+1, g.Route.Get().Reached)
 	}
 
-	require.Equal(t, []game.Finish{{Order: 2, Win: true}}, worldtest.Events[game.Finish](w))
-	require.NoError(t, w.SendAndTick(a, game.Again{Round: 1}))
-	require.Equal(t, uint32(2), worldtest.GetSingleton[game.Course](w).Round)
-	require.Error(t, w.SendAndTick(b, game.Drive{Round: 1, First: 1, Steps: world.ListOf(game.Steering{X: 100})}))
+	require.Equal(t, []game.Finish{{Win: true}}, worldtest.Events[game.Finish](w))
+	require.True(t, w.SendAndTick(a, game.Again{Round: 1}).OK())
+	require.Equal(t, uint32(2), g.Route.Get().Round)
+	require.Equal(t, world.CodeRejected, w.SendAndTick(b, game.Drive{
+		Round: 1, First: 1, Steps: []game.Steering{{X: 100}},
+	}).Code)
 }
 
 func TestGateCanBeCollectedAtItsDisplayedPositionAfterRecovery(t *testing.T) {
 	t.Parallel()
-	w, a, _ := players(t)
-	e := worldtest.GetSingleton[session.Roster](w).Entity(a)
-	course := worldtest.GetSingleton[game.Course](w)
-	boat, ok := worldtest.Get[game.Skiff](w, e)
-	require.True(t, ok)
 
-	boat.X, boat.Z = course.X-170, course.Z
-	worldtest.Set(w, e, boat)
+	w, a, _ := players(t)
+	g := worldtest.Game[*game.Game](w)
+	e := g.Roster.Entity(a)
+	course := g.Route.Get()
+
+	w.Do(func(*world.Context) {
+		boat, ok := g.Boats.Get(e)
+		require.True(t, ok)
+
+		boat.X, boat.Z = course.X-170, course.Z
+		g.Boats.Set(e, boat)
+	})
+
 	displayed := game.Collect{Round: course.Round, Viewed: w.TickNum()}
 	w.TickN(6)
-	checkpoint := w.Checkpoint()
-	require.Error(t, w.SendAndTick(a, game.Collect{Round: course.Round, Viewed: w.TickNum()}))
-	w.Restore(checkpoint)
-	require.NoError(t, w.SendAndTick(a, displayed))
-	expected := w.Digest()
-	w.Restore(checkpoint)
-	require.NoError(t, w.SendAndTick(a, displayed))
-	require.Equal(t, expected, w.Digest())
-	w.Restore(checkpoint)
+
+	snap := w.Snapshot()
+	require.Equal(t, world.CodeRejected, w.SendAndTick(a, game.Collect{Round: course.Round, Viewed: w.TickNum()}).Code)
+
+	require.NoError(t, w.RestoreFrom(snap))
+	w.Connect("a")
+	require.True(t, w.SendAndTick(a, displayed).OK())
+
+	expected := w.SnapshotHash()
+
+	require.NoError(t, w.RestoreFrom(snap))
+	w.Connect("a")
+	require.True(t, w.SendAndTick(a, displayed).OK())
+	require.Equal(t, expected, w.SnapshotHash())
+
+	require.NoError(t, w.RestoreFrom(snap))
 	w.TickN(2)
-	require.Error(t, w.SendAndTick(a, displayed))
+	w.Connect("a")
+	require.Equal(t, world.CodeRejected, w.SendAndTick(a, displayed).Code)
 }
 
 func TestMotionCannotCrossTheCourseBoundaryOrResumeAsAnotherPlayer(t *testing.T) {
 	t.Parallel()
-	w, a, b := players(t)
-	roster := worldtest.GetSingleton[session.Roster](w)
 
-	e := roster.Entity(a)
+	w, a, b := players(t)
+	g := worldtest.Game[*game.Game](w)
+	e := g.Roster.Entity(a)
+
 	for i := uint32(1); i <= 105; i++ {
-		err := w.SendAndTick(
-			a,
-			game.Drive{Round: 1, First: i, Steps: world.ListOf(game.Steering{X: 100, Boost: i < 20})},
-		)
-		require.NoError(t, err)
+		reply := w.SendAndTick(a, game.Drive{
+			Round: 1, First: i, Steps: []game.Steering{{X: 100, Boost: i < 20}},
+		})
+		require.True(t, reply.OK())
 	}
 
-	boat, ok := worldtest.Get[game.Skiff](w, e)
+	boat, ok := g.Boats.Get(e)
 	require.True(t, ok)
 	require.Positive(t, boat.X)
 	require.LessOrEqual(t, boat.X, int32(1240))
 
-	helm, _ := worldtest.Get[game.Helm](w, e)
+	helm, _ := g.Helms.Get(e)
 	require.Equal(t, uint32(105), helm.Cursor.Through)
 
-	other, _ := worldtest.Get[game.Helm](w, roster.Entity(b))
+	other, _ := g.Helms.Get(g.Roster.Entity(b))
 	require.Zero(t, other.Cursor.Through)
-	worldtest.SendSignal(w, session.Disconnected{Identity: a})
+
+	w.Disconnect(a)
 	w.Tick()
-	require.Error(t, w.SendAndTick(a, game.Drive{Round: 1, First: 106, Steps: world.ListOf(game.Steering{})}))
-	worldtest.SendSignal(w, session.Connected{Identity: a})
+	require.Equal(t, world.CodeRejected, w.SendAndTick(a, game.Drive{
+		Round: 1, First: 106, Steps: []game.Steering{{}},
+	}).Code)
+
+	w.Connect("a")
 	w.Tick()
-	require.Equal(t, e, worldtest.GetSingleton[session.Roster](w).Entity(a))
-	require.NoError(t, w.SendAndTick(a, game.Join{}))
-	resumed, _ := worldtest.Get[game.Skiff](w, e)
+	require.Equal(t, e, g.Roster.Entity(a))
+	require.True(t, w.SendAndTick(a, game.Join{}).OK())
+
+	resumed, _ := g.Boats.Get(e)
 	require.Equal(t, boat, resumed)
 }
 
 func TestTimeoutAndConcurrentRestartAdvanceTheWholeCrewOnce(t *testing.T) {
 	t.Parallel()
+
 	w, a, b := players(t)
-	e := worldtest.GetSingleton[session.Roster](w).Entity(a)
-	first := worldtest.GetSingleton[game.Course](w)
-	require.NoError(t, w.SendAndTick(a, game.Drive{
-		Round: first.Round, First: 1, Steps: world.ListOf(game.Steering{X: 100, Boost: true}),
-	}))
+	g := worldtest.Game[*game.Game](w)
+	e := g.Roster.Entity(a)
+	first := g.Route.Get()
+
+	require.True(t, w.SendAndTick(a, game.Drive{
+		Round: first.Round, First: 1, Steps: []game.Steering{{X: 100, Boost: true}},
+	}).OK())
 
 	for w.TickNum() < first.Deadline {
 		w.Tick()
 	}
 
-	require.Equal(t, []game.Finish{{Order: 2}}, worldtest.Events[game.Finish](w))
-	require.Equal(t, first.Deadline, worldtest.GetSingleton[game.Course](w).Finished)
+	require.Equal(t, []game.Finish{{}}, worldtest.Events[game.Finish](w))
+	require.Equal(t, first.Deadline, g.Route.Get().Finished)
+
 	restart := game.Again{Round: first.Round}
 	left, right := w.Send(a, restart), w.Send(b, restart)
-	old := w.Send(a, game.Drive{Round: first.Round, First: 2, Steps: world.ListOf(game.Steering{X: 100})})
+	old := w.Send(a, game.Drive{Round: first.Round, First: 2, Steps: []game.Steering{{X: 100}}})
 	w.Tick()
-	require.NotEqual(t, left.Err() == nil, right.Err() == nil)
-	require.Error(t, old.Err())
+	require.NotEqual(t, left.Reply().OK(), right.Reply().OK())
+	require.Equal(t, world.CodeRejected, old.Reply().Code)
 
-	second := worldtest.GetSingleton[game.Course](w)
+	second := g.Route.Get()
 	require.Equal(t, first.Round+1, second.Round)
 	require.Zero(t, second.Finished)
 	require.Zero(t, second.Reached)
 	require.Greater(t, second.Deadline, first.Deadline)
 
-	boat, ok := worldtest.Get[game.Skiff](w, e)
+	boat, ok := g.Boats.Get(e)
 	require.True(t, ok)
 	require.Zero(t, boat.VX)
 	require.EqualValues(t, 100, boat.Charge)
 
-	helm, _ := worldtest.Get[game.Helm](w, e)
+	helm, _ := g.Helms.Get(e)
 	require.EqualValues(t, 1, helm.Cursor.Through)
 }
 
@@ -158,16 +188,16 @@ func TestFourSeatsAndRejoinGrace(t *testing.T) {
 
 	w, a, _ := players(t)
 	for _, name := range []string{"c", "d"} {
-		id := w.Player(name)
-		worldtest.SendSignal(w, session.Connected{Identity: id})
-		require.NoError(t, w.SendAndTick(id, game.Join{}))
+		id := w.Connect(name)
+		require.True(t, w.SendAndTick(id, game.Join{}).OK())
 	}
 
-	waiting := w.Player("e")
-	worldtest.SendSignal(w, session.Connected{Identity: waiting})
-	require.Error(t, w.SendAndTick(waiting, game.Join{}))
-	worldtest.SendSignal(w, session.Disconnected{Identity: a})
-	require.Error(t, w.SendAndTick(waiting, game.Join{}))
+	waiting := w.Connect("e")
+	require.Equal(t, world.CodeRejected, w.SendAndTick(waiting, game.Join{}).Code)
+
+	w.Disconnect(a)
+	require.Equal(t, world.CodeRejected, w.SendAndTick(waiting, game.Join{}).Code)
+
 	w.TickN(10 * 20) // The first player's ten-second reservation has expired.
-	require.NoError(t, w.SendAndTick(waiting, game.Join{}))
+	require.True(t, w.SendAndTick(waiting, game.Join{}).OK())
 }

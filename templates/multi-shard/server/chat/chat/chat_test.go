@@ -2,6 +2,7 @@ package chat_test
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -19,46 +20,48 @@ import (
 // project is the project of the test shards.
 const project = "test"
 
-// newWorld returns a test world running the shard's whole manifest. No link carries its messages:
-// a test reads what the shard posted, and sends what the game shard would.
-func newWorld(t *testing.T) *worldtest.Harness {
-	t.Helper()
-
-	return worldtest.New(t, chat.Definition(chat.Config{Project: project}))
+func factory() world.Factory {
+	return func(reg *world.Registry) world.Game {
+		return chat.New(reg, chat.Config{Project: project})
+	}
 }
 
-// lines returns the chat log, oldest line first. The owners are the players who spoke and, for
-// the shard's own lines, the host.
-func lines(w *worldtest.Harness, owners ...world.Identity) []chat.Line {
+// newWorld returns a test world running the chat shard. No link carries its messages:
+// a test reads what the shard posted, and sends what the game shard would.
+func newWorld(t *testing.T, opts ...worldtest.Option) *worldtest.W {
+	t.Helper()
+
+	return worldtest.New(t, factory(), opts...)
+}
+
+// lines returns the chat log, oldest line first.
+func lines(g *chat.Game) []chat.Line {
 	var log []chat.Line
 
-	for _, owner := range append(owners, world.HostIdentity) {
-		for _, e := range w.OwnedBy(owner) {
-			if line, ok := worldtest.Get[chat.Line](w, e); ok {
-				log = append(log, line)
-			}
-		}
+	for _, line := range g.Lines.All() {
+		log = append(log, line)
 	}
 
-	slices.SortFunc(log, func(a, b chat.Line) int { return int(a.Seq) - int(b.Seq) })
+	slices.SortFunc(log, func(a, b chat.Line) int { return cmp.Compare(a.Seq, b.Seq) })
 
 	return log
 }
 
-// TestLockMatchesTheGame is the host's boot check: the types the manifest registers are the ones
+// TestLockMatchesTheGame is the host's boot check: the types the shard registers are the ones
 // world.lock pins, and the generated codecs were generated from that lock. It fails when a
 // type changed and `world gen` was not run.
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.New(chat.Definition(chat.Config{Project: project}))
+	w, err := world.NewDefinition(chat.Definition(chat.Config{Project: project}))
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
 
 	catalog, err := chat.WireCatalog(w.Schema())
 	require.NoError(t, err, "run `world gen ./server/chat/chat` and commit what it writes")
 
-	// The messages between the shards are in the lock under the bridge module's name.
-	_, ok := catalog.ByName("bridge.Said")
+	// The messages between the shards are in the lock under the bridge namespace.
+	_, ok := catalog.ByName(bridge.SaidName)
 	assert.True(t, ok)
 }
 
@@ -66,16 +69,17 @@ func TestSayWritesALineAndTellsTheGame(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	g := worldtest.Game[*chat.Game](w)
 	alice := w.Player("alice")
 
 	said := w.Send(alice, chat.Say{Text: "hello"})
 	w.Tick()
-	require.NoError(t, said.Err())
+	require.True(t, said.Reply().OK())
 
 	// The game shard has not reported alice, so she speaks under her identity.
 	assert.Equal(t,
 		[]chat.Line{{Seq: 1, Author: string(alice), Text: "hello", At: w.TickNum()}},
-		lines(w, alice),
+		lines(g),
 	)
 	assert.Equal(t, []chat.Spoke{{Author: string(alice), Text: "hello"}}, worldtest.Events[chat.Spoke](w))
 
@@ -89,9 +93,9 @@ func TestSayWritesALineAndTellsTheGame(t *testing.T) {
 	long := w.Send(alice, chat.Say{Text: string(make([]byte, chat.MaxText+1))})
 	w.Tick()
 
-	require.Error(t, empty.Err())
-	require.ErrorContains(t, long.Err(), "at most")
-	assert.True(t, world.IsRejection(long.Err()))
+	assert.Equal(t, world.CodeRejected, empty.Reply().Code)
+	assert.Equal(t, world.CodeRejected, long.Reply().Code)
+	assert.Contains(t, long.Reply().Message, "at most")
 	assert.Empty(t, worldtest.Posted[bridge.Said](w), "a rejected command posts nothing")
 }
 
@@ -99,27 +103,27 @@ func TestTheChatHearsWhereAPlayerIs(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	g := worldtest.Game[*chat.Game](w)
 	alice := w.Player("alice")
 
 	// The game shard's message arrives as a command whose sender is that shard.
-	game := bridge.Game(project).Identity()
+	gameShard := bridge.Game(project).Identity()
 
-	joined := w.Send(game, bridge.Moved{Player: alice, Nickname: "Alice", X: 1, Y: 2})
+	joined := w.Send(gameShard, bridge.Moved{Player: alice, Nickname: "Alice", X: 1, Y: 2})
 	w.Tick()
-	require.NoError(t, joined.Err())
+	require.True(t, joined.Reply().OK())
 
-	moved := w.Send(game, bridge.Moved{Player: alice, Nickname: "Alice", X: 3, Y: 4})
+	moved := w.Send(gameShard, bridge.Moved{Player: alice, Nickname: "Alice", X: 3, Y: 4})
 	w.Tick()
-	require.NoError(t, moved.Err())
+	require.True(t, moved.Reply().OK())
 
 	// One member for the player, with the place the game last saw her.
-	members := w.OwnedBy(alice)
-	require.Len(t, members, 1)
-
-	member, _ := worldtest.Get[chat.Member](w, members[0])
+	_, member, ok := g.Members.FirstOwnedBy(alice)
+	require.True(t, ok)
+	assert.Equal(t, 1, g.Members.Len())
 	assert.Equal(t, chat.Member{Nickname: "Alice", X: 3, Y: 4}, member)
 
-	log := lines(w)
+	log := lines(g)
 	require.Len(t, log, 2)
 	assert.Equal(t, chat.Announcer, log[0].Author)
 	assert.Equal(t, "Alice is at (1, 2)", log[0].Text)
@@ -128,12 +132,13 @@ func TestTheChatHearsWhereAPlayerIs(t *testing.T) {
 	// From now on she speaks under the name the game gave her.
 	said := w.Send(alice, chat.Say{Text: "here"})
 	w.Tick()
-	require.NoError(t, said.Err())
+	require.True(t, said.Reply().OK())
 	assert.Equal(t, []chat.Spoke{{Author: "Alice", Text: "here"}}, worldtest.Events[chat.Spoke](w))
 
 	// Only a shard may send it.
 	forged := w.Send(alice, bridge.Moved{Player: alice, Nickname: "Mallory"})
 	w.Tick()
+	assert.Equal(t, world.CodeForbidden, forged.Reply().Code)
 	require.ErrorIs(t, forged.Err(), world.ErrSenderNotAllowed)
 }
 
@@ -141,6 +146,7 @@ func TestTheLogKeepsItsNewestLines(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	g := worldtest.Game[*chat.Game](w)
 	alice := w.Player("alice")
 
 	const extra = 7
@@ -150,30 +156,36 @@ func TestTheLogKeepsItsNewestLines(t *testing.T) {
 		w.Tick()
 	}
 
-	log := lines(w, alice)
+	log := lines(g)
 	require.Len(t, log, chat.MaxLines)
 	assert.Equal(t, uint64(extra+1), log[0].Seq)
 	assert.Equal(t, fmt.Sprintf("line %d", extra+1), log[0].Text)
-	assert.Equal(t, chat.Log{Written: chat.MaxLines + extra}, worldtest.GetSingleton[chat.Log](w))
+	assert.Equal(t, chat.Log{Written: chat.MaxLines + extra}, g.Log.Get())
 }
 
-// TestChatIsDeterministic runs one scripted chat in two worlds and compares their digests after
-// every tick: the property a replay of the shard's journal relies on.
-func TestChatIsDeterministic(t *testing.T) {
+// TestChatRestoresCleanly verifies that snapshotting and restoring at arbitrary ticks produces
+// the exact same state as running straight through.
+func TestChatRestoresCleanly(t *testing.T) {
 	t.Parallel()
 
-	build := func() *worldtest.Harness { return newWorld(t) }
-	game := bridge.Game(project).Identity()
+	gameShard := bridge.Game(project).Identity()
 
-	worldtest.RequireDeterministic(t, 400, build, func(w *worldtest.Harness, tick int) {
+	worldtest.FuzzRestore(t, factory(), 400, func(w *worldtest.W, tick int) {
 		player := w.Player([]string{"alice", "bob", "carol"}[tick%3])
 
 		switch {
 		case tick%7 == 0:
-			w.Send(game, bridge.Moved{Player: player, Nickname: "player", X: int32(tick % 17), Y: int32(tick % 13)})
+			w.Send(gameShard, bridge.Moved{
+				Player:   player,
+				Nickname: "player",
+				X:        int32(tick % 17),
+				Y:        int32(tick % 13),
+			})
 		case tick%2 == 0:
 			w.Send(player, chat.Say{Text: fmt.Sprintf("line %d", tick)})
 		}
+
+		w.Tick()
 
 		// Acknowledge what the last tick posted, as a host does once the broker has it.
 		for _, posted := range worldtest.Posted[bridge.Said](w) {
@@ -191,23 +203,24 @@ func TestALineIsWrittenWhenTheGameCannotBeTold(t *testing.T) {
 	var logged bytes.Buffer
 
 	// The outbox holds one message for the game shard, which no broker ever takes.
-	w := worldtest.NewWithOptions(t, world.Options{
+	w := newWorld(t, worldtest.WithOptions(world.Options{
 		Outbox: world.OutboxLimits{Messages: 1},
 		Log:    slog.NewTextHandler(&logged, nil),
-	}, chat.Modules(chat.Config{Project: project})...)
+	}))
+	g := worldtest.Game[*chat.Game](w)
 
 	alice := w.Player("alice")
 
 	first := w.Send(alice, chat.Say{Text: "hello"})
 	w.Tick()
-	require.NoError(t, first.Err())
+	require.True(t, first.Reply().OK())
 	require.Len(t, worldtest.Outbox[bridge.Said](w), 1)
 
 	second := w.Send(alice, chat.Say{Text: "anyone?"})
 	w.Tick()
-	require.NoError(t, second.Err())
+	require.True(t, second.Reply().OK())
 
-	log := lines(w, alice)
+	log := lines(g)
 	require.Len(t, log, 2)
 	assert.Equal(t, "anyone?", log[1].Text)
 

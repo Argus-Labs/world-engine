@@ -5,7 +5,7 @@
 # The revision lines at the end are its history, one for each run of `world gen` that changed it:
 # an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
 # locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
-version 1
+version 3
 epoch 1
 
 command game.AttackPlayer = 1 {
@@ -17,12 +17,12 @@ command game.CreatePlayer = 2 {
   Nickname string = 1
 }
 
-public component game.Gravestone = 3 {
+public table game.Gravestone = 3 {
   Nickname string = 1
   DiedAt uint64 = 2
 }
 
-public component game.Health = 4 {
+public table game.Health = 4 {
   HP sint64 = 1
 }
 
@@ -35,24 +35,20 @@ event game.PlayerDeath = 6 {
   Killer string = 2
 }
 
-public component game.PlayerTag = 7 {
+public table game.PlayerTag = 7 {
   Nickname string = 1
 }
 
-public singleton game.Presence = 8 {
+public var game.Presence = 8 {
   Online uint32 = 1
 }
 
-signal session.Connected = 9 {
+input session.Connected = 9 {
   Identity string = 1
 }
 
-signal session.Disconnected = 10 {
+input session.Disconnected = 10 {
   Identity string = 1
 }
 
-signal session.Started = 11 {
-  StreamEpoch uint64 = 1
-}
-
-revision 808226464060a05242770dd059a7846bcde82cc4043246704b1026f609b01f79 epoch 1 schema 25e69629fd8436495f2b048eee8fd95a8f1d23c7604c355c90eea8d7baceedd6
+revision c9de35a9b6c630816f77888d2d67bd7a05905253f548dfe318ce609840a7cefa epoch 1 schema d0ad4287e346b31d7b50d3c070ded170f7807725e4c4ad8a48fb9207df4b669d

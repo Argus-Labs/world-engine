@@ -2,7 +2,7 @@ import type { ProxyOptions } from "vite";
 
 export function sessionProxy(target: string): Record<string, ProxyOptions> {
   return {
-    "/worldengine.world.v2.SessionService/": {
+    "/worldengine.world.v3.SessionService/": {
       target,
       configure(proxy) {
         // A truncated upstream Subscribe must also end the browser's response.

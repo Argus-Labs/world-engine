@@ -10,7 +10,7 @@ import (
 
 func main() {
 	cfg := chat.Config{Project: shardlink.Project()}
-	link := shardlink.Configure(bridge.ChatShard, cfg.Project, cfg.Encode())
+	link := shardlink.Configure(bridge.ChatShard, cfg.Project)
 
 	world.Main(chat.Definition(cfg, link))
 }

@@ -1,10 +1,10 @@
-// Package bridge holds what the project's two shards say to each other: the message types, the
-// name of the module both declare them in, and the shards' addresses.
+// Package bridge holds what the project's two shards say to each other: the message types, their
+// wire names, and the shards' addresses.
 //
-// A message travels under its wire name, "<module>.<TypeName>", so both shards declare it in a
-// module of the same name: the sender as an outbox, the receiver as a command that accepts
-// shards. Each shard's package has a Bridge function that does so. One shard cannot declare one
-// type as both, so each direction has a type of its own.
+// A message travels under its wire name ("bridge.Moved", "bridge.Said"), so both shards register
+// it under the same name: the sender with world.NewOutbox, the receiver with world.NewCommand
+// accepting world.Shards. One shard cannot register one type as both, so each direction has a
+// type of its own.
 //
 // Keeping the types in one package that both shards import is what keeps the two sides in step.
 // After a change here, run `world gen` for both shards: each pins the messages in its own
@@ -15,9 +15,14 @@ import (
 	"github.com/argus-labs/world-engine/world"
 )
 
-// ModuleName is the name of the module each shard declares the messages in. It prefixes their
-// wire names: "bridge.Moved".
-const ModuleName = "bridge"
+// Namespace prefixes the wire names of every inter-shard message in this package.
+const Namespace = "bridge"
+
+// Wire names of the inter-shard messages exchanged by the two shards.
+const (
+	MovedName = Namespace + ".Moved"
+	SaidName  = Namespace + ".Said"
+)
 
 // The shards of the project, as world.toml names them.
 const (

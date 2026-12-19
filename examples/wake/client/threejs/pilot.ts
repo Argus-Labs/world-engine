@@ -4,7 +4,7 @@ export type Game = Awaited<ReturnType<typeof connect>>;
 export type Skiff = Payloads["game.Skiff"];
 export type Lagoon = Payloads["game.Lagoon"];
 export type Course = Payloads["game.Course"];
-export type Steering = Pick<Payloads["game.Steering"], "X" | "Z" | "Boost">;
+export type Steering = Pick<Payloads["game.Drive"]["Steps"][number], "X" | "Z" | "Boost">;
 
 export function steer(x: number, z: number, boost = false): Steering {
   const scale = 100 / Math.max(1, Math.hypot(x, z));

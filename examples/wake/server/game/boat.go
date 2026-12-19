@@ -1,7 +1,5 @@
 package game
 
-import "github.com/argus-labs/world-engine/world"
-
 // One course definition drives simulation, prediction and the scene.
 type Island struct{ X, Z, Radius int32 }
 type Lagoon struct {
@@ -10,11 +8,14 @@ type Lagoon struct {
 	Islands              [4]Island
 }
 
-type chart struct{ Lagoon world.WriteSingleton[Lagoon] }
-
-func (s chart) Run(world.Tick) {
-	s.Lagoon.Set(Lagoon{HalfWidth: 1240, HalfDepth: 735, Cruise: 23, Boost: 41,
-		Islands: [4]Island{{-680, -90, 219}, {605, 177, 192}, {160, -560, 142}, {-330, 611, 104}}})
+func defaultLagoon() Lagoon {
+	return Lagoon{
+		HalfWidth: 1240,
+		HalfDepth: 735,
+		Cruise:    23,
+		Boost:     41,
+		Islands:   [4]Island{{-680, -90, 219}, {605, 177, 192}, {160, -560, 142}, {-330, 611, 104}},
+	}
 }
 
 // Positions are centimetres and velocity is centimetres per fixed step.

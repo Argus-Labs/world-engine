@@ -7,10 +7,10 @@ syntax = "proto3";
 
 package game;
 
-// Private components and singletons, and the structs only they hold, are left out: no client
-// receives them.
+// Private tables and vars, timers, outboxes, inputs, snapshotters, and the structs only they
+// hold, are left out: no client receives them.
 
-// The component game.Flight, type ID 1.
+// The table game.Flight, type ID 1.
 message Flight {
   sint32 Lane = 1;
   sint32 Target = 2;
@@ -20,7 +20,7 @@ message Flight {
   bool Done = 6;
 }
 
-// The component game.Garden, type ID 2.
+// The table game.Garden, type ID 2.
 message Garden {
   uint32 Bloom = 1;
   uint32 Moves = 2;
@@ -28,8 +28,7 @@ message Garden {
 
 // The event game.Gate, type ID 3.
 message Gate {
-  string Player = 1;
-  bool Caught = 2;
+  bool Caught = 1;
 }
 
 // The command game.Play, type ID 4.
@@ -45,19 +44,4 @@ message Steer {
 // The command game.Tap, type ID 6.
 message Tap {
   uint32 Cell = 1;
-}
-
-// The signal session.Connected, type ID 7.
-message session_Connected {
-  string Identity = 1;
-}
-
-// The signal session.Disconnected, type ID 8.
-message session_Disconnected {
-  string Identity = 1;
-}
-
-// The signal session.Started, type ID 9.
-message session_Started {
-  uint64 StreamEpoch = 1;
 }

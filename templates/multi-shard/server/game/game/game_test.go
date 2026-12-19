@@ -17,59 +17,56 @@ import (
 // project is the project of the test shards.
 const project = "test"
 
-// modules returns the shard's whole manifest.
-func modules() []world.ModuleDef {
-	return game.Modules(game.Config{Project: project})
+func factory() world.Factory {
+	return func(reg *world.Registry) world.Game {
+		return game.New(reg, game.Config{Project: project})
+	}
 }
 
-// newWorld returns a test world running the shard's whole manifest. No link carries its messages:
+// newWorld returns a test world running the game shard. No link carries its messages:
 // a test reads what the shard posted, and sends what the chat shard would.
-func newWorld(t *testing.T) *worldtest.Harness {
+func newWorld(t *testing.T, opts ...worldtest.Option) *worldtest.W {
 	t.Helper()
 
-	return worldtest.New(t, game.Definition(game.Config{Project: project}))
+	return worldtest.New(t, factory(), opts...)
 }
 
 // avatar returns the avatar the identity owns.
-func avatar(t *testing.T, w *worldtest.Harness, id world.Identity) world.Entity {
+func avatar(t *testing.T, g *game.Game, id world.Identity) world.Entity {
 	t.Helper()
 
-	for _, e := range w.OwnedBy(id) {
-		if worldtest.Has[game.Player](w, e) {
-			return e
-		}
-	}
+	e, _, ok := g.Players.FirstOwnedBy(id)
+	require.True(t, ok, "%s has no avatar", id)
 
-	require.FailNow(t, "no avatar", "%s has no avatar", id)
-
-	return 0
+	return e
 }
 
 // join puts a player called Alice in the game.
-func join(t *testing.T, w *worldtest.Harness, id world.Identity) world.Entity {
+func join(t *testing.T, w *worldtest.W, id world.Identity) world.Entity {
 	t.Helper()
 
 	joined := w.Send(id, game.Join{Nickname: "Alice"})
 	w.Tick()
-	require.NoError(t, joined.Err())
+	require.True(t, joined.Reply().OK())
 
-	return avatar(t, w, id)
+	return avatar(t, worldtest.Game[*game.Game](w), id)
 }
 
-// TestLockMatchesTheGame is the host's boot check: the types the manifest registers are the ones
+// TestLockMatchesTheGame is the host's boot check: the types the shard registers are the ones
 // world.lock pins, and the generated codecs were generated from that lock. It fails when a
 // type changed and `world gen` was not run.
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.New(game.Definition(game.Config{Project: project}))
+	w, err := world.NewDefinition(game.Definition(game.Config{Project: project}))
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
 
 	catalog, err := game.WireCatalog(w.Schema())
 	require.NoError(t, err, "run `world gen ./server/game/game` and commit what it writes")
 
-	// The messages between the shards are in the lock under the bridge module's name.
-	_, ok := catalog.ByName("bridge.Moved")
+	// The messages between the shards are in the lock under the bridge namespace.
+	_, ok := catalog.ByName(bridge.MovedName)
 	assert.True(t, ok)
 }
 
@@ -77,18 +74,19 @@ func TestJoinGivesAnAvatarAndTellsTheChat(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	g := worldtest.Game[*game.Game](w)
 	alice := w.Player("alice")
 
 	joined := w.Send(alice, game.Join{Nickname: "Alice", X: 1, Y: 2})
 	w.Tick()
-	require.NoError(t, joined.Err())
+	require.True(t, joined.Reply().OK())
 
-	e := avatar(t, w, alice)
+	e := avatar(t, g, alice)
 
-	position, _ := worldtest.Get[game.Position](w, e)
+	position, _ := g.Position.Get(e)
 	assert.Equal(t, game.Position{X: 1, Y: 2}, position)
 
-	activity, _ := worldtest.Get[game.Activity](w, e)
+	activity, _ := g.Activity.Get(e)
 	assert.Equal(t, game.Activity{Online: true, LastActive: w.TickNum()}, activity)
 
 	assert.Equal(t,
@@ -113,9 +111,9 @@ func TestJoinGivesAnAvatarAndTellsTheChat(t *testing.T) {
 	unnamed := w.Send(w.Player("bob"), game.Join{})
 	w.Tick()
 
-	require.ErrorContains(t, again.Err(), "already")
-	assert.True(t, world.IsRejection(again.Err()))
-	require.Error(t, unnamed.Err())
+	assert.Equal(t, world.CodeRejected, again.Reply().Code)
+	assert.Contains(t, again.Reply().Message, "already")
+	assert.Equal(t, world.CodeRejected, unnamed.Reply().Code)
 	assert.Empty(t, worldtest.Posted[bridge.Moved](w), "a rejected command posts nothing")
 }
 
@@ -123,6 +121,7 @@ func TestMoveTellsTheClientsAndTheChat(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	g := worldtest.Game[*game.Game](w)
 	alice := w.Player("alice")
 	e := join(t, w, alice)
 
@@ -130,10 +129,11 @@ func TestMoveTellsTheClientsAndTheChat(t *testing.T) {
 	stranger := w.Send(w.Player("bob"), game.Move{X: 9, Y: 9})
 	w.Tick()
 
-	require.NoError(t, moved.Err())
-	require.ErrorContains(t, stranger.Err(), "join")
+	require.True(t, moved.Reply().OK())
+	assert.Equal(t, world.CodeRejected, stranger.Reply().Code)
+	assert.Contains(t, stranger.Reply().Message, "join")
 
-	position, _ := worldtest.Get[game.Position](w, e)
+	position, _ := g.Position.Get(e)
 	assert.Equal(t, game.Position{X: 3, Y: 4}, position)
 	assert.Equal(t, []game.PlayerMoved{{Player: alice, X: 3, Y: 4}}, worldtest.Events[game.PlayerMoved](w))
 
@@ -146,26 +146,28 @@ func TestLeaveRemovesTheAvatar(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	g := worldtest.Game[*game.Game](w)
 	alice := w.Player("alice")
 	e := join(t, w, alice)
 
 	left := w.Send(alice, game.Leave{})
 	w.Tick()
-	require.NoError(t, left.Err())
+	require.True(t, left.Reply().OK())
 
-	assert.False(t, w.Alive(e))
+	assert.False(t, g.Players.Has(e))
 	assert.Equal(t, []game.PlayerLeft{{Player: alice}}, worldtest.Events[game.PlayerLeft](w))
 
 	twice := w.Send(alice, game.Leave{})
 	w.Tick()
-	require.Error(t, twice.Err())
+	assert.Equal(t, world.CodeRejected, twice.Reply().Code)
 }
 
 func TestAnIdlePlayerGoesOfflineAndComesBackWithAMove(t *testing.T) {
 	t.Parallel()
 
 	// One tick a second, so that the five minutes are 300 ticks.
-	w := worldtest.NewWithOptions(t, world.Options{TickRate: 1}, modules()...)
+	w := newWorld(t, worldtest.WithOptions(world.Options{TickRate: 1}))
+	g := worldtest.Game[*game.Game](w)
 	alice := w.Player("alice")
 	e := join(t, w, alice)
 	joinedAt := w.TickNum()
@@ -174,12 +176,12 @@ func TestAnIdlePlayerGoesOfflineAndComesBackWithAMove(t *testing.T) {
 
 	w.TickN(idle - 1)
 
-	activity, _ := worldtest.Get[game.Activity](w, e)
+	activity, _ := g.Activity.Get(e)
 	assert.True(t, activity.Online, "one tick short of the limit")
 
 	w.Tick()
 
-	activity, _ = worldtest.Get[game.Activity](w, e)
+	activity, _ = g.Activity.Get(e)
 	assert.Equal(t, game.Activity{Online: false, LastActive: joinedAt}, activity)
 	assert.Equal(t, []game.PlayerLeft{{Player: alice}}, worldtest.Events[game.PlayerLeft](w))
 
@@ -189,9 +191,9 @@ func TestAnIdlePlayerGoesOfflineAndComesBackWithAMove(t *testing.T) {
 
 	back := w.Send(alice, game.Move{X: 5, Y: 5})
 	w.Tick()
-	require.NoError(t, back.Err())
+	require.True(t, back.Reply().OK())
 
-	activity, _ = worldtest.Get[game.Activity](w, e)
+	activity, _ = g.Activity.Get(e)
 	assert.True(t, activity.Online)
 	assert.Equal(t,
 		[]game.PlayerJoined{{Player: alice, Nickname: "Alice", X: 5, Y: 5}},
@@ -202,46 +204,47 @@ func TestAnIdlePlayerGoesOfflineAndComesBackWithAMove(t *testing.T) {
 func TestWhatAPlayerSaysInChatShowsOverItsAvatar(t *testing.T) {
 	t.Parallel()
 
-	w := worldtest.NewWithOptions(t, world.Options{TickRate: 1}, modules()...)
+	w := newWorld(t, worldtest.WithOptions(world.Options{TickRate: 1}))
+	g := worldtest.Game[*game.Game](w)
 	alice := w.Player("alice")
 	e := join(t, w, alice)
 
 	// The chat shard's message arrives as a command whose sender is that shard.
-	chat := bridge.Chat(project).Identity()
+	chatShard := bridge.Chat(project).Identity()
 
-	heard := w.Send(chat, bridge.Said{Player: alice, Text: "hello"})
-	absent := w.Send(chat, bridge.Said{Player: w.Player("bob"), Text: "anyone?"})
+	heard := w.Send(chatShard, bridge.Said{Player: alice, Text: "hello"})
+	absent := w.Send(chatShard, bridge.Said{Player: w.Player("bob"), Text: "anyone?"})
 	w.Tick()
 
-	require.NoError(t, heard.Err())
-	require.NoError(t, absent.Err(), "a player who chats without an avatar is no error")
+	require.True(t, heard.Reply().OK())
+	require.True(t, absent.Reply().OK(), "a player who chats without an avatar is no error")
 
-	speech, ok := worldtest.Get[game.Speech](w, e)
+	speech, ok := g.Speech.Get(e)
 	require.True(t, ok)
 	assert.Equal(t, "hello", speech.Text)
 
 	// It fades after SpeechLasts.
 	w.TickN(int(game.SpeechLasts.Seconds()) - 1)
-	assert.True(t, worldtest.Has[game.Speech](w, e))
+	assert.True(t, g.Speech.Has(e))
 
 	w.Tick()
-	assert.False(t, worldtest.Has[game.Speech](w, e))
+	assert.False(t, g.Speech.Has(e))
 
 	// Only a shard may send it.
 	forged := w.Send(alice, bridge.Said{Player: alice, Text: "I am the chat"})
 	w.Tick()
+	assert.Equal(t, world.CodeForbidden, forged.Reply().Code)
 	require.ErrorIs(t, forged.Err(), world.ErrSenderNotAllowed)
 }
 
-// TestGameIsDeterministic runs one scripted game in two worlds and compares their digests after
-// every tick: the property a replay of the shard's journal relies on.
-func TestGameIsDeterministic(t *testing.T) {
+// TestGameRestoresCleanly verifies that snapshotting and restoring at arbitrary ticks produces
+// the exact same state as running straight through.
+func TestGameRestoresCleanly(t *testing.T) {
 	t.Parallel()
 
-	build := func() *worldtest.Harness { return newWorld(t) }
-	chat := bridge.Chat(project).Identity()
+	chatShard := bridge.Chat(project).Identity()
 
-	worldtest.RequireDeterministic(t, 400, build, func(w *worldtest.Harness, tick int) {
+	worldtest.FuzzRestore(t, factory(), 400, func(w *worldtest.W, tick int) {
 		player := w.Player([]string{"alice", "bob", "carol"}[tick%3])
 
 		switch {
@@ -250,10 +253,12 @@ func TestGameIsDeterministic(t *testing.T) {
 		case tick%97 == 0:
 			w.Send(player, game.Leave{})
 		case tick%11 == 0:
-			w.Send(chat, bridge.Said{Player: player, Text: "hello"})
+			w.Send(chatShard, bridge.Said{Player: player, Text: "hello"})
 		case tick%5 == 0:
 			w.Send(player, game.Move{X: int32(tick % 17), Y: int32(tick % 13)})
 		}
+
+		w.Tick()
 
 		// Acknowledge what the last tick posted, as a host does once the broker has it.
 		for _, posted := range worldtest.Posted[bridge.Moved](w) {
@@ -271,10 +276,11 @@ func TestAPlayerJoinsAndMovesWhenTheChatCannotBeTold(t *testing.T) {
 	var logged bytes.Buffer
 
 	// The outbox holds one message for the chat shard, which no broker ever takes.
-	w := worldtest.NewWithOptions(t, world.Options{
+	w := newWorld(t, worldtest.WithOptions(world.Options{
 		Outbox: world.OutboxLimits{Messages: 1},
 		Log:    slog.NewTextHandler(&logged, nil),
-	}, modules()...)
+	}))
+	g := worldtest.Game[*game.Game](w)
 
 	alice, bob := w.Player("alice"), w.Player("bob")
 	join(t, w, alice)
@@ -284,12 +290,12 @@ func TestAPlayerJoinsAndMovesWhenTheChatCannotBeTold(t *testing.T) {
 	moved := w.Send(alice, game.Move{X: 3, Y: 4})
 	w.Tick()
 
-	require.NoError(t, joined.Err())
-	require.NoError(t, moved.Err())
+	require.True(t, joined.Reply().OK())
+	require.True(t, moved.Reply().OK())
 
-	position, _ := worldtest.Get[game.Position](w, avatar(t, w, bob))
+	position, _ := g.Position.Get(avatar(t, g, bob))
 	assert.Equal(t, game.Position{X: 5, Y: 6}, position)
-	position, _ = worldtest.Get[game.Position](w, avatar(t, w, alice))
+	position, _ = g.Position.Get(avatar(t, g, alice))
 	assert.Equal(t, game.Position{X: 3, Y: 4}, position)
 
 	assert.Empty(t, worldtest.Posted[bridge.Moved](w), "a refused post is not posted")

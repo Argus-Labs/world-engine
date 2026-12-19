@@ -23,29 +23,31 @@ func WireLock() string {
 
 // WireCatalog binds a world schema to the generated lock and codecs.
 func WireCatalog(schema []world.SchemaEntry) (*wire.Catalog, error) {
-	return wire.BindText(schema, WireLock(), WireCodecs()...)
+	return wire.BindText(schema, WireLock(), wire.WithCodecs(WireCodecs()...))
 }
 
-// Definition binds the game manifest to its generated protocol.
+// Definition binds the game constructor to its generated protocol.
 func Definition(configure ...func(*server.Options)) world.Definition {
-	return server.Define(Modules(), WireLock(), WireCodecs(), configure...)
+	return server.Define(world.MakeFactory(New), WireLock(), WireCodecs(), configure...)
 }
 
-// WireCodecs returns the generated codec of every type this package's modules register. A server
-// passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
+// WireCodecs returns the generated wire codecs for this package.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{
 		wire.GeneratedCodec(0xcfc196711cc03811, wireAppendAgain, wireDecodeAgain, wireEqualAgain),                                              // game.Again
-		wire.GeneratedCodec(0x52d6fda83d9a95aa, wireAppendPhysicsCircleHistory, wireDecodePhysicsCircleHistory, wireEqualPhysicsCircleHistory), // game.CircleHistory
+		wire.GeneratedCodec(0xeb31a892793aa0d8, wireAppendPhysicsCircleHistory, wireDecodePhysicsCircleHistory, wireEqualPhysicsCircleHistory), // game.CircleHistory
 		wire.GeneratedCodec(0x7982fb1b250065e3, wireAppendCollect, wireDecodeCollect, wireEqualCollect),                                        // game.Collect
-		wire.GeneratedCodec(0x42ab6c841746b908, wireAppendCourse, wireDecodeCourse, wireEqualCourse),                                           // game.Course
-		wire.GeneratedCodec(0x17cfe5bc31dd4b0d, wireAppendDrive, wireDecodeDrive, wireEqualDrive),                                              // game.Drive
-		wire.GeneratedCodec(0x95fc6a36a69f2964, wireAppendFinish, wireDecodeFinish, wireEqualFinish),                                           // game.Finish
-		wire.GeneratedCodec(0xe7227e9ed8a4b154, wireAppendHelm, wireDecodeHelm, wireEqualHelm),                                                 // game.Helm
+		wire.GeneratedCodec(0x66345e3ae9a35cfc, wireAppendCourse, wireDecodeCourse, wireEqualCourse),                                           // game.Course
+		wire.GeneratedCodec(0xeac4f3bfcd67191d, wireAppendDrive, wireDecodeDrive, wireEqualDrive),                                              // game.Drive
+		wire.GeneratedCodec(0xa97c98c8b7dce238, wireAppendFinish, wireDecodeFinish, wireEqualFinish),                                           // game.Finish
+		wire.GeneratedCodec(0x7443a0904651dc31, wireAppendHelm, wireDecodeHelm, wireEqualHelm),                                                 // game.Helm
 		wire.GeneratedCodec(0x2d805048549f4842, wireAppendJoin, wireDecodeJoin, wireEqualJoin),                                                 // game.Join
-		wire.GeneratedCodec(0x95bdc6aeca308795, wireAppendLagoon, wireDecodeLagoon, wireEqualLagoon),                                           // game.Lagoon
-		wire.GeneratedCodec(0x087e6d0d12ab4b37, wireAppendPickup, wireDecodePickup, wireEqualPickup),                                           // game.Pickup
-		wire.GeneratedCodec(0x1a56a0228fa2bce8, wireAppendSkiff, wireDecodeSkiff, wireEqualSkiff),                                              // game.Skiff
+		wire.GeneratedCodec(0x9fddb0893c54f04a, wireAppendLagoon, wireDecodeLagoon, wireEqualLagoon),                                           // game.Lagoon
+		wire.GeneratedCodec(0xedee1162875e26df, wireAppendPickup, wireDecodePickup, wireEqualPickup),                                           // game.Pickup
+		wire.GeneratedCodec(0x7bd261bf18fad8ee, wireAppendSkiff, wireDecodeSkiff, wireEqualSkiff),                                              // game.Skiff
+		wire.GeneratedCodec(0xa11c5d15299be88c, wireAppendSessionConnected, wireDecodeSessionConnected, wireEqualSessionConnected),             // session.Connected
+		wire.GeneratedCodec(0xaf2e8cc368d30f30, wireAppendSessionDisconnected, wireDecodeSessionDisconnected, wireEqualSessionDisconnected),    // session.Disconnected
+		wire.GeneratedCodec(0xe39aaf7631e81f06, wireAppendSessionRosterState, wireDecodeSessionRosterState, wireEqualSessionRosterState),       // session.Roster
 	}
 }
 
@@ -78,14 +80,13 @@ func wireAppendCourse(b []byte, v *Course) []byte {
 func wireAppendDrive(b []byte, v *Drive) []byte {
 	b = wire.AppendUint(b, 1, v.Round)
 	b = wire.AppendUint(b, 2, v.First)
-	b = wireFieldListOfSteering(b, 3, &v.Steps)
+	b = wireFieldListOfSteering(b, 3, v.Steps)
 
 	return b
 }
 
 func wireAppendFinish(b []byte, v *Finish) []byte {
-	b = wire.AppendUint(b, 1, v.Order)
-	b = wire.AppendBool(b, 2, v.Win)
+	b = wire.AppendBool(b, 1, v.Win)
 
 	return b
 }
@@ -148,11 +149,22 @@ func wireAppendPhysicsVec2(b []byte, v *physics.Vec2) []byte {
 }
 
 func wireAppendPickup(b []byte, v *Pickup) []byte {
-	b = wire.AppendUint(b, 1, v.Order)
-	b = wire.AppendUint(b, 2, v.Seat)
-	b = wire.AppendUint(b, 3, v.Gate)
-	b = wire.AppendSint(b, 4, v.X)
-	b = wire.AppendSint(b, 5, v.Z)
+	b = wire.AppendUint(b, 1, v.Seat)
+	b = wire.AppendUint(b, 2, v.Gate)
+	b = wire.AppendSint(b, 3, v.X)
+	b = wire.AppendSint(b, 4, v.Z)
+
+	return b
+}
+
+func wireAppendSessionConnected(b []byte, v *session.Connected) []byte {
+	b = wire.AppendString(b, 1, v.Identity)
+
+	return b
+}
+
+func wireAppendSessionDisconnected(b []byte, v *session.Disconnected) []byte {
+	b = wire.AppendString(b, 1, v.Identity)
 
 	return b
 }
@@ -161,6 +173,13 @@ func wireAppendSessionInputCursor(b []byte, v *session.InputCursor) []byte {
 	b = wire.AppendUint(b, 1, v.Through)
 	b = wire.AppendUint(b, 2, v.Available)
 	b = wire.AppendUint(b, 3, v.Refilled)
+
+	return b
+}
+
+func wireAppendSessionRosterState(b []byte, v *session.RosterState) []byte {
+	b = wireFieldMapOfWorldIdentityToEntity(b, 1, v.Members)
+	b = wireFieldMapOfWorldIdentityToWorldTickNum(b, 2, v.AwayUntil)
 
 	return b
 }
@@ -236,8 +255,6 @@ func wireDecodeCourse(r *wire.Reader, v *Course) {
 }
 
 func wireDecodeDrive(r *wire.Reader, v *Drive) {
-	var items3 []Steering
-
 	for r.Next() {
 		switch r.Num() {
 		case 1:
@@ -245,14 +262,10 @@ func wireDecodeDrive(r *wire.Reader, v *Drive) {
 		case 2:
 			v.First = wire.ReadUint[uint32](r)
 		case 3:
-			items3 = wireReadListOfSteering(r, items3)
+			v.Steps = wireReadListOfSteering(r, v.Steps)
 		default:
 			r.Skip()
 		}
-	}
-
-	if len(items3) > 0 && r.Err() == nil {
-		v.Steps.Append(items3...)
 	}
 }
 
@@ -260,8 +273,6 @@ func wireDecodeFinish(r *wire.Reader, v *Finish) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Order = wire.ReadUint[uint32](r)
-		case 2:
 			v.Win = wire.ReadBool[bool](r)
 		default:
 			r.Skip()
@@ -375,15 +386,35 @@ func wireDecodePickup(r *wire.Reader, v *Pickup) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Order = wire.ReadUint[uint32](r)
-		case 2:
 			v.Seat = wire.ReadUint[uint32](r)
-		case 3:
+		case 2:
 			v.Gate = wire.ReadUint[uint32](r)
-		case 4:
+		case 3:
 			v.X = wire.ReadSint[int32](r)
-		case 5:
+		case 4:
 			v.Z = wire.ReadSint[int32](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeSessionConnected(r *wire.Reader, v *session.Connected) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Identity = wire.ReadString[world.Identity](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeSessionDisconnected(r *wire.Reader, v *session.Disconnected) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Identity = wire.ReadString[world.Identity](r)
 		default:
 			r.Skip()
 		}
@@ -403,6 +434,21 @@ func wireDecodeSessionInputCursor(r *wire.Reader, v *session.InputCursor) {
 			r.Skip()
 		}
 	}
+}
+
+func wireDecodeSessionRosterState(r *wire.Reader, v *session.RosterState) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			wireReadMapOfWorldIdentityToEntity(r, &v.Members)
+		case 2:
+			wireReadMapOfWorldIdentityToWorldTickNum(r, &v.AwayUntil)
+		default:
+			r.Skip()
+		}
+	}
+
+	wireFillMapsSessionRosterState(v)
 }
 
 func wireDecodeSkiff(r *wire.Reader, v *Skiff) {
@@ -470,7 +516,7 @@ func wireEqualCourse(a, b *Course) bool {
 func wireEqualDrive(a, b *Drive) bool {
 	return a.Round == b.Round &&
 		a.First == b.First &&
-		a.Steps.EqualFunc(b.Steps, wireSameSteering)
+		wireEqualListOfSteering(&a.Steps, &b.Steps)
 }
 
 func wireEqualFinish(a, b *Finish) bool {
@@ -487,6 +533,53 @@ func wireEqualJoin(a, b *Join) bool {
 
 func wireEqualLagoon(a, b *Lagoon) bool {
 	return *a == *b
+}
+
+func wireEqualListOfSteering(a, b *[]Steering) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfWorldIdentityToEntity(a, b *map[world.Identity]world.Entity) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfWorldIdentityToWorldTickNum(a, b *map[world.Identity]world.TickNum) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
 }
 
 func wireEqualPhysicsCircleHistory(a, b *physics.CircleHistory) bool {
@@ -506,6 +599,19 @@ func wireEqualPhysicsVec2(a, b *physics.Vec2) bool {
 
 func wireEqualPickup(a, b *Pickup) bool {
 	return *a == *b
+}
+
+func wireEqualSessionConnected(a, b *session.Connected) bool {
+	return *a == *b
+}
+
+func wireEqualSessionDisconnected(a, b *session.Disconnected) bool {
+	return *a == *b
+}
+
+func wireEqualSessionRosterState(a, b *session.RosterState) bool {
+	return wireEqualMapOfWorldIdentityToEntity(&a.Members, &b.Members) &&
+		wireEqualMapOfWorldIdentityToWorldTickNum(&a.AwayUntil, &b.AwayUntil)
 }
 
 func wireEqualSkiff(a, b *Skiff) bool {
@@ -540,16 +646,61 @@ func wireFieldArray4OfIsland(b []byte, num uint32, v *[4]Island) []byte {
 	return wire.EndArray(b, num, first, len(v))
 }
 
-func wireFieldListOfSteering(b []byte, num uint32, v *world.List[Steering]) []byte {
+func wireFieldListOfSteering(b []byte, num uint32, v []Steering) []byte {
 	var s0 int
 
-	for e := range v.Values() {
+	for i := range v {
 		b, s0 = wire.BeginMessage(b, num)
-		b = wireAppendSteering(b, &e)
+		b = wireAppendSteering(b, &v[i])
 		b = wire.EndMessage(b, s0)
 	}
 
 	return b
+}
+
+func wireFieldMapOfWorldIdentityToEntity(b []byte, num uint32, v map[world.Identity]world.Entity) []byte {
+	var s0 int
+
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
+		b, s0 = wire.BeginMessage(b, num)
+		b = wire.PutString(b, 1, k)
+		b = wire.PutFixed64(b, 2, e)
+		b = wire.EndMessage(b, s0)
+	}
+
+	return b
+}
+
+func wireFieldMapOfWorldIdentityToWorldTickNum(b []byte, num uint32, v map[world.Identity]world.TickNum) []byte {
+	var s0 int
+
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
+		b, s0 = wire.BeginMessage(b, num)
+		b = wire.PutString(b, 1, k)
+		b = wire.PutUint(b, 2, e)
+		b = wire.EndMessage(b, s0)
+	}
+
+	return b
+}
+
+func wireFillMapsSessionRosterState(v *session.RosterState) {
+	if v.Members == nil {
+		v.Members = make(map[world.Identity]world.Entity)
+	}
+	if v.AwayUntil == nil {
+		v.AwayUntil = make(map[world.Identity]world.TickNum)
+	}
 }
 
 func wireReadArray32OfPhysicsCirclePose(r *wire.Reader, v *[32]physics.CirclePose, n int) int {
@@ -592,6 +743,66 @@ func wireReadListOfSteering(r *wire.Reader, items []Steering) []Steering {
 	return append(items, e)
 }
 
-func wireSameSteering(x, y Steering) bool {
-	return x == y
+func wireReadMapOfWorldIdentityToEntity(r *wire.Reader, v *map[world.Identity]world.Entity) {
+	entry := r.Message()
+
+	var (
+		k world.Identity
+		e world.Entity
+	)
+
+	for entry.Next() {
+		switch entry.Num() {
+		case 1:
+			k = wire.ReadString[world.Identity](&entry)
+		case 2:
+			e = wire.ReadFixed64[world.Entity](&entry)
+		default:
+			entry.Skip()
+		}
+	}
+
+	r.Fail(entry.Err())
+
+	if r.Err() != nil {
+		return
+	}
+
+	if *v == nil {
+		*v = make(map[world.Identity]world.Entity)
+	}
+
+	(*v)[k] = e
+}
+
+func wireReadMapOfWorldIdentityToWorldTickNum(r *wire.Reader, v *map[world.Identity]world.TickNum) {
+	entry := r.Message()
+
+	var (
+		k world.Identity
+		e world.TickNum
+	)
+
+	for entry.Next() {
+		switch entry.Num() {
+		case 1:
+			k = wire.ReadString[world.Identity](&entry)
+		case 2:
+			e = wire.ReadUint[world.TickNum](&entry)
+		default:
+			entry.Skip()
+		}
+	}
+
+	r.Fail(entry.Err())
+
+	if r.Err() != nil {
+		return
+	}
+
+	if *v == nil {
+		*v = make(map[world.Identity]world.TickNum)
+	}
+
+	(*v)[k] = e
 }

@@ -15,7 +15,6 @@ export type Payloads = {
     "Moves": number;
   };
   "game.Gate": Message<"game.Gate"> & {
-    "Player": string;
     "Caught": boolean;
   };
   "game.Play": Message<"game.Play"> & {
@@ -27,15 +26,6 @@ export type Payloads = {
   "game.Tap": Message<"game.Tap"> & {
     "Cell": number;
   };
-  "game.session_Connected": Message<"game.session_Connected"> & {
-    "Identity": string;
-  };
-  "game.session_Disconnected": Message<"game.session_Disconnected"> & {
-    "Identity": string;
-  };
-  "game.session_Started": Message<"game.session_Started"> & {
-    "StreamEpoch": bigint;
-  };
 };
 
 export const project = { shardId: "game", gameId: "examples/arcade", authUrl: "" };
@@ -43,8 +33,8 @@ export const project = { shardId: "game", gameId: "examples/arcade", authUrl: ""
 export function connect(options: ConnectOptions) {
   return openShard(options, {
     protocolEpoch: 1,
-    schemaHash: "4qgggHYzoS0D1KmcWLDqtGtKooYNzvdL8hEeBKUh+lA=",
-    descriptor: "CgpnYW1lLnByb3RvEgRnYW1lIpIBCgZGbGlnaHQSEgoETGFuZRgBIAEoEVIETGFuZRIWCgZUYXJnZXQYAiABKBFSBlRhcmdldBIaCghQcm9ncmVzcxgDIAEoDVIIUHJvZ3Jlc3MSFAoFU2NvcmUYBCABKA1SBVNjb3JlEhYKBk1pc3NlcxgFIAEoDVIGTWlzc2VzEhIKBERvbmUYBiABKAhSBERvbmUiNAoGR2FyZGVuEhQKBUJsb29tGAEgASgNUgVCbG9vbRIUCgVNb3ZlcxgCIAEoDVIFTW92ZXMiNgoER2F0ZRIWCgZQbGF5ZXIYASABKAlSBlBsYXllchIWCgZDYXVnaHQYAiABKAhSBkNhdWdodCIeCgRQbGF5EhYKBlB1enpsZRgBIAEoCFIGUHV6emxlIiUKBVN0ZWVyEhwKCURpcmVjdGlvbhgBIAEoEVIJRGlyZWN0aW9uIhkKA1RhcBISCgRDZWxsGAEgASgNUgRDZWxsIi8KEXNlc3Npb25fQ29ubmVjdGVkEhoKCElkZW50aXR5GAEgASgJUghJZGVudGl0eSIyChRzZXNzaW9uX0Rpc2Nvbm5lY3RlZBIaCghJZGVudGl0eRgBIAEoCVIISWRlbnRpdHkiMwoPc2Vzc2lvbl9TdGFydGVkEiAKC1N0cmVhbUVwb2NoGAEgASgEUgtTdHJlYW1FcG9jaGIGcHJvdG8z",
+    schemaHash: "XFqzeXvn8UJB0mJ5CC6zldBovTRYHAMj7uYV8+UZAMM=",
+    descriptor: "CgpnYW1lLnByb3RvEgRnYW1lIpIBCgZGbGlnaHQSEgoETGFuZRgBIAEoEVIETGFuZRIWCgZUYXJnZXQYAiABKBFSBlRhcmdldBIaCghQcm9ncmVzcxgDIAEoDVIIUHJvZ3Jlc3MSFAoFU2NvcmUYBCABKA1SBVNjb3JlEhYKBk1pc3NlcxgFIAEoDVIGTWlzc2VzEhIKBERvbmUYBiABKAhSBERvbmUiNAoGR2FyZGVuEhQKBUJsb29tGAEgASgNUgVCbG9vbRIUCgVNb3ZlcxgCIAEoDVIFTW92ZXMiHgoER2F0ZRIWCgZDYXVnaHQYASABKAhSBkNhdWdodCIeCgRQbGF5EhYKBlB1enpsZRgBIAEoCFIGUHV6emxlIiUKBVN0ZWVyEhwKCURpcmVjdGlvbhgBIAEoEVIJRGlyZWN0aW9uIhkKA1RhcBISCgRDZWxsGAEgASgNUgRDZWxsYgZwcm90bzM=",
   }, (s) => ({
     tables: {
       ["Flight"]: s.table<Payloads["game.Flight"]>(1, 0),

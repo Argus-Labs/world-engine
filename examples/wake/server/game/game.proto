@@ -7,8 +7,8 @@ syntax = "proto3";
 
 package game;
 
-// Private components and singletons, and the structs only they hold, are left out: no client
-// receives them.
+// Private tables and vars, timers, outboxes, inputs, snapshotters, and the structs only they
+// hold, are left out: no client receives them.
 
 // The command game.Again, type ID 1.
 message Again {
@@ -22,7 +22,7 @@ message Collect {
   uint64 Viewed = 3;
 }
 
-// The singleton game.Course, type ID 4.
+// The var game.Course, type ID 4.
 message Course {
   uint32 Round = 1;
   uint32 Reached = 2;
@@ -37,51 +37,63 @@ message Course {
 message Drive {
   uint32 Round = 1;
   uint32 First = 2;
-  repeated Steering Steps = 3;
+  repeated game_Drive_Steps Steps = 3;
+}
+
+// The struct game.Drive.Steps.
+message game_Drive_Steps {
+  sint32 X = 1;
+  sint32 Z = 2;
+  bool Boost = 3;
 }
 
 // The event game.Finish, type ID 6.
 message Finish {
-  uint32 Order = 1;
-  bool Win = 2;
+  bool Win = 1;
 }
 
-// The component game.Helm, type ID 7.
+// The table game.Helm, type ID 7.
 message Helm {
-  session_InputCursor Cursor = 1;
+  game_Helm_Cursor Cursor = 1;
 }
 
-// The struct game.Island.
-message Island {
-  sint32 X = 1;
-  sint32 Z = 2;
-  sint32 Radius = 3;
+// The struct game.Helm.Cursor.
+message game_Helm_Cursor {
+  uint32 Through = 1;
+  uint32 Available = 2;
+  uint64 Refilled = 3;
 }
 
 // The command game.Join, type ID 8.
 message Join {
 }
 
-// The singleton game.Lagoon, type ID 15.
+// The var game.Lagoon, type ID 9.
 message Lagoon {
   sint32 HalfWidth = 1;
   sint32 HalfDepth = 2;
   sint32 Cruise = 3;
   sint32 Boost = 4;
   // An array: no elements, or exactly 4.
-  repeated Island Islands = 5;
+  repeated game_Lagoon_Islands Islands = 5;
 }
 
-// The event game.Pickup, type ID 9.
+// The struct game.Lagoon.Islands.
+message game_Lagoon_Islands {
+  sint32 X = 1;
+  sint32 Z = 2;
+  sint32 Radius = 3;
+}
+
+// The event game.Pickup, type ID 10.
 message Pickup {
-  uint32 Order = 1;
-  uint32 Seat = 2;
-  uint32 Gate = 3;
-  sint32 X = 4;
-  sint32 Z = 5;
+  uint32 Seat = 1;
+  uint32 Gate = 2;
+  sint32 X = 3;
+  sint32 Z = 4;
 }
 
-// The component game.Skiff, type ID 10.
+// The table game.Skiff, type ID 11.
 message Skiff {
   uint32 Seat = 1;
   sint32 X = 2;
@@ -91,33 +103,4 @@ message Skiff {
   sint32 Charge = 6;
   bool Boosting = 7;
   uint32 Score = 8;
-}
-
-// The struct game.Steering.
-message Steering {
-  sint32 X = 1;
-  sint32 Z = 2;
-  bool Boost = 3;
-}
-
-// The signal session.Connected, type ID 12.
-message session_Connected {
-  string Identity = 1;
-}
-
-// The signal session.Disconnected, type ID 13.
-message session_Disconnected {
-  string Identity = 1;
-}
-
-// The struct session.InputCursor.
-message session_InputCursor {
-  uint32 Through = 1;
-  uint32 Available = 2;
-  uint64 Refilled = 3;
-}
-
-// The signal session.Started, type ID 14.
-message session_Started {
-  uint64 StreamEpoch = 1;
 }

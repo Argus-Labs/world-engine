@@ -1,5 +1,5 @@
 import "./style.css";
-import { connect, type Payloads } from "./generated/game.gen.ts";
+import { connect } from "./generated/game.gen.ts";
 import { controls } from "./controls.ts";
 import { colors } from "./models.ts";
 import type { Course, Game, Skiff } from "./pilot.ts";
@@ -118,16 +118,16 @@ async function run() {
     until = performance.now() + 1600;
   }
 
-  const events = game.ordered<Payloads["game.Pickup"] | Payloads["game.Finish"]>((event) => {
+  game.events.Pickup((event) => {
     if (!active) return;
-    if ("Gate" in event) {
-      view.collect(event.X, event.Z);
-      const name = event.Seat === driver.state?.Seat ? "You" : "Pilot " + (event.Seat + 1);
-      flash(name + " reached beacon " + event.Gate);
-    } else input.release();
+    view.collect(event.X, event.Z);
+    const name = event.Seat === driver.state?.Seat ? "You" : "Pilot " + (event.Seat + 1);
+    flash(name + " reached beacon " + event.Gate);
   });
-  game.events.Pickup((event) => events.enqueue(event.Order, event));
-  game.events.Finish((event) => events.enqueue(event.Order, event));
+  game.events.Finish(() => {
+    if (!active) return;
+    input.release();
+  });
 
   async function join() {
     if (joining || !online) return;

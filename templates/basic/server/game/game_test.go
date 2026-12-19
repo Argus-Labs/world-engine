@@ -12,41 +12,45 @@ import (
 	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
-// newWorld returns a test world running the game's full manifest.
-func newWorld(t *testing.T) *worldtest.Harness {
+// newWorld returns a test world running the game.
+func newWorld(t *testing.T) *worldtest.W {
 	t.Helper()
 
-	return worldtest.New(t, game.Definition())
+	return worldtest.New(t, world.MakeFactory(game.New), worldtest.WithConnectInputs(
+		func(id world.Identity) any { return session.Connected{Identity: id} },
+		func(id world.Identity) any { return session.Disconnected{Identity: id} },
+	))
 }
 
 // player returns the entity of the player with the given nickname.
-func player(t *testing.T, w *worldtest.Harness, owner world.Identity, nickname string) world.Entity {
+func player(t *testing.T, g *game.Game, nickname string) world.Entity {
 	t.Helper()
 
-	for _, e := range w.OwnedBy(owner) {
-		if tag, ok := worldtest.Get[game.PlayerTag](w, e); ok && tag.Nickname == nickname {
+	for e, tag := range g.Tags.All() {
+		if tag.Nickname == nickname {
 			return e
 		}
 	}
 
-	require.FailNow(t, "no such player", "%s owns no player called %q", owner, nickname)
+	require.FailNow(t, "no such player", "no player called %q", nickname)
 
 	return 0
 }
 
-// TestLockMatchesTheGame is the host's boot check: the types the manifest registers are the ones
+// TestLockMatchesTheGame is the host's boot check: the types the game registers are the ones
 // world.lock pins, and the generated codecs were generated from that lock. It fails when a
 // type changed and `world gen` was not run.
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.New(game.Definition())
+	w, err := world.NewDefinition(game.Definition())
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
 
 	catalog, err := game.WireCatalog(w.Schema())
 	require.NoError(t, err, "run `world gen` and commit what it writes")
 
-	// The session signals come from the framework's module and are in the game's lock too.
+	// The session signals come from world/session and are pinned in the game's lock too.
 	_, ok := catalog.ByName("session.Connected")
 	assert.True(t, ok)
 }
@@ -55,16 +59,15 @@ func TestRunStartsWithTheDefaultPlayers(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	w.Tick()
 
-	players := w.OwnedBy(world.HostIdentity)
-	require.Len(t, players, game.DefaultPlayers)
+	g := worldtest.Game[*game.Game](w)
+	require.Equal(t, game.DefaultPlayers, g.Tags.Len())
 
-	for i, e := range players {
-		tag, ok := worldtest.Get[game.PlayerTag](w, e)
-		require.True(t, ok)
-		assert.Equal(t, game.DefaultPlayerName(i), tag.Nickname)
+	for i := range game.DefaultPlayers {
+		e := player(t, g, game.DefaultPlayerName(i))
 
-		health, ok := worldtest.Get[game.Health](w, e)
+		health, ok := g.Health.Get(e)
 		require.True(t, ok)
 		assert.Equal(t, game.MaxHP, health.HP)
 	}
@@ -74,12 +77,14 @@ func TestCreatePlayer(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	g := worldtest.Game[*game.Game](w)
 	alice, bob := w.Player("alice"), w.Player("bob")
 
-	require.NoError(t, w.SendAndTick(alice, game.CreatePlayer{Nickname: "ally"}))
+	reply := w.SendAndTick(alice, game.CreatePlayer{Nickname: "ally"})
+	require.True(t, reply.OK(), "reply: %+v", reply)
 
-	e := player(t, w, alice, "ally")
-	health, ok := worldtest.Get[game.Health](w, e)
+	e := player(t, g, "ally")
+	health, ok := g.Health.Get(e)
 	require.True(t, ok)
 	assert.Equal(t, game.MaxHP, health.HP)
 	assert.Equal(t, []game.NewPlayer{{Nickname: "ally"}}, worldtest.Events[game.NewPlayer](w))
@@ -89,10 +94,12 @@ func TestCreatePlayer(t *testing.T) {
 	unnamed := w.Send(bob, game.CreatePlayer{})
 	w.Tick()
 
-	require.ErrorContains(t, taken.Err(), "taken")
-	assert.True(t, world.IsRejection(taken.Err()))
-	require.Error(t, unnamed.Err())
-	assert.Empty(t, w.OwnedBy(bob), "a rejected command leaves no trace")
+	assert.Equal(t, world.CodeRejected, taken.Reply().Code)
+	assert.Contains(t, taken.Reply().Message, "taken")
+	assert.Equal(t, world.CodeRejected, unnamed.Reply().Code)
+
+	_, _, bobOwns := g.Tags.FirstOwnedBy(bob)
+	assert.False(t, bobOwns, "a rejected command leaves no trace")
 	assert.Empty(t, worldtest.Events[game.NewPlayer](w))
 }
 
@@ -100,96 +107,99 @@ func TestAttackWoundsAndRegenHeals(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	w.Tick()
+
+	g := worldtest.Game[*game.Game](w)
 	alice := w.Player("alice")
-	target := player(t, w, world.HostIdentity, game.DefaultPlayerName(3))
+	target := player(t, g, game.DefaultPlayerName(3))
 
-	require.NoError(t, w.SendAndTick(alice, game.AttackPlayer{Target: game.DefaultPlayerName(3), Damage: 30}))
+	reply := w.SendAndTick(alice, game.AttackPlayer{Target: game.DefaultPlayerName(3), Damage: 30})
+	require.True(t, reply.OK(), "reply: %+v", reply)
 
-	// Regeneration runs before the attack in a tick, so the wound is whole at the tick's end.
-	health, _ := worldtest.Get[game.Health](w, target)
+	// Regeneration runs before attacks in a tick, so the wound is whole at the tick's end.
+	health, _ := g.Health.Get(target)
 	assert.Equal(t, game.MaxHP-30, health.HP)
 
 	w.TickN(10)
 
-	health, _ = worldtest.Get[game.Health](w, target)
+	health, _ = g.Health.Get(target)
 	assert.Equal(t, game.MaxHP-20, health.HP)
 
 	// It stops at full health.
 	w.TickN(100)
 
-	health, _ = worldtest.Get[game.Health](w, target)
+	health, _ = g.Health.Get(target)
 	assert.Equal(t, game.MaxHP, health.HP)
 
-	err := w.SendAndTick(alice, game.AttackPlayer{Target: "nobody", Damage: 1})
-	require.True(t, world.IsRejection(err))
+	missing := w.SendAndTick(alice, game.AttackPlayer{Target: "nobody", Damage: 1})
+	assert.Equal(t, world.CodeRejected, missing.Code)
 }
 
 func TestKillRaisesAGravestone(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
+	w.Tick()
+
+	g := worldtest.Game[*game.Game](w)
 	alice := w.Player("alice")
 	name := game.DefaultPlayerName(0)
-	victim := player(t, w, world.HostIdentity, name)
+	victim := player(t, g, name)
 
-	require.NoError(t, w.SendAndTick(alice, game.AttackPlayer{Target: name, Damage: game.MaxHP}))
+	reply := w.SendAndTick(alice, game.AttackPlayer{Target: name, Damage: game.MaxHP})
+	require.True(t, reply.OK(), "reply: %+v", reply)
 
-	assert.False(t, w.Alive(victim))
+	assert.False(t, g.Tags.Has(victim))
 	assert.Equal(t, []game.PlayerDeath{{Nickname: name, Killer: alice}}, worldtest.Events[game.PlayerDeath](w))
 
 	var graves []game.Gravestone
-
-	for _, e := range w.OwnedBy(world.HostIdentity) {
-		if grave, ok := worldtest.Get[game.Gravestone](w, e); ok {
-			graves = append(graves, grave)
-		}
+	for _, grave := range g.Graves.All() {
+		graves = append(graves, grave)
 	}
 
 	assert.Equal(t, []game.Gravestone{{Nickname: name, DiedAt: w.TickNum()}}, graves)
 
 	// The dead cannot be attacked again.
-	require.Error(t, w.SendAndTick(alice, game.AttackPlayer{Target: name, Damage: 1}))
+	again := w.SendAndTick(alice, game.AttackPlayer{Target: name, Damage: 1})
+	assert.Equal(t, world.CodeRejected, again.Code)
 }
 
 func TestPresenceFollowsTheSessionSignals(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t)
-	alice, bob := w.Player("alice"), w.Player("bob")
+	g := worldtest.Game[*game.Game](w)
 
-	worldtest.SendSignal(w, session.Connected{Identity: alice})
-	worldtest.SendSignal(w, session.Connected{Identity: bob})
+	alice := w.Connect("alice")
+	w.Connect("bob")
 	w.Tick()
-	assert.Equal(t, game.Presence{Online: 2}, worldtest.GetSingleton[game.Presence](w))
+	assert.Equal(t, game.Presence{Online: 2}, g.Presence.Get())
 
-	worldtest.SendSignal(w, session.Disconnected{Identity: alice})
+	w.Disconnect(alice)
 	w.Tick()
-	assert.Equal(t, game.Presence{Online: 1}, worldtest.GetSingleton[game.Presence](w))
+	assert.Equal(t, game.Presence{Online: 1}, g.Presence.Get())
 
 	// A restart of the host ends every session without a word.
-	worldtest.SendSignal(w, session.Started{StreamEpoch: 2})
-	w.Tick()
-	assert.Equal(t, game.Presence{}, worldtest.GetSingleton[game.Presence](w))
+	w.Restore()
+	g = worldtest.Game[*game.Game](w)
+	assert.Equal(t, game.Presence{}, g.Presence.Get())
 }
 
-// TestGameIsDeterministic runs one scripted game in two worlds and compares their digests after
-// every tick: the property a replay of the shard's journal relies on.
-func TestGameIsDeterministic(t *testing.T) {
+// TestGameRestoresCleanly verifies that snapshotting and restoring at arbitrary ticks produces
+// the exact same state as running straight through.
+func TestGameRestoresCleanly(t *testing.T) {
 	t.Parallel()
 
-	build := func() *worldtest.Harness { return newWorld(t) }
-
-	worldtest.RequireDeterministic(t, 300, build, func(w *worldtest.Harness, tick int) {
+	worldtest.FuzzRestore(t, world.MakeFactory(game.New), 300, func(w *worldtest.W, tick int) {
 		attacker := w.Player("attacker")
 
 		switch {
-		case tick == 0:
-			worldtest.SendSignal(w, session.Started{StreamEpoch: 1})
-			worldtest.SendSignal(w, session.Connected{Identity: attacker})
 		case tick%50 == 10:
 			w.Send(attacker, game.CreatePlayer{Nickname: "extra-" + game.DefaultPlayerName(tick)})
 		case tick%7 == 0:
 			w.Send(attacker, game.AttackPlayer{Target: game.DefaultPlayerName(tick % game.DefaultPlayers), Damage: 40})
 		}
+
+		w.Tick()
 	})
 }
