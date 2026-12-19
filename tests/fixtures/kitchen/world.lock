@@ -5,32 +5,31 @@
 # The revision lines at the end are its history, one for each run of `world gen` that changed it:
 # an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
 # locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
-version 1
+version 3
 epoch 1
 
-signal kitchen.Bell = 1 {
+input kitchen.Bell = 1 {
   Rings uint8 = 1
-  At kitchen.Vec = 2
+  At kitchen.Bell.At = 2
 }
 
-struct kitchen.Cell {
-  Col sint16 = 1
-  Row sint16 = 2
-  On bool = 3
+struct kitchen.Bell.At {
+  X double = 1
+  Y double = 2
 }
 
-public component kitchen.Empty = 2 {
+public table kitchen.Empty = 2 {
 }
 
-public component kitchen.Grid = 3 {
+public table kitchen.Grid = 3 {
   Value array<4,sint32> = 1
 }
 
-public singleton kitchen.Heat = 4 {
+public var kitchen.Heat = 4 {
   Value double = 1
 }
 
-public component kitchen.Leaf = 5 {
+public table kitchen.Leaf = 5 {
   Name string = 1
   Heat double = 2
   Kids list<kitchen.Leaf> = 3
@@ -38,7 +37,7 @@ public component kitchen.Leaf = 5 {
   Rows list<list<kitchen.Leaf>> = 5
 }
 
-public component kitchen.Measures = 13 {
+public table kitchen.Measures = 6 {
   Weight fixed = 1
   Row array<3,fixed> = 2
   Weights list<fixed> = 3
@@ -48,29 +47,39 @@ public component kitchen.Measures = 13 {
   Steps list<array<2,fixed>> = 7
 }
 
-command kitchen.Order = 6 {
+command kitchen.Order = 7 {
   Dish string = 1
   Count uint16 = 2
   Notes list<string> = 3
   For entity = 4
 }
 
-outbox kitchen.Parcel = 15 {
+outbox kitchen.Parcel = 8 {
   Dish string = 1
   Count uint16 = 2
-  At kitchen.Vec = 3
+  At kitchen.Parcel.At = 3
   Weight fixed = 4
   For entity = 5
   Notes list<string> = 6
 }
 
-public singleton kitchen.Round = 7 {
+struct kitchen.Parcel.At {
+  X double = 1
+  Y double = 2
+}
+
+public var kitchen.Round = 9 {
   Number uint32 = 1
-  Best kitchen.Vec = 2
+  Best kitchen.Round.Best = 2
   Board map<string,sint64> = 3
 }
 
-public component kitchen.Scalars = 8 {
+struct kitchen.Round.Best {
+  X double = 1
+  Y double = 2
+}
+
+public table kitchen.Scalars = 10 {
   B bool = 1
   I sint64 = 2
   I8 sint8 = 3
@@ -95,26 +104,26 @@ public component kitchen.Scalars = 8 {
   Tick uint64 = 22
 }
 
-event kitchen.Served = 9 {
+event kitchen.Served = 11 {
   Dish string = 1
   To entity = 2
   Heat double = 3
   Jar pantry.Jar = 4
 }
 
-public component kitchen.Shapes = 10 {
-  Vec kitchen.Vec = 1
-  Cell kitchen.Cell = 2
+public table kitchen.Shapes = 12 {
+  Vec kitchen.Shapes.Vec = 1
+  Cell kitchen.Shapes.Cell = 2
   Leaf kitchen.Leaf = 3
   Jar pantry.Jar = 4
-  Shelf pantry.Shelf = 5
+  Shelf kitchen.Shapes.Shelf = 5
   Stock uint32 = 6
   Hash bytes<8> = 7
   Raw bytes<5> = 8
   Blob bytes = 9
   Grid array<4,sint32> = 10
-  Vecs array<2,kitchen.Vec> = 11
-  Cells array<3,kitchen.Cell> = 12
+  Vecs array<2,kitchen.Shapes.Vecs> = 11
+  Cells array<3,kitchen.Shapes.Cells> = 12
   Names array<3,string> = 13
   Heats array<3,double> = 14
   Flags array<3,bool> = 15
@@ -126,8 +135,8 @@ public component kitchen.Shapes = 10 {
   Ratios list<float> = 21
   Doubles list<double> = 22
   Strs list<string> = 23
-  VecList list<kitchen.Vec> = 24
-  Cells2 list<kitchen.Cell> = 25
+  VecList list<kitchen.Shapes.VecList> = 24
+  Cells2 list<kitchen.Shapes.Cells2> = 25
   Leaves list<kitchen.Leaf> = 26
   Jars list<pantry.Jar> = 27
   Targets list<entity> = 28
@@ -142,39 +151,78 @@ public component kitchen.Shapes = 10 {
   ByName map<string,float> = 37
   ByID map<sint16,kitchen.Leaf> = 38
   ByKey map<uint64,list<sint64>> = 39
-  ByLabel map<string,array<2,kitchen.Vec>> = 40
+  ByLabel map<string,array<2,kitchen.Shapes.ByLabel>> = 40
   ByEnt map<entity,bool> = 41
-  ByLevel map<uint8,kitchen.Cell> = 42
+  ByLevel map<uint8,kitchen.Shapes.ByLevel> = 42
   OfMaps map<string,map<sint32,bool>> = 43
   OfBlobs map<string,bytes> = 44
   OfHash map<sint8,bytes<8>> = 45
 }
 
-queue kitchen.Ticket = 14 {
+struct kitchen.Shapes.ByLabel {
+  X double = 1
+  Y double = 2
+}
+
+struct kitchen.Shapes.ByLevel {
+  Col sint16 = 1
+  Row sint16 = 2
+  On bool = 3
+}
+
+struct kitchen.Shapes.Cell {
+  Col sint16 = 1
+  Row sint16 = 2
+  On bool = 3
+}
+
+struct kitchen.Shapes.Cells {
+  Col sint16 = 1
+  Row sint16 = 2
+  On bool = 3
+}
+
+struct kitchen.Shapes.Cells2 {
+  Col sint16 = 1
+  Row sint16 = 2
+  On bool = 3
+}
+
+struct kitchen.Shapes.Shelf {
+  Jars array<2,pantry.Jar> = 1
+  Level sint8 = 2
+}
+
+struct kitchen.Shapes.Vec {
+  X double = 1
+  Y double = 2
+}
+
+struct kitchen.Shapes.VecList {
+  X double = 1
+  Y double = 2
+}
+
+struct kitchen.Shapes.Vecs {
+  X double = 1
+  Y double = 2
+}
+
+timers kitchen.Ticket = 13 {
   Dish string = 1
   Due uint64 = 2
   Weight fixed = 3
   Extras list<string> = 4
 }
 
-struct kitchen.Vec {
-  X double = 1
-  Y double = 2
-}
-
-component pantry.Jar = 11 {
+table pantry.Jar = 14 {
   Label string = 1
   Grams double = 2
   Tags list<string> = 3
 }
 
-struct pantry.Shelf {
-  Jars array<2,pantry.Jar> = 1
-  Level sint8 = 2
-}
-
-singleton pantry.Stock = 12 {
+var pantry.Stock = 15 {
   Value uint32 = 1
 }
 
-revision 0c8e9a036e5d14e810cb381a3ebff30e018634d23ff399bae196ecb897a8b0d5 epoch 1 schema 0d62e1327453c5a8ba22b9519ba3c79a0ce5873fc63e14a53b93e4bcc55a7969
+revision 475e9183fb4f59a1faac49b9fc37f0c7d82c4cf155dad4b6c4566dc2324b3ba5 epoch 1 schema 8cbe19e09003da1849bf62bba59066897e7b442028cfc719443dc18492cb8c62

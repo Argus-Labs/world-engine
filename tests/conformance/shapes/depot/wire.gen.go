@@ -3,25 +3,23 @@
 package depot
 
 import (
-	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// WireCodecs returns the generated codec of every type this package's modules register. A server
-// passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
+// WireCodecs returns the generated wire codecs for this package.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{
-		wire.GeneratedCodec(0x3792dcf19da296d7, wireAppendJar, wireDecodeJar, wireEqualJar),                   // depot.Jar
-		wire.GeneratedCodec(0x5fa2e84dd7939c6e, wireAppendRestock, wireDecodeRestock, wireEqualRestock),       // depot.Restock
-		wire.GeneratedCodec(0x855455718ea4e3a4, wireAppendRestocked, wireDecodeRestocked, wireEqualRestocked), // depot.Restocked
-		wire.GeneratedCodec(0x305411aa7955f0d2, wireAppendStock, wireDecodeStock, wireEqualStock),             // depot.Stock
+		wire.GeneratedCodec(0x9c1306b8ee915fce, wireAppendJar, wireDecodeJar, wireEqualJar),                   // depot.Jar
+		wire.GeneratedCodec(0x13e7f0317bb8b442, wireAppendRestock, wireDecodeRestock, wireEqualRestock),       // depot.Restock
+		wire.GeneratedCodec(0x77e30fac23ecafdd, wireAppendRestocked, wireDecodeRestocked, wireEqualRestocked), // depot.Restocked
+		wire.GeneratedCodec(0x7b163424778b93b3, wireAppendStock, wireDecodeStock, wireEqualStock),             // depot.Stock
 	}
 }
 
 func wireAppendJar(b []byte, v *Jar) []byte {
 	b = wire.AppendString(b, 1, v.Label)
 	b = wire.AppendFloat64(b, 2, v.Grams)
-	b = wireFieldListOfString(b, 3, &v.Tags)
+	b = wireFieldListOfString(b, 3, v.Tags)
 
 	return b
 }
@@ -48,7 +46,7 @@ func wireAppendRestocked(b []byte, v *Restocked) []byte {
 	b = wireAppendShelf(b, &v.Shelf)
 	b = wire.EndField(b, 2, s0)
 	b, s0 = wire.BeginMessage(b, 3)
-	b = wireAppendVec(b, &v.At)
+	b = wireAppendVec2(b, &v.At)
 	b = wire.EndField(b, 3, s0)
 
 	return b
@@ -75,9 +73,15 @@ func wireAppendVec(b []byte, v *Vec) []byte {
 	return b
 }
 
-func wireDecodeJar(r *wire.Reader, v *Jar) {
-	var items3 []string
+func wireAppendVec2(b []byte, v *Vec) []byte {
+	b = wire.AppendFloat32(b, 1, v.X)
+	b = wire.AppendFloat32(b, 2, v.Y)
+	b = wire.AppendFloat32(b, 3, v.Z)
 
+	return b
+}
+
+func wireDecodeJar(r *wire.Reader, v *Jar) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
@@ -85,14 +89,10 @@ func wireDecodeJar(r *wire.Reader, v *Jar) {
 		case 2:
 			v.Grams = wire.ReadFloat64[float64](r)
 		case 3:
-			items3 = wireReadListOfString(r, items3)
+			v.Tags = wireReadListOfString(r, v.Tags)
 		default:
 			r.Skip()
 		}
-	}
-
-	if len(items3) > 0 && r.Err() == nil {
-		v.Tags.Append(items3...)
 	}
 }
 
@@ -126,7 +126,7 @@ func wireDecodeRestocked(r *wire.Reader, v *Restocked) {
 			r.Fail(sub.Err())
 		case 3:
 			sub := r.Message()
-			wireDecodeVec(&sub, &v.At)
+			wireDecodeVec2(&sub, &v.At)
 			r.Fail(sub.Err())
 		default:
 			r.Skip()
@@ -177,6 +177,21 @@ func wireDecodeVec(r *wire.Reader, v *Vec) {
 	}
 }
 
+func wireDecodeVec2(r *wire.Reader, v *Vec) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.X = wire.ReadFloat32[float32](r)
+		case 2:
+			v.Y = wire.ReadFloat32[float32](r)
+		case 3:
+			v.Z = wire.ReadFloat32[float32](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
 func wireEqualArray2OfJar(a, b *[2]Jar) bool {
 	for i := range a {
 		if !wireEqualJar(&a[i], &b[i]) {
@@ -190,7 +205,22 @@ func wireEqualArray2OfJar(a, b *[2]Jar) bool {
 func wireEqualJar(a, b *Jar) bool {
 	return a.Label == b.Label &&
 		wire.EqualFloat64(a.Grams, b.Grams) &&
-		a.Tags.EqualFunc(b.Tags, wireSameString)
+		wireEqualListOfString(&a.Tags, &b.Tags)
+}
+
+func wireEqualListOfString(a, b *[]string) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
 }
 
 func wireEqualRestock(a, b *Restock) bool {
@@ -234,9 +264,9 @@ func wireFieldArray2OfJar(b []byte, num uint32, v *[2]Jar) []byte {
 	return wire.EndArray(b, num, first, len(v))
 }
 
-func wireFieldListOfString(b []byte, num uint32, v *world.List[string]) []byte {
-	for e := range v.Values() {
-		b = wire.PutString(b, num, e)
+func wireFieldListOfString(b []byte, num uint32, v []string) []byte {
+	for i := range v {
+		b = wire.PutString(b, num, v[i])
 	}
 
 	return b
@@ -259,8 +289,4 @@ func wireReadArray2OfJar(r *wire.Reader, v *[2]Jar, n int) int {
 
 func wireReadListOfString(r *wire.Reader, items []string) []string {
 	return append(items, wire.ReadString[string](r))
-}
-
-func wireSameString(x, y string) bool {
-	return x == y
 }

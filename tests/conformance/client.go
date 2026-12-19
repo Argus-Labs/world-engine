@@ -12,7 +12,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 )
@@ -103,7 +103,7 @@ const (
 //   - The same stream epoch and another token: the waiting commands fail (code -6) and the numbers
 //     start at 1 again. The state is kept.
 //   - Another stream epoch and the token the client held, which has bytes in it: the shard started
-//     again and its journal kept the client's sequence space. The state is dropped, and the
+//     again and its snapshot kept the client's sequence space. The state is dropped, and the
 //     waiting commands go again as in the first row.
 //   - Another stream epoch and anything else: the state is dropped, the waiting commands fail
 //     (code -3) and the numbers start at 1 again.
@@ -121,7 +121,7 @@ const (
 // the verdict: the client ends the stream when it reads one, by the reason, and nothing that
 // follows on the stream changes that, not a message, not the stream's end. The table under "How a stream ends" in
 // FRAME.md says what each reason means: replaced is the end above (superseded, the waiting
-// commands fail); lagged, stalled and stopping are ends after which a new stream may be opened at
+// commands fail); lagged and stopping are ends after which a new stream may be opened at
 // once (unavailable); flooded, no reason and a reason the client does not know are ends after
 // which it must not open one by itself (failed). After the last two the waiting commands wait,
 // as after any end but the first.
@@ -183,9 +183,9 @@ func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
 		}
 
 		switch entry.Kind { //nolint:exhaustive // a client holds no other kind of state
-		case wire.KindComponent:
+		case wire.KindTable:
 			c.tables[entry.ID] = make(map[world.Entity]string)
-		case wire.KindSingleton:
+		case wire.KindVar:
 			c.singletons[entry.ID] = c.zero(entry)
 		}
 	}
@@ -250,7 +250,7 @@ func (c *Client) Connect() []byte {
 	c.helloSeen, c.baselineOpen = false, false
 
 	hash := c.cat.SchemaHash()
-	hello := &worldv2.ClientHello{
+	hello := &worldv3.ClientHello{
 		ProtocolEpoch:  c.cat.Epoch(),
 		SchemaHash:     hash[:],
 		ReconnectToken: []byte{},
@@ -268,7 +268,7 @@ func (c *Client) Connect() []byte {
 
 	c.setStatus(statusConnecting)
 
-	return marshal(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}})
+	return marshal(&worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Hello{Hello: hello}})
 }
 
 // Send sends a command and returns the ClientMessage that carries it. It returns ErrNotSent
@@ -294,8 +294,8 @@ func (c *Client) Send(body any) ([]byte, error) {
 	seq := c.nextSeq
 	c.nextSeq++
 
-	command := &worldv2.Command{Seq: seq, TypeId: id, Payload: payload}
-	message := marshal(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{Command: command}})
+	command := &worldv3.Command{Seq: seq, TypeId: id, Payload: payload}
+	message := marshal(&worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Command{Command: command}})
 	c.pending[seq] = message
 
 	return message, nil
@@ -318,9 +318,9 @@ func (c *Client) Would(body any) ([]byte, error) {
 		return nil, err
 	}
 
-	command := &worldv2.Command{Seq: c.nextSeq, TypeId: id, Payload: payload}
+	command := &worldv3.Command{Seq: c.nextSeq, TypeId: id, Payload: payload}
 
-	return marshal(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{Command: command}}), nil
+	return marshal(&worldv3.ClientMessage{Kind: &worldv3.ClientMessage_Command{Command: command}}), nil
 }
 
 // Close ends the stream, as the shard or the network does. The commands that wait for a reply go
@@ -366,7 +366,7 @@ func (c *Client) Receive(message []byte) {
 		return
 	}
 
-	var msg worldv2.ServerMessage
+	var msg worldv3.ServerMessage
 	if err := proto.Unmarshal(message, &msg); err != nil {
 		c.fault()
 		return
@@ -375,13 +375,13 @@ func (c *Client) Receive(message []byte) {
 	ok := true
 
 	switch kind := msg.GetKind().(type) {
-	case *worldv2.ServerMessage_Hello:
+	case *worldv3.ServerMessage_Hello:
 		ok = c.hello(kind.Hello)
-	case *worldv2.ServerMessage_Baseline:
+	case *worldv3.ServerMessage_Baseline:
 		ok = c.baseline(kind.Baseline)
-	case *worldv2.ServerMessage_Tick:
+	case *worldv3.ServerMessage_Tick:
 		ok = c.frame(kind.Tick)
-	case *worldv2.ServerMessage_Goodbye:
+	case *worldv3.ServerMessage_Goodbye:
 		c.goodbye(kind.Goodbye)
 	}
 
@@ -398,15 +398,14 @@ const (
 )
 
 // goodbye ends the stream by the shard's reason: see "Goodbyes" under [Client].
-func (c *Client) goodbye(goodbye *worldv2.Goodbye) {
+func (c *Client) goodbye(goodbye *worldv3.Goodbye) {
 	end := endFailed
 
 	//nolint:exhaustive // no reason, flooded, and every reason this client does not know, are failed
 	switch goodbye.GetReason() {
-	case worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
+	case worldv3.GoodbyeReason_GOODBYE_REASON_REPLACED:
 		end = endSuperseded
-	case worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED, worldv2.GoodbyeReason_GOODBYE_REASON_STALLED,
-		worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
+	case worldv3.GoodbyeReason_GOODBYE_REASON_LAGGED, worldv3.GoodbyeReason_GOODBYE_REASON_STOPPING:
 		end = endUnavailable
 	}
 
@@ -435,7 +434,7 @@ func (c *Client) failPending(code int) {
 	}
 }
 
-func (c *Client) hello(hello *worldv2.ServerHello) bool {
+func (c *Client) hello(hello *worldv3.ServerHello) bool {
 	if c.helloSeen {
 		return false
 	}
@@ -443,7 +442,7 @@ func (c *Client) hello(hello *worldv2.ServerHello) bool {
 	c.helloSeen = true
 	c.helloStatus = int32(hello.GetStatus())
 
-	if hello.GetStatus() != worldv2.HelloStatus_HELLO_STATUS_OK {
+	if hello.GetStatus() != worldv3.HelloStatus_HELLO_STATUS_OK {
 		// Any status but OK is a refusal, whether the client knows it or not.
 		c.setStatus(statusRefused)
 		c.failPending(codeRefused)
@@ -474,13 +473,13 @@ func (c *Client) hello(hello *worldv2.ServerHello) bool {
 
 	switch {
 	case held && !sameEpoch:
-		// Another process of the shard: it stopped or was killed, and started from its journal.
-		// The state goes whatever the token, and the baseline that follows is what the journal kept.
+		// Another process of the shard: it stopped or was killed, and started from its snapshot.
+		// The state goes whatever the token, and the baseline that follows is what the snapshot kept.
 		c.clear()
 		c.ready, c.tick = false, 0
 
 		if !kept {
-			// The shard does not remember this client's numbers: its journal does not hold the
+			// The shard does not remember this client's numbers: its snapshot does not hold the
 			// client's sequence space.
 			c.nextSeq = 1
 			c.failPending(codeStreamEpochChanged)
@@ -525,7 +524,7 @@ func (c *Client) clear() {
 	}
 }
 
-func (c *Client) baseline(b *worldv2.Baseline) bool {
+func (c *Client) baseline(b *worldv3.Baseline) bool {
 	if c.status != statusSyncing && c.status != statusLive {
 		return false
 	}
@@ -557,7 +556,7 @@ func (c *Client) baseline(b *worldv2.Baseline) bool {
 	return true
 }
 
-func (c *Client) frame(f *worldv2.TickFrame) bool {
+func (c *Client) frame(f *worldv3.TickFrame) bool {
 	if c.status != statusLive || f.GetTick() <= c.tick {
 		return false
 	}
@@ -583,13 +582,13 @@ func (c *Client) frame(f *worldv2.TickFrame) bool {
 	return true
 }
 
-func (c *Client) upserts(tables []*worldv2.TableUpserts) bool {
+func (c *Client) upserts(tables []*worldv3.TableUpserts) bool {
 	for _, t := range tables {
 		if len(t.GetIndexes()) != len(t.GetRows()) || len(t.GetGenerations()) != len(t.GetRows()) {
 			return false
 		}
 
-		entry, ok := c.known(t.GetTypeId(), wire.KindComponent)
+		entry, ok := c.known(t.GetTypeId(), wire.KindTable)
 		if !ok {
 			continue
 		}
@@ -624,9 +623,9 @@ func entity(index, generation uint32) world.Entity {
 	return world.Entity(uint64(index)<<32 | uint64(generation))
 }
 
-func (c *Client) singletonUpserts(upserts []*worldv2.SingletonUpsert) bool {
+func (c *Client) singletonUpserts(upserts []*worldv3.SingletonUpsert) bool {
 	for _, u := range upserts {
-		entry, ok := c.known(u.GetTypeId(), wire.KindSingleton)
+		entry, ok := c.known(u.GetTypeId(), wire.KindVar)
 		if !ok {
 			continue
 		}
@@ -643,33 +642,31 @@ func (c *Client) singletonUpserts(upserts []*worldv2.SingletonUpsert) bool {
 	return true
 }
 
-func (c *Client) events(batches []*worldv2.EventBatch) bool {
-	for _, batch := range batches {
-		entry, ok := c.known(batch.GetTypeId(), wire.KindEvent)
+func (c *Client) events(events []*worldv3.Event) bool {
+	for _, ev := range events {
+		entry, ok := c.known(ev.GetTypeId(), wire.KindEvent)
 		if !ok {
 			continue
 		}
 
-		for _, payload := range batch.GetPayloads() {
-			text, err := c.decode(entry, payload)
-			if err != nil {
-				return false
-			}
-
-			c.notef("event %s %s", entry.Name, text)
+		text, err := c.decode(entry, ev.GetPayload())
+		if err != nil {
+			return false
 		}
+
+		c.notef("event %s %s", entry.Name, text)
 	}
 
 	return true
 }
 
-func (c *Client) deletes(tables []*worldv2.TableDeletes) bool {
+func (c *Client) deletes(tables []*worldv3.TableDeletes) bool {
 	for _, t := range tables {
 		if len(t.GetIndexes()) != len(t.GetGenerations()) {
 			return false
 		}
 
-		entry, ok := c.known(t.GetTypeId(), wire.KindComponent)
+		entry, ok := c.known(t.GetTypeId(), wire.KindTable)
 		if !ok {
 			continue
 		}
@@ -688,7 +685,7 @@ func (c *Client) deletes(tables []*worldv2.TableDeletes) bool {
 	return true
 }
 
-func (c *Client) replies(replies []*worldv2.Reply) {
+func (c *Client) replies(replies []*worldv3.Reply) {
 	for _, r := range replies {
 		if _, waiting := c.pending[r.GetSeq()]; !waiting {
 			continue

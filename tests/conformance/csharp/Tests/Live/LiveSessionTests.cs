@@ -11,7 +11,7 @@ namespace WorldEngine.World.Tests.Live
     /// <summary>
     /// The client against a real shard: the generated ShatterMark client, a
     /// <see cref="ShardSession"/> and a <see cref="Grpc.GrpcTransport"/> on one side, and on the
-    /// other the host of world/server serving the same module, with its journal, its tick
+    /// other the host of world/server serving the same module, with its snapshot, its tick
     /// loop and its session service. Every test runs once per <see cref="Carrier"/>.
     /// </summary>
     /// <remarks>
@@ -218,7 +218,7 @@ namespace WorldEngine.World.Tests.Live
             alice.Session.CommandResent += resent.Add;
             alice.Session.CommandCompleted += (seq, result) => outcomes.Add(seq);
 
-            // The shard stops and starts again on its journal. Two commands sent into the dead
+            // The shard stops and starts again on its snapshot. Two commands sent into the dead
             // stream stay with the session: no shard has seen them.
             _host.Restart();
             Task<Result> first = alice.Shard.Combat.Attack(target, 1);
@@ -230,7 +230,7 @@ namespace WorldEngine.World.Tests.Live
             Assert.That(alice.Shard.State.Ready, Is.True, "the state is kept while the client is away");
 
             // A new stream, to the shard's new port: another stream epoch, so the state the client
-            // held goes and a fresh baseline comes. The journal kept the session's sequence space:
+            // held goes and a fresh baseline comes. The snapshot kept the session's sequence space:
             // the shard names the token the session held, and the session sends the two commands
             // again under the numbers they had.
             alice.Connect(_host.Address);
@@ -248,7 +248,7 @@ namespace WorldEngine.World.Tests.Live
             Assert.That(two.Ok, Is.True, two.ToString());
             Assert.That(outcomes, Is.EquivalentTo(new ulong[] { 2, 3 }));
             Assert.That(alice.Health.Count, Is.EqualTo(3));
-            Assert.That(HealthOf(alice, target), Is.EqualTo(67), "the journal kept the first hit, and each command sent again ran once");
+            Assert.That(HealthOf(alice, target), Is.EqualTo(67), "the snapshot kept the first hit, and each command sent again ran once");
 
             // The numbers go on, and the shard takes the next one.
             Assert.That(alice.Await(alice.Shard.Combat.Attack(target, 5)).Ok, Is.True);
@@ -285,13 +285,13 @@ namespace WorldEngine.World.Tests.Live
             alice.Session.CommandResent += resent.Add;
             alice.Session.CommandCompleted += (seq, result) => outcomes.Add(seq);
 
-            // The shard stops and starts again on its journal. The session opens its next stream
+            // The shard stops and starts again on its snapshot. The session opens its next stream
             // over the dead one, so what that one still held for it, the replies, is gone.
             _host.Restart();
             alice.Connect(_host.Address);
 
             // A new stream epoch, and the token the session held: the session sends both commands
-            // again under their numbers. The shard answers each from what its journal kept, with
+            // again under their numbers. The shard answers each from what its snapshot kept, with
             // the reply it gave before it stopped, and runs neither.
             Result rejected = alice.Await(miss), landed = alice.Await(hit);
             Assert.That(rejected.Code, Is.EqualTo(ResultCode.Rejected));

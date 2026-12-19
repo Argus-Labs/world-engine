@@ -25,13 +25,13 @@ message DamageDealt {
   bool Shattered = 3;
 }
 
-// The component combat.Health, type ID 4.
+// The table combat.Health, type ID 4.
 message Health {
   sint32 Current = 1;
   sint32 Max = 2;
 }
 
-// The component combat.ShatterMark, type ID 5.
+// The table combat.ShatterMark, type ID 5.
 message ShatterMark {
   sint32 Percent = 1;
   uint64 ExpiresAt = 2;

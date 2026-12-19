@@ -38,7 +38,7 @@ namespace WorldEngine.World.Tests.Live
         private static readonly Marshaller<byte[]> Bytes = Marshallers.Create<byte[]>(bytes => bytes, bytes => bytes);
 
         private static readonly Method<byte[], byte[]> SendMethod = new Method<byte[], byte[]>(
-            MethodType.Unary, "worldengine.world.v2.SessionService", "Send", Bytes, Bytes);
+            MethodType.Unary, "worldengine.world.v3.SessionService", "Send", Bytes, Bytes);
 
         private readonly Carrier _carrier;
         private LiveHost _host = null!;

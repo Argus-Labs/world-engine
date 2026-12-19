@@ -1,9 +1,8 @@
 // Package shapes is the golden corpus's fixture shard for everything the ShatterMark example and
 // the Synthetic combat module do not carry: a registered type of every kind and a field of every
 // shape the wire layer has, in state, in an event and in a command, and the names a generator for
-// another language trips over. Nothing in it does anything: its systems only make the shard
-// start. Its components and singletons, and package depot's, are public, so that the client
-// code generated for it has every one of them.
+// another language trips over. Nothing in it does anything. Its tables and vars, and package
+// depot's, are public, so that the client code generated for it has every one of them.
 //
 // Regenerate with, from the repository root:
 //
@@ -43,16 +42,16 @@ type Cell struct {
 	On  bool
 }
 
-// Leaf holds itself through a List, through a Map, and through a List of Lists.
+// Leaf holds itself through a slice, through a map, and through a slice of slices.
 type Leaf struct {
 	Name string
 	Heat Heat
-	Kids world.List[Leaf]
-	Mem  world.Map[string, Leaf]
-	Rows world.List[world.List[Leaf]]
+	Kids []Leaf
+	Mem  map[string]Leaf
+	Rows [][]Leaf
 }
 
-// Scalars is a component with one field of every scalar type.
+// Scalars is a table with one field of every scalar type.
 type Scalars struct {
 	B     bool
 	I     int
@@ -79,7 +78,7 @@ type Scalars struct {
 	Tick  world.TickNum
 }
 
-// Shapes is a component with one field of every shape that is not a scalar.
+// Shapes is a table with one field of every shape that is not a scalar.
 type Shapes struct {
 	Vec    Vec
 	Cell   Cell
@@ -90,7 +89,7 @@ type Shapes struct {
 	Far    depot.Vec
 	Hash   Hash
 	Raw    [5]byte
-	Blob   world.List[byte]
+	Blob   []byte
 	Grid   Grid
 	Vecs   [2]Vec
 	Cells  [3]Cell
@@ -100,53 +99,53 @@ type Shapes struct {
 	Levels [3]Level
 	Ents   [2]world.Entity
 
-	Ints    world.List[int32]
-	Longs   world.List[int64]
-	Narrow  world.List[uint16]
-	Wide    world.List[uint64]
-	Bools   world.List[bool]
-	Ratios  world.List[Ratio]
-	Doubles world.List[float64]
-	Strs    world.List[string]
-	VecList world.List[Vec]
-	Cells2  world.List[Cell]
-	Leaves  world.List[Leaf]
-	Jars    world.List[depot.Jar]
-	Targets world.List[world.Entity]
-	Hashes  world.List[Hash]
-	Blobs   world.List[world.List[byte]]
-	Pairs   world.List[[2]float32]
-	Nested  world.List[world.List[int32]]
-	Deep    world.List[world.List[world.List[string]]]
-	Maps    world.List[world.Map[string, int]]
-	Lists   [2]world.List[string]
+	Ints    []int32
+	Longs   []int64
+	Narrow  []uint16
+	Wide    []uint64
+	Bools   []bool
+	Ratios  []Ratio
+	Doubles []float64
+	Strs    []string
+	VecList []Vec
+	Cells2  []Cell
+	Leaves  []Leaf
+	Jars    []depot.Jar
+	Targets []world.Entity
+	Hashes  []Hash
+	Blobs   [][]byte
+	Pairs   [][2]float32
+	Nested  [][]int32
+	Deep    [][][]string
+	Maps    []map[string]int
+	Lists   [2][]string
 	Grids   [2][3]int16
 
-	ByName  world.Map[string, float32]
-	ByID    world.Map[int16, Leaf]
-	ByLong  world.Map[int64, uint32]
-	ByKey   world.Map[uint64, world.List[int64]]
-	ByLabel world.Map[Label, [2]Vec]
-	ByEnt   world.Map[world.Entity, bool]
-	ByLevel world.Map[Level, Cell]
-	OfMaps  world.Map[string, world.Map[int32, bool]]
-	OfBlobs world.Map[string, world.List[byte]]
-	OfHash  world.Map[int8, Hash]
-	OfEnts  world.Map[uint32, world.Entity]
+	ByName  map[string]float32
+	ByID    map[int16]Leaf
+	ByLong  map[int64]uint32
+	ByKey   map[uint64][]int64
+	ByLabel map[Label][2]Vec
+	ByEnt   map[world.Entity]bool
+	ByLevel map[Level]Cell
+	OfMaps  map[string]map[int32]bool
+	OfBlobs map[string][]byte
+	OfHash  map[int8]Hash
+	OfEnts  map[uint32]world.Entity
 }
 
 // Measures holds fixed-point numbers in every place a number can be.
 type Measures struct {
 	Weight   fixed.Fixed
 	Row      [3]fixed.Fixed
-	Weights  world.List[fixed.Fixed]
-	ByName   world.Map[string, fixed.Fixed]
-	ByWeight world.Map[fixed.Fixed, string]
-	Tiers    world.List[world.List[fixed.Fixed]]
-	Steps    world.List[[2]fixed.Fixed]
+	Weights  []fixed.Fixed
+	ByName   map[string]fixed.Fixed
+	ByWeight map[fixed.Fixed]string
+	Tiers    [][]fixed.Fixed
+	Steps    [][2]fixed.Fixed
 }
 
-// Empty is a component with no fields.
+// Empty is a table with no fields.
 type Empty struct{}
 
 // The types below have the names of types a client's language or library already has. A field of
@@ -172,10 +171,10 @@ type (
 		Entity Entity
 	}
 	// Table is what a client's library keeps rows in.
-	Table struct{ Rows world.List[System] }
+	Table struct{ Rows []System }
 )
 
-// Words is a component whose fields have names a client's language reserves, or that every type
+// Words is a table whose fields have names a client's language reserves, or that every type
 // of that language already has, and one field with the type's own name.
 type Words struct {
 	Class       int32
@@ -183,10 +182,10 @@ type Words struct {
 	In          uint8
 	Out         uint8
 	Ref         string
-	Params      world.List[string]
+	Params      []string
 	Default     Vec
 	Lock        [2]int32
-	Object      world.Map[string, int32]
+	Object      map[string]int32
 	String      string
 	Namespace   Label
 	Words       bool
@@ -211,19 +210,19 @@ type Everything struct {
 	Grid     Grid
 }
 
-// Ticket is an item of a queue: state a client never sees.
+// Ticket is a timer payload: state a client never sees.
 type Ticket struct {
 	Dish   Label
 	Due    world.TickNum
 	Weight fixed.Fixed
-	Extras world.List[string]
+	Extras []string
 }
 
-// Round is a singleton.
+// Round is a var.
 type Round struct {
 	Number uint32
 	Best   Vec
-	Board  world.Map[string, Score]
+	Board  map[string]Score
 	Grid   Grid
 }
 
@@ -231,7 +230,7 @@ type Round struct {
 type Order struct {
 	Dish  Label
 	Count uint16
-	Notes world.List[string]
+	Notes []string
 	For   world.Entity
 }
 
@@ -255,52 +254,55 @@ type Echo struct {
 	From world.Entity
 }
 
-// Bell is a signal the host injects: input a client never sees.
+// Bell is an input the host injects: input a client never sees.
 type Bell struct {
 	Rings uint8
 	At    Vec
 }
 
-// Module declares the fixture's types.
-func Module() world.ModuleDef {
-	return world.Module("shapes",
-		world.Component[Scalars](world.Public),
-		world.Component[Shapes](world.Public),
-		world.Component[Measures](world.Public),
-		world.Component[Empty](world.Public),
-		world.Component[Grid](world.Public),
-		world.Component[Leaf](world.Public),
-		world.Component[Words](world.Public),
-		world.Singleton[Round](world.Public),
-		world.Singleton[Heat](world.Public),
-		world.Queue[Ticket](),
-		world.Command[Order](),
-		world.Command[Submit](),
-		world.Event[Served](),
-		world.Event[Echo](),
-		world.Signal[Bell](world.External),
-		world.System(Cook{}),
-		world.System(Waiter{}),
-	)
+// Game holds the shapes fixture's stores and messages.
+type Game struct {
+	Depot    *depot.Depot
+	Scalars  world.Table[Scalars]
+	Shapes   world.Table[Shapes]
+	Measures world.Table[Measures]
+	Empties  world.Table[Empty]
+	Grids    world.Table[Grid]
+	Leaves   world.Table[Leaf]
+	Words    world.Table[Words]
+	Round    world.Var[Round]
+	Heat     world.Var[Heat]
+	Tickets  world.Timers[Ticket]
+	Orders   world.Command[Order]
+	Submits  world.Command[Submit]
+	Served   world.Event[Served]
+	Echoes   world.Event[Echo]
+	Bells    world.Input[Bell]
 }
 
-// Cook takes every input and may send every output, so that a shard with this module starts.
-type Cook struct {
-	Orders  world.Cmds[Order]
-	Submits world.Cmds[Submit]
-	Bells   world.Recv[Bell]
-	Served  world.Emit[Served]
-	Echoes  world.Emit[Echo]
-	Tickets world.Push[Ticket]
+// New registers the fixture's types.
+//
+//world:game
+func New(reg *world.Registry) *Game {
+	return &Game{
+		Depot:    depot.New(reg),
+		Scalars:  world.NewTable[Scalars](reg, "shapes.Scalars", world.Public),
+		Shapes:   world.NewTable[Shapes](reg, "shapes.Shapes", world.Public),
+		Measures: world.NewTable[Measures](reg, "shapes.Measures", world.Public),
+		Empties:  world.NewTable[Empty](reg, "shapes.Empty", world.Public),
+		Grids:    world.NewTable[Grid](reg, "shapes.Grid", world.Public),
+		Leaves:   world.NewTable[Leaf](reg, "shapes.Leaf", world.Public),
+		Words:    world.NewTable[Words](reg, "shapes.Words", world.Public),
+		Round:    world.NewVar[Round](reg, "shapes.Round", world.Public),
+		Heat:     world.NewVar[Heat](reg, "shapes.Heat", world.Public),
+		Tickets:  world.NewTimers[Ticket](reg, "shapes.Ticket"),
+		Orders:   world.NewCommand[Order](reg, "shapes.Order"),
+		Submits:  world.NewCommand[Submit](reg, "shapes.Submit"),
+		Served:   world.NewEvent[Served](reg, "shapes.Served"),
+		Echoes:   world.NewEvent[Echo](reg, "shapes.Echo"),
+		Bells:    world.NewInput[Bell](reg, "shapes.Bell"),
+	}
 }
 
-// Run implements the system.
-func (Cook) Run(world.Tick) {}
-
-// Waiter holds the tickets without taking any.
-type Waiter struct {
-	Tickets world.Drain[Ticket]
-}
-
-// Run implements the system.
-func (Waiter) Run(world.Tick) {}
+// Update implements world.Game.
+func (*Game) Update(*world.Context) {}

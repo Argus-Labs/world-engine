@@ -6,6 +6,7 @@ import (
 	_ "embed"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -18,15 +19,24 @@ func WireLock() string {
 	return wireLock
 }
 
-// WireCodecs returns the generated codec of every type this package's modules register. A server
-// passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
+// WireCatalog binds a world schema to the generated lock and codecs.
+func WireCatalog(schema []world.SchemaEntry) (*wire.Catalog, error) {
+	return wire.BindText(schema, WireLock(), wire.WithCodecs(WireCodecs()...))
+}
+
+// Definition binds the game constructor to its generated protocol.
+func Definition(configure ...func(*server.Options)) world.Definition {
+	return server.Define(world.MakeFactory(New), WireLock(), WireCodecs(), configure...)
+}
+
+// WireCodecs returns the generated wire codecs for this package.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{
 		wire.GeneratedCodec(0x7f8096c9a615be10, wireAppendAttack, wireDecodeAttack, wireEqualAttack),                // combat.Attack
 		wire.GeneratedCodec(0xdeb34fcdb5746870, wireAppendCastShatter, wireDecodeCastShatter, wireEqualCastShatter), // combat.CastShatter
 		wire.GeneratedCodec(0x5642e91658b48eb2, wireAppendDamageDealt, wireDecodeDamageDealt, wireEqualDamageDealt), // combat.DamageDealt
-		wire.GeneratedCodec(0xc738f8011dd31e84, wireAppendHealth, wireDecodeHealth, wireEqualHealth),                // combat.Health
-		wire.GeneratedCodec(0xf0a7b1dae35e0b20, wireAppendShatterMark, wireDecodeShatterMark, wireEqualShatterMark), // combat.ShatterMark
+		wire.GeneratedCodec(0xb4e672f3a021af1c, wireAppendHealth, wireDecodeHealth, wireEqualHealth),                // combat.Health
+		wire.GeneratedCodec(0xb50eda876c6d27a2, wireAppendShatterMark, wireDecodeShatterMark, wireEqualShatterMark), // combat.ShatterMark
 	}
 }
 

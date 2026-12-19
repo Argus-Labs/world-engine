@@ -46,7 +46,7 @@ func TestRunReportsInputReadError(t *testing.T) {
 	var out, errOut bytes.Buffer
 
 	code := run(
-		[]string{"-journal", t.TempDir()},
+		[]string{"-snapshots", t.TempDir()},
 		errReader{err: errors.New("boom")},
 		&out,
 		&errOut,
@@ -63,7 +63,7 @@ func TestRunStopsCleanlyOnStopCommand(t *testing.T) {
 	var out, errOut bytes.Buffer
 
 	code := run(
-		[]string{"-journal", t.TempDir()},
+		[]string{"-snapshots", t.TempDir()},
 		strings.NewReader("stop\n"),
 		&out,
 		&errOut,

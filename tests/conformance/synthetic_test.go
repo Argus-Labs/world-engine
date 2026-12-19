@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/tests/conformance"
 	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
@@ -14,7 +14,7 @@ func syntheticFixture(t *testing.T) fixture {
 	t.Helper()
 
 	return newFixture(t, "synthetic", combat.WireLock(), combat.WireCodecs(),
-		combat.Module())
+		world.MakeFactory(combat.New))
 }
 
 func syntheticScenarios() []scenario {
@@ -34,13 +34,13 @@ func syntheticFight(t *testing.T) *conformance.Script {
 	s.Connect()
 	s.Recv(f.hello(3, 20))
 	s.Recv(
-		f.baseline(&worldv2.Baseline{Tick: 1, More: true, Tables: f.upserts(row{a, combat.PlayerTag{Nickname: "A"}})}),
+		f.baseline(&worldv3.Baseline{Tick: 1, More: true, Tables: f.upserts(row{a, combat.PlayerTag{Nickname: "A"}})}),
 	)
-	s.Recv(f.baseline(&worldv2.Baseline{Tick: 1, Tables: f.upserts(row{b, combat.Position{X: 1}})}))
-	s.Recv(f.tick(&worldv2.TickFrame{Tick: 2, Singletons: f.singletons(combat.Roster{Names: world.ListOf("A", "B")})}))
-	s.Recv(f.tick(&worldv2.TickFrame{Tick: 3, Upserts: f.upserts(row{b, combat.Position{Y: 2}})}))
-	s.Recv(f.tick(&worldv2.TickFrame{Tick: 4, Events: f.events(combat.Hit{Target: b})}))
-	s.Recv(f.tick(&worldv2.TickFrame{Tick: 5, Deletes: f.deletes(row{b, combat.Position{}})}))
+	s.Recv(f.baseline(&worldv3.Baseline{Tick: 1, Tables: f.upserts(row{b, combat.Position{X: 1}})}))
+	s.Recv(f.tick(&worldv3.TickFrame{Tick: 2, Singletons: f.singletons(combat.Roster{Names: []string{"A", "B"}})}))
+	s.Recv(f.tick(&worldv3.TickFrame{Tick: 3, Upserts: f.upserts(row{b, combat.Position{Y: 2}})}))
+	s.Recv(f.tick(&worldv3.TickFrame{Tick: 4, Events: f.events(combat.Hit{Target: b})}))
+	s.Recv(f.tick(&worldv3.TickFrame{Tick: 5, Deletes: f.deletes(row{b, combat.Position{}})}))
 
 	return s
 }
@@ -82,7 +82,7 @@ func syntheticBench(t *testing.T) *conformance.Script {
 		}
 
 		slices := f.upserts(rows...)
-		s.Recv(f.baseline(&worldv2.Baseline{Tick: 1000, More: part < benchParts-1, Tables: slices}))
+		s.Recv(f.baseline(&worldv3.Baseline{Tick: 1000, More: part < benchParts-1, Tables: slices}))
 	}
 
 	for step := 1; step <= 2; step++ {
@@ -94,7 +94,7 @@ func syntheticBench(t *testing.T) *conformance.Script {
 			rows = append(rows, row{benchEntity(i), combat.Position{X: x, Y: -x / 2, Altitude: float64(step)}})
 		}
 
-		s.Recv(f.tick(&worldv2.TickFrame{Tick: 1000 + uint64(step), Upserts: f.upserts(rows...)}))
+		s.Recv(f.tick(&worldv3.TickFrame{Tick: 1000 + uint64(step), Upserts: f.upserts(rows...)}))
 	}
 
 	s.Comment("Frame 3: every mob gets another tag. 300 changed rows with a string each.")
@@ -104,7 +104,7 @@ func syntheticBench(t *testing.T) *conformance.Script {
 		rows = append(rows, row{benchEntity(i), combat.EnemyTag{Type: fmt.Sprintf("mob-%03d", i), IsElite: i%7 == 0}})
 	}
 
-	s.Recv(f.tick(&worldv2.TickFrame{Tick: 1003, Upserts: f.upserts(rows...)}))
+	s.Recv(f.tick(&worldv3.TickFrame{Tick: 1003, Upserts: f.upserts(rows...)}))
 
 	s.Comment("Frames 4 and 5: every mob loses its velocity, and gets one again. 300 rows removed, 300 added.")
 
@@ -114,8 +114,8 @@ func syntheticBench(t *testing.T) *conformance.Script {
 		back = append(back, row{benchEntity(i), combat.Velocity{X: float64(i), Y: 1}})
 	}
 
-	s.Recv(f.tick(&worldv2.TickFrame{Tick: 1004, Deletes: f.deletes(gone...)}))
-	s.Recv(f.tick(&worldv2.TickFrame{Tick: 1005, Upserts: f.upserts(back...)}))
+	s.Recv(f.tick(&worldv3.TickFrame{Tick: 1004, Deletes: f.deletes(gone...)}))
+	s.Recv(f.tick(&worldv3.TickFrame{Tick: 1005, Upserts: f.upserts(back...)}))
 
 	s.Comment("Frame 6: an event of numbers about every mob. 300 events.")
 
@@ -124,7 +124,7 @@ func syntheticBench(t *testing.T) *conformance.Script {
 		deaths = append(deaths, combat.EnemyDeath{Enemy: benchEntity(i), Pos: combat.Position{X: float64(i), Y: 2}})
 	}
 
-	s.Recv(f.tick(&worldv2.TickFrame{Tick: 1006, Events: f.events(deaths...)}))
+	s.Recv(f.tick(&worldv3.TickFrame{Tick: 1006, Events: f.events(deaths...)}))
 
 	return s
 }

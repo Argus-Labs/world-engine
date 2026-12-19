@@ -7,7 +7,10 @@ syntax = "proto3";
 
 package shapes;
 
-// The component depot.Jar, type ID 1.
+// Private tables and vars, timers, outboxes, inputs, snapshotters, and the structs only they
+// hold, are left out: no client receives them.
+
+// The table depot.Jar, type ID 1.
 message depot_Jar {
   string Label = 1;
   double Grams = 2;
@@ -18,71 +21,50 @@ message depot_Jar {
 message depot_Restock {
   depot_Jar Jar = 1;
   uint32 Count = 2;
-  depot_Vec At = 3;
+  depot_Restock_At At = 3;
 }
 
-// The event depot.Restocked, type ID 3.
-message depot_Restocked {
-  uint32 Stock = 1;
-  depot_Shelf Shelf = 2;
-  depot_Vec At = 3;
-}
-
-// The struct depot.Shelf.
-message depot_Shelf {
-  // An array: no elements, or exactly 2.
-  repeated depot_Jar Jars = 1;
-  sint32 Level = 2;
-}
-
-// The singleton depot.Stock, type ID 4.
-message depot_Stock {
-  uint32 Value = 1;
-}
-
-// The struct depot.Vec.
-message depot_Vec {
+// The struct depot.Restock.At.
+message depot_Restock_At {
   float X = 1;
   float Y = 2;
   float Z = 3;
 }
 
-// The struct shapes.Action.
-message Action {
-  Result Result = 1;
+// The event depot.Restocked, type ID 3.
+message depot_Restocked {
+  uint32 Stock = 1;
+  depot_Restocked_Shelf Shelf = 2;
+  depot_Restocked_At At = 3;
 }
 
-// The signal shapes.Bell, type ID 5.
-message Bell {
-  uint32 Rings = 1;
-  Vec At = 2;
+// The struct depot.Restocked.At.
+message depot_Restocked_At {
+  float X = 1;
+  float Y = 2;
+  float Z = 3;
 }
 
-// The struct shapes.Cell.
-message Cell {
-  sint32 Col = 1;
-  sint32 Row = 2;
-  bool On = 3;
+// The struct depot.Restocked.Shelf.
+message depot_Restocked_Shelf {
+  // An array: no elements, or exactly 2.
+  repeated depot_Jar Jars = 1;
+  sint32 Level = 2;
+}
+
+// The var depot.Stock, type ID 4.
+message depot_Stock {
+  uint32 Value = 1;
 }
 
 // The event shapes.Echo, type ID 6.
 message Echo {
-  Everything All = 1;
+  shapes_Echo_All All = 1;
   fixed64 From = 2;
 }
 
-// The component shapes.Empty, type ID 7.
-message Empty {
-}
-
-// The struct shapes.Entity.
-message Entity {
-  fixed64 ID = 1;
-  fixed64 Other = 2;
-}
-
-// The struct shapes.Everything.
-message Everything {
+// The struct shapes.Echo.All.
+message shapes_Echo_All {
   Scalars Scalars = 1;
   Shapes Shapes = 2;
   Measures Measures = 3;
@@ -93,18 +75,22 @@ message Everything {
   repeated sint32 Grid = 7;
 }
 
-// The component shapes.Grid, type ID 8.
+// The table shapes.Empty, type ID 7.
+message Empty {
+}
+
+// The table shapes.Grid, type ID 8.
 message Grid {
   // An array: no elements, or exactly 4.
   repeated sint32 Value = 1;
 }
 
-// The singleton shapes.Heat, type ID 9.
+// The var shapes.Heat, type ID 9.
 message Heat {
   double Value = 1;
 }
 
-// The component shapes.Leaf, type ID 10.
+// The table shapes.Leaf, type ID 10.
 message Leaf {
   // One element of Rows: protobuf cannot nest a collection in another directly.
   message RowsItem {
@@ -118,7 +104,7 @@ message Leaf {
   repeated RowsItem Rows = 5;
 }
 
-// The component shapes.Measures, type ID 11.
+// The table shapes.Measures, type ID 11.
 message Measures {
   // One element of Tiers: protobuf cannot nest a collection in another directly.
   message TiersItem {
@@ -149,22 +135,22 @@ message Order {
   fixed64 For = 4;
 }
 
-// The struct shapes.Result.
-message Result {
-  bool Ok = 1;
-  sint32 Code = 2;
-}
-
-// The singleton shapes.Round, type ID 13.
+// The var shapes.Round, type ID 13.
 message Round {
   uint32 Number = 1;
-  Vec Best = 2;
+  shapes_Round_Best Best = 2;
   map<string, sint64> Board = 3;
   // An array: no elements, or exactly 4.
   repeated sint32 Grid = 4;
 }
 
-// The component shapes.Scalars, type ID 14.
+// The struct shapes.Round.Best.
+message shapes_Round_Best {
+  double X = 1;
+  double Y = 2;
+}
+
+// The table shapes.Scalars, type ID 14.
 message Scalars {
   bool B = 1;
   sint64 I = 2;
@@ -199,7 +185,7 @@ message Served {
   depot_Jar Jar = 4;
 }
 
-// The component shapes.Shapes, type ID 16.
+// The table shapes.Shapes, type ID 16.
 message Shapes {
   // One element of Pairs: protobuf cannot nest a collection in another directly.
   message PairsItem {
@@ -246,7 +232,7 @@ message Shapes {
   // One element of ByLabel: protobuf cannot nest a collection in another directly.
   message ByLabelItem {
     // An array: no elements, or exactly 2.
-    repeated Vec Items = 1;
+    repeated shapes_Shapes_ByLabel Items = 1;
   }
 
   // One element of OfMaps: protobuf cannot nest a collection in another directly.
@@ -254,13 +240,13 @@ message Shapes {
     map<sint32, bool> Items = 1;
   }
 
-  Vec Vec = 1;
-  Cell Cell = 2;
+  shapes_Shapes_Vec Vec = 1;
+  shapes_Shapes_Cell Cell = 2;
   Leaf Leaf = 3;
   depot_Jar Jar = 4;
-  depot_Shelf Shelf = 5;
+  shapes_Shapes_Shelf Shelf = 5;
   uint32 Stock = 6;
-  depot_Vec Far = 7;
+  shapes_Shapes_Far Far = 7;
   // A byte array: no bytes, or exactly 8.
   bytes Hash = 8;
   // A byte array: no bytes, or exactly 5.
@@ -269,9 +255,9 @@ message Shapes {
   // An array: no elements, or exactly 4.
   repeated sint32 Grid = 11;
   // An array: no elements, or exactly 2.
-  repeated Vec Vecs = 12;
+  repeated shapes_Shapes_Vecs Vecs = 12;
   // An array: no elements, or exactly 3.
-  repeated Cell Cells = 13;
+  repeated shapes_Shapes_Cells Cells = 13;
   // An array: no elements, or exactly 3.
   repeated string Names = 14;
   // An array: no elements, or exactly 3.
@@ -290,8 +276,8 @@ message Shapes {
   repeated float Ratios = 24;
   repeated double Doubles = 25;
   repeated string Strs = 26;
-  repeated Vec VecList = 27;
-  repeated Cell Cells2 = 28;
+  repeated shapes_Shapes_VecList VecList = 27;
+  repeated shapes_Shapes_Cells2 Cells2 = 28;
   repeated Leaf Leaves = 29;
   repeated depot_Jar Jars = 30;
   repeated fixed64 Targets = 31;
@@ -311,50 +297,98 @@ message Shapes {
   map<uint64, ByKeyItem> ByKey = 43;
   map<string, ByLabelItem> ByLabel = 44;
   map<fixed64, bool> ByEnt = 45;
-  map<uint32, Cell> ByLevel = 46;
+  map<uint32, shapes_Shapes_ByLevel> ByLevel = 46;
   map<string, OfMapsItem> OfMaps = 47;
   map<string, bytes> OfBlobs = 48;
   map<sint32, bytes> OfHash = 49;
   map<uint32, fixed64> OfEnts = 50;
 }
 
-// The command shapes.Submit, type ID 17.
-message Submit {
-  Everything All = 1;
-  uint32 Seq = 2;
-}
-
-// The struct shapes.System.
-message System {
-  Task Task = 1;
-  Entity Entity = 2;
-}
-
-// The struct shapes.Table.
-message Table {
-  repeated System Rows = 1;
-}
-
-// The struct shapes.Task.
-message Task {
-  Action Action = 1;
-}
-
-// The queue shapes.Ticket, type ID 18.
-message Ticket {
-  string Dish = 1;
-  uint64 Due = 2;
-  sfixed64 Weight = 3;
-  repeated string Extras = 4;
-}
-
-// The struct shapes.Vec.
-message Vec {
+// The struct shapes.Shapes.ByLabel.
+message shapes_Shapes_ByLabel {
   double X = 1;
   double Y = 2;
 }
 
-// The component shapes.Words, type ID 19.
+// The struct shapes.Shapes.ByLevel.
+message shapes_Shapes_ByLevel {
+  sint32 Col = 1;
+  sint32 Row = 2;
+  bool On = 3;
+}
+
+// The struct shapes.Shapes.Cell.
+message shapes_Shapes_Cell {
+  sint32 Col = 1;
+  sint32 Row = 2;
+  bool On = 3;
+}
+
+// The struct shapes.Shapes.Cells.
+message shapes_Shapes_Cells {
+  sint32 Col = 1;
+  sint32 Row = 2;
+  bool On = 3;
+}
+
+// The struct shapes.Shapes.Cells2.
+message shapes_Shapes_Cells2 {
+  sint32 Col = 1;
+  sint32 Row = 2;
+  bool On = 3;
+}
+
+// The struct shapes.Shapes.Far.
+message shapes_Shapes_Far {
+  float X = 1;
+  float Y = 2;
+  float Z = 3;
+}
+
+// The struct shapes.Shapes.Shelf.
+message shapes_Shapes_Shelf {
+  // An array: no elements, or exactly 2.
+  repeated depot_Jar Jars = 1;
+  sint32 Level = 2;
+}
+
+// The struct shapes.Shapes.Vec.
+message shapes_Shapes_Vec {
+  double X = 1;
+  double Y = 2;
+}
+
+// The struct shapes.Shapes.VecList.
+message shapes_Shapes_VecList {
+  double X = 1;
+  double Y = 2;
+}
+
+// The struct shapes.Shapes.Vecs.
+message shapes_Shapes_Vecs {
+  double X = 1;
+  double Y = 2;
+}
+
+// The command shapes.Submit, type ID 17.
+message Submit {
+  shapes_Submit_All All = 1;
+  uint32 Seq = 2;
+}
+
+// The struct shapes.Submit.All.
+message shapes_Submit_All {
+  Scalars Scalars = 1;
+  Shapes Shapes = 2;
+  Measures Measures = 3;
+  Words Words = 4;
+  Empty Empty = 5;
+  double Heat = 6;
+  // An array: no elements, or exactly 4.
+  repeated sint32 Grid = 7;
+}
+
+// The table shapes.Words, type ID 19.
 message Words {
   sint32 Class = 1;
   bool Event = 2;
@@ -362,7 +396,7 @@ message Words {
   uint32 Out = 4;
   string Ref = 5;
   repeated string Params = 6;
-  Vec Default = 7;
+  shapes_Words_Default Default = 7;
   // An array: no elements, or exactly 2.
   repeated sint32 Lock = 8;
   map<string, sint32> Object = 9;
@@ -376,5 +410,44 @@ message Words {
   uint32 ID = 17;
   sint32 HTTPCode = 18;
   sint64 Value = 19;
-  Table Table = 20;
+  shapes_Words_Table Table = 20;
+}
+
+// The struct shapes.Words.Default.
+message shapes_Words_Default {
+  double X = 1;
+  double Y = 2;
+}
+
+// The struct shapes.Words.Table.
+message shapes_Words_Table {
+  repeated shapes_Words_Table_Rows Rows = 1;
+}
+
+// The struct shapes.Words.Table.Rows.
+message shapes_Words_Table_Rows {
+  shapes_Words_Table_Rows_Task Task = 1;
+  shapes_Words_Table_Rows_Entity Entity = 2;
+}
+
+// The struct shapes.Words.Table.Rows.Entity.
+message shapes_Words_Table_Rows_Entity {
+  fixed64 ID = 1;
+  fixed64 Other = 2;
+}
+
+// The struct shapes.Words.Table.Rows.Task.
+message shapes_Words_Table_Rows_Task {
+  shapes_Words_Table_Rows_Task_Action Action = 1;
+}
+
+// The struct shapes.Words.Table.Rows.Task.Action.
+message shapes_Words_Table_Rows_Task_Action {
+  shapes_Words_Table_Rows_Task_Action_Result Result = 1;
+}
+
+// The struct shapes.Words.Table.Rows.Task.Action.Result.
+message shapes_Words_Table_Rows_Task_Action_Result {
+  bool Ok = 1;
+  sint32 Code = 2;
 }

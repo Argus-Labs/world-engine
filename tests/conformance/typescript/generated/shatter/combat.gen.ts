@@ -29,7 +29,7 @@ export const project = { shardId: "combat", gameId: "", authUrl: "" };
 export function connect(options: ConnectOptions) {
   return openShard(options, {
     protocolEpoch: 1,
-    schemaHash: "qo9Ph/+cDkzZ0TDIhz+5CbxD+CB6t57LK5rJZHAFIvI=",
+    schemaHash: "fCOBjBlqokAMSjcXpYei8PpYKsSWxdkumOYF9xdaW80=",
     descriptor: "Cgxjb21iYXQucHJvdG8SBmNvbWJhdCI4CgZBdHRhY2sSFgoGVGFyZ2V0GAEgASgGUgZUYXJnZXQSFgoGQW1vdW50GAIgASgRUgZBbW91bnQiJQoLQ2FzdFNoYXR0ZXISFgoGVGFyZ2V0GAEgASgGUgZUYXJnZXQiWwoLRGFtYWdlRGVhbHQSFgoGVGFyZ2V0GAEgASgGUgZUYXJnZXQSFgoGQW1vdW50GAIgASgRUgZBbW91bnQSHAoJU2hhdHRlcmVkGAMgASgIUglTaGF0dGVyZWQiNAoGSGVhbHRoEhgKB0N1cnJlbnQYASABKBFSB0N1cnJlbnQSEAoDTWF4GAIgASgRUgNNYXgiRQoLU2hhdHRlck1hcmsSGAoHUGVyY2VudBgBIAEoEVIHUGVyY2VudBIcCglFeHBpcmVzQXQYAiABKARSCUV4cGlyZXNBdGIGcHJvdG8z",
   }, (s) => ({
     tables: {

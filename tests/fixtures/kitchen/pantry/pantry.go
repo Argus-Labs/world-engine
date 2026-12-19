@@ -1,14 +1,14 @@
-// Package pantry is the second package of the generator's fixture shard: it declares a module of
-// its own, and package kitchen holds its types as fields.
+// Package pantry is the second package of the generator's fixture shard: it registers private
+// stores of its own, and package kitchen holds its types as fields.
 package pantry
 
 import "github.com/argus-labs/world-engine/world"
 
-// Jar is a component, and a struct that types of package kitchen hold.
+// Jar is a table row type, and a struct that types of package kitchen hold.
 type Jar struct {
 	Label string
 	Grams float64
-	Tags  world.List[string]
+	Tags  []string
 }
 
 // Shelf is a struct that only types of another package hold.
@@ -20,10 +20,16 @@ type Shelf struct {
 // Stock is a registered type that is not a struct.
 type Stock uint32
 
-// Module declares the pantry's types.
-func Module() world.ModuleDef {
-	return world.Module("pantry",
-		world.Component[Jar](),
-		world.Singleton[Stock](),
-	)
+// Pantry holds pantry's registered handles.
+type Pantry struct {
+	Jars  world.Table[Jar]
+	Stock world.Var[Stock]
+}
+
+// New registers the pantry's stores on reg.
+func New(reg *world.Registry) *Pantry {
+	return &Pantry{
+		Jars:  world.NewTable[Jar](reg, "pantry.Jar"),
+		Stock: world.NewVar[Stock](reg, "pantry.Stock"),
+	}
 }

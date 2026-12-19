@@ -5,9 +5,11 @@ package shapes
 import (
 	_ "embed"
 
+	"bytes"
 	"github.com/argus-labs/world-engine/tests/conformance/shapes/depot"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/fixed"
+	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -20,26 +22,38 @@ func WireLock() string {
 	return wireLock
 }
 
-// WireCodecs returns the generated codec of every type this package's modules register. A server
-// passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
+// WireCatalog binds a world schema to the generated lock and codecs.
+func WireCatalog(schema []world.SchemaEntry) (*wire.Catalog, error) {
+	return wire.BindText(schema, WireLock(), wire.WithCodecs(WireCodecs()...))
+}
+
+// Definition binds the game constructor to its generated protocol.
+func Definition(configure ...func(*server.Options)) world.Definition {
+	return server.Define(world.MakeFactory(New), WireLock(), WireCodecs(), configure...)
+}
+
+// WireCodecs returns the generated wire codecs for this package.
 func WireCodecs() []wire.Generated {
-	return []wire.Generated{
-		wire.GeneratedCodec(0x574b16239c74dbad, wireAppendBell, wireDecodeBell, wireEqualBell),             // shapes.Bell
-		wire.GeneratedCodec(0xd9740d478617ad16, wireAppendEcho, wireDecodeEcho, wireEqualEcho),             // shapes.Echo
-		wire.GeneratedCodec(0xd80291ca0a532a02, wireAppendEmpty, wireDecodeEmpty, wireEqualEmpty),          // shapes.Empty
-		wire.GeneratedCodec(0x4a046362c2e82a0c, wireAppendGrid, wireDecodeGrid, wireEqualGrid),             // shapes.Grid
-		wire.GeneratedCodec(0xb6f95950f83835b1, wireAppendHeat, wireDecodeHeat, wireEqualHeat),             // shapes.Heat
-		wire.GeneratedCodec(0x84cbe5061e6c6d36, wireAppendLeaf, wireDecodeLeaf, wireEqualLeaf),             // shapes.Leaf
-		wire.GeneratedCodec(0x84f2b7a2468df2f5, wireAppendMeasures, wireDecodeMeasures, wireEqualMeasures), // shapes.Measures
+	codecs := []wire.Generated{
+		wire.GeneratedCodec(0xe7b3443762e0bed3, wireAppendBell, wireDecodeBell, wireEqualBell),             // shapes.Bell
+		wire.GeneratedCodec(0xcd4ab8b9e5ad14ee, wireAppendEcho, wireDecodeEcho, wireEqualEcho),             // shapes.Echo
+		wire.GeneratedCodec(0xd89254e6ead8059d, wireAppendEmpty, wireDecodeEmpty, wireEqualEmpty),          // shapes.Empty
+		wire.GeneratedCodec(0xc7cdfadb1e99c77d, wireAppendGrid, wireDecodeGrid, wireEqualGrid),             // shapes.Grid
+		wire.GeneratedCodec(0x12b9bf1e55b6c4c9, wireAppendHeat, wireDecodeHeat, wireEqualHeat),             // shapes.Heat
+		wire.GeneratedCodec(0x635bb221d670286e, wireAppendLeaf, wireDecodeLeaf, wireEqualLeaf),             // shapes.Leaf
+		wire.GeneratedCodec(0x0eea3bca96c53f0b, wireAppendMeasures, wireDecodeMeasures, wireEqualMeasures), // shapes.Measures
 		wire.GeneratedCodec(0xb80708f283843489, wireAppendOrder, wireDecodeOrder, wireEqualOrder),          // shapes.Order
-		wire.GeneratedCodec(0x73147bea4d9a6fb5, wireAppendRound, wireDecodeRound, wireEqualRound),          // shapes.Round
-		wire.GeneratedCodec(0xf39e7d22dd3aeab1, wireAppendScalars, wireDecodeScalars, wireEqualScalars),    // shapes.Scalars
-		wire.GeneratedCodec(0x2851c77bc215b40b, wireAppendServed, wireDecodeServed, wireEqualServed),       // shapes.Served
-		wire.GeneratedCodec(0xa9c9295d1c526ee1, wireAppendShapes, wireDecodeShapes, wireEqualShapes),       // shapes.Shapes
-		wire.GeneratedCodec(0x6b70cf08820e5296, wireAppendSubmit, wireDecodeSubmit, wireEqualSubmit),       // shapes.Submit
-		wire.GeneratedCodec(0x1489bb108463d959, wireAppendTicket, wireDecodeTicket, wireEqualTicket),       // shapes.Ticket
-		wire.GeneratedCodec(0xc5e456c8d48fe3b2, wireAppendWords, wireDecodeWords, wireEqualWords),          // shapes.Words
+		wire.GeneratedCodec(0xab18562220158646, wireAppendRound, wireDecodeRound, wireEqualRound),          // shapes.Round
+		wire.GeneratedCodec(0x5fb14b5e57630b3e, wireAppendScalars, wireDecodeScalars, wireEqualScalars),    // shapes.Scalars
+		wire.GeneratedCodec(0x431327cfc0c547a8, wireAppendServed, wireDecodeServed, wireEqualServed),       // shapes.Served
+		wire.GeneratedCodec(0xe1d4b1e37c0b4b7a, wireAppendShapes, wireDecodeShapes, wireEqualShapes),       // shapes.Shapes
+		wire.GeneratedCodec(0x470569703bdfb218, wireAppendSubmit, wireDecodeSubmit, wireEqualSubmit),       // shapes.Submit
+		wire.GeneratedCodec(0x4a2d6006b53366f8, wireAppendTicket, wireDecodeTicket, wireEqualTicket),       // shapes.Ticket
+		wire.GeneratedCodec(0xe682afd607bfe4ac, wireAppendWords, wireDecodeWords, wireEqualWords),          // shapes.Words
 	}
+	codecs = append(codecs, depot.WireCodecs()...)
+
+	return codecs
 }
 
 func wireAppendAction(b []byte, v *Action) []byte {
@@ -71,10 +85,34 @@ func wireAppendCell(b []byte, v *Cell) []byte {
 	return b
 }
 
+func wireAppendCell2(b []byte, v *Cell) []byte {
+	b = wire.AppendSint(b, 1, v.Col)
+	b = wire.AppendSint(b, 2, v.Row)
+	b = wire.AppendBool(b, 3, v.On)
+
+	return b
+}
+
+func wireAppendCell3(b []byte, v *Cell) []byte {
+	b = wire.AppendSint(b, 1, v.Col)
+	b = wire.AppendSint(b, 2, v.Row)
+	b = wire.AppendBool(b, 3, v.On)
+
+	return b
+}
+
+func wireAppendCell4(b []byte, v *Cell) []byte {
+	b = wire.AppendSint(b, 1, v.Col)
+	b = wire.AppendSint(b, 2, v.Row)
+	b = wire.AppendBool(b, 3, v.On)
+
+	return b
+}
+
 func wireAppendDepotJar(b []byte, v *depot.Jar) []byte {
 	b = wire.AppendString(b, 1, v.Label)
 	b = wire.AppendFloat64(b, 2, v.Grams)
-	b = wireFieldListOfString(b, 3, &v.Tags)
+	b = wireFieldListOfString(b, 3, v.Tags)
 
 	return b
 }
@@ -109,7 +147,7 @@ func wireAppendEmpty(b []byte, v *Empty) []byte {
 	return b
 }
 
-func wireAppendEntity2(b []byte, v *Entity) []byte {
+func wireAppendEntity(b []byte, v *Entity) []byte {
 	b = wire.AppendFixed64(b, 1, v.ID)
 	b = wire.AppendFixed64(b, 2, v.Other)
 
@@ -135,13 +173,37 @@ func wireAppendEverything(b []byte, v *Everything) []byte {
 	b = wireAppendEmpty(b, &v.Empty)
 	b = wire.EndField(b, 5, s0)
 	b = wire.AppendFloat64(b, 6, v.Heat)
-	b = wireFieldGrid(b, 7, &v.Grid)
+	b = wireFieldGrid2(b, 7, &v.Grid)
+
+	return b
+}
+
+func wireAppendEverything2(b []byte, v *Everything) []byte {
+	var s0 int
+
+	b, s0 = wire.BeginMessage(b, 1)
+	b = wireAppendScalars(b, &v.Scalars)
+	b = wire.EndField(b, 1, s0)
+	b, s0 = wire.BeginMessage(b, 2)
+	b = wireAppendShapes(b, &v.Shapes)
+	b = wire.EndField(b, 2, s0)
+	b, s0 = wire.BeginMessage(b, 3)
+	b = wireAppendMeasures(b, &v.Measures)
+	b = wire.EndField(b, 3, s0)
+	b, s0 = wire.BeginMessage(b, 4)
+	b = wireAppendWords(b, &v.Words)
+	b = wire.EndField(b, 4, s0)
+	b, s0 = wire.BeginMessage(b, 5)
+	b = wireAppendEmpty(b, &v.Empty)
+	b = wire.EndField(b, 5, s0)
+	b = wire.AppendFloat64(b, 6, v.Heat)
+	b = wireFieldGrid2(b, 7, &v.Grid)
 
 	return b
 }
 
 func wireAppendGrid(b []byte, v *Grid) []byte {
-	b = wireFieldGrid(b, 1, v)
+	b = wireFieldGrid2(b, 1, v)
 
 	return b
 }
@@ -155,9 +217,9 @@ func wireAppendHeat(b []byte, v *Heat) []byte {
 func wireAppendLeaf(b []byte, v *Leaf) []byte {
 	b = wire.AppendString(b, 1, v.Name)
 	b = wire.AppendFloat64(b, 2, v.Heat)
-	b = wireFieldListOfLeaf(b, 3, &v.Kids)
-	b = wireFieldMapOfStringToLeaf(b, 4, &v.Mem)
-	b = wireFieldListOfListOfLeaf(b, 5, &v.Rows)
+	b = wireFieldListOfLeaf(b, 3, v.Kids)
+	b = wireFieldMapOfStringToLeaf(b, 4, v.Mem)
+	b = wireFieldListOfListOfLeaf(b, 5, v.Rows)
 
 	return b
 }
@@ -165,11 +227,11 @@ func wireAppendLeaf(b []byte, v *Leaf) []byte {
 func wireAppendMeasures(b []byte, v *Measures) []byte {
 	b = wire.AppendSfixed64(b, 1, v.Weight)
 	b = wireFieldArray3OfFixed(b, 2, &v.Row)
-	b = wireFieldListOfFixed(b, 3, &v.Weights)
-	b = wireFieldMapOfStringToFixed(b, 4, &v.ByName)
-	b = wireFieldMapOfFixedToString(b, 5, &v.ByWeight)
-	b = wireFieldListOfListOfFixed(b, 6, &v.Tiers)
-	b = wireFieldListOfArray2OfFixed(b, 7, &v.Steps)
+	b = wireFieldListOfFixed(b, 3, v.Weights)
+	b = wireFieldMapOfStringToFixed(b, 4, v.ByName)
+	b = wireFieldMapOfFixedToString(b, 5, v.ByWeight)
+	b = wireFieldListOfListOfFixed(b, 6, v.Tiers)
+	b = wireFieldListOfArray2OfFixed(b, 7, v.Steps)
 
 	return b
 }
@@ -177,7 +239,7 @@ func wireAppendMeasures(b []byte, v *Measures) []byte {
 func wireAppendOrder(b []byte, v *Order) []byte {
 	b = wire.AppendString(b, 1, v.Dish)
 	b = wire.AppendUint(b, 2, v.Count)
-	b = wireFieldListOfString(b, 3, &v.Notes)
+	b = wireFieldListOfString(b, 3, v.Notes)
 	b = wire.AppendFixed64(b, 4, v.For)
 
 	return b
@@ -195,10 +257,10 @@ func wireAppendRound(b []byte, v *Round) []byte {
 
 	b = wire.AppendUint(b, 1, v.Number)
 	b, s0 = wire.BeginMessage(b, 2)
-	b = wireAppendVec(b, &v.Best)
+	b = wireAppendVec2(b, &v.Best)
 	b = wire.EndField(b, 2, s0)
-	b = wireFieldMapOfStringToScore(b, 3, &v.Board)
-	b = wireFieldGrid(b, 4, &v.Grid)
+	b = wireFieldMapOfStringToScore(b, 3, v.Board)
+	b = wireFieldGrid2(b, 4, &v.Grid)
 
 	return b
 }
@@ -248,7 +310,7 @@ func wireAppendShapes(b []byte, v *Shapes) []byte {
 	var s0 int
 
 	b, s0 = wire.BeginMessage(b, 1)
-	b = wireAppendVec(b, &v.Vec)
+	b = wireAppendVec3(b, &v.Vec)
 	b = wire.EndField(b, 1, s0)
 	b, s0 = wire.BeginMessage(b, 2)
 	b = wireAppendCell(b, &v.Cell)
@@ -269,7 +331,7 @@ func wireAppendShapes(b []byte, v *Shapes) []byte {
 	b = wire.AppendByteArray(b, 8, v.Hash[:])
 	b = wire.AppendByteArray(b, 9, v.Raw[:])
 	b = wire.AppendBytes(b, 10, v.Blob)
-	b = wireFieldGrid(b, 11, &v.Grid)
+	b = wireFieldGrid2(b, 11, &v.Grid)
 	b = wireFieldArray2OfVec(b, 12, &v.Vecs)
 	b = wireFieldArray3OfCell(b, 13, &v.Cells)
 	b = wireFieldArray3OfString(b, 14, &v.Names)
@@ -277,38 +339,38 @@ func wireAppendShapes(b []byte, v *Shapes) []byte {
 	b = wireFieldArray3OfFlag(b, 16, &v.Flags)
 	b = wireFieldArray3OfLevel(b, 17, &v.Levels)
 	b = wireFieldArray2OfEntity(b, 18, &v.Ents)
-	b = wireFieldListOfInt32(b, 19, &v.Ints)
-	b = wireFieldListOfInt64(b, 20, &v.Longs)
-	b = wireFieldListOfUint16(b, 21, &v.Narrow)
-	b = wireFieldListOfUint64(b, 22, &v.Wide)
-	b = wireFieldListOfBool(b, 23, &v.Bools)
-	b = wireFieldListOfRatio(b, 24, &v.Ratios)
-	b = wireFieldListOfFloat64(b, 25, &v.Doubles)
-	b = wireFieldListOfString(b, 26, &v.Strs)
-	b = wireFieldListOfVec(b, 27, &v.VecList)
-	b = wireFieldListOfCell(b, 28, &v.Cells2)
-	b = wireFieldListOfLeaf(b, 29, &v.Leaves)
-	b = wireFieldListOfDepotJar(b, 30, &v.Jars)
-	b = wireFieldListOfEntity(b, 31, &v.Targets)
-	b = wireFieldListOfHash(b, 32, &v.Hashes)
-	b = wireFieldListOfListOfUint8(b, 33, &v.Blobs)
-	b = wireFieldListOfArray2OfFloat32(b, 34, &v.Pairs)
-	b = wireFieldListOfListOfInt32(b, 35, &v.Nested)
-	b = wireFieldListOfListOfListOfString(b, 36, &v.Deep)
-	b = wireFieldListOfMapOfStringToInt(b, 37, &v.Maps)
+	b = wireFieldListOfInt32(b, 19, v.Ints)
+	b = wireFieldListOfInt64(b, 20, v.Longs)
+	b = wireFieldListOfUint16(b, 21, v.Narrow)
+	b = wireFieldListOfUint64(b, 22, v.Wide)
+	b = wireFieldListOfBool(b, 23, v.Bools)
+	b = wireFieldListOfRatio(b, 24, v.Ratios)
+	b = wireFieldListOfFloat64(b, 25, v.Doubles)
+	b = wireFieldListOfString(b, 26, v.Strs)
+	b = wireFieldListOfVec(b, 27, v.VecList)
+	b = wireFieldListOfCell(b, 28, v.Cells2)
+	b = wireFieldListOfLeaf(b, 29, v.Leaves)
+	b = wireFieldListOfDepotJar(b, 30, v.Jars)
+	b = wireFieldListOfEntity(b, 31, v.Targets)
+	b = wireFieldListOfHash(b, 32, v.Hashes)
+	b = wireFieldListOfListOfUint8(b, 33, v.Blobs)
+	b = wireFieldListOfArray2OfFloat32(b, 34, v.Pairs)
+	b = wireFieldListOfListOfInt32(b, 35, v.Nested)
+	b = wireFieldListOfListOfListOfString(b, 36, v.Deep)
+	b = wireFieldListOfMapOfStringToInt(b, 37, v.Maps)
 	b = wireFieldArray2OfListOfString(b, 38, &v.Lists)
 	b = wireFieldArray2OfArray3OfInt16(b, 39, &v.Grids)
-	b = wireFieldMapOfStringToFloat32(b, 40, &v.ByName)
-	b = wireFieldMapOfInt16ToLeaf(b, 41, &v.ByID)
-	b = wireFieldMapOfInt64ToUint32(b, 42, &v.ByLong)
-	b = wireFieldMapOfUint64ToListOfInt64(b, 43, &v.ByKey)
-	b = wireFieldMapOfLabelToArray2OfVec(b, 44, &v.ByLabel)
-	b = wireFieldMapOfEntityToBool(b, 45, &v.ByEnt)
-	b = wireFieldMapOfLevelToCell(b, 46, &v.ByLevel)
-	b = wireFieldMapOfStringToMapOfInt32ToBool(b, 47, &v.OfMaps)
-	b = wireFieldMapOfStringToListOfUint8(b, 48, &v.OfBlobs)
-	b = wireFieldMapOfInt8ToHash(b, 49, &v.OfHash)
-	b = wireFieldMapOfUint32ToEntity(b, 50, &v.OfEnts)
+	b = wireFieldMapOfStringToFloat32(b, 40, v.ByName)
+	b = wireFieldMapOfInt16ToLeaf(b, 41, v.ByID)
+	b = wireFieldMapOfInt64ToUint32(b, 42, v.ByLong)
+	b = wireFieldMapOfUint64ToListOfInt64(b, 43, v.ByKey)
+	b = wireFieldMapOfLabelToArray2OfVec(b, 44, v.ByLabel)
+	b = wireFieldMapOfEntityToBool(b, 45, v.ByEnt)
+	b = wireFieldMapOfLevelToCell(b, 46, v.ByLevel)
+	b = wireFieldMapOfStringToMapOfInt32ToBool(b, 47, v.OfMaps)
+	b = wireFieldMapOfStringToListOfUint8(b, 48, v.OfBlobs)
+	b = wireFieldMapOfInt8ToHash(b, 49, v.OfHash)
+	b = wireFieldMapOfUint32ToEntity(b, 50, v.OfEnts)
 
 	return b
 }
@@ -317,7 +379,7 @@ func wireAppendSubmit(b []byte, v *Submit) []byte {
 	var s0 int
 
 	b, s0 = wire.BeginMessage(b, 1)
-	b = wireAppendEverything(b, &v.All)
+	b = wireAppendEverything2(b, &v.All)
 	b = wire.EndField(b, 1, s0)
 	b = wire.AppendUint(b, 2, v.Seq)
 
@@ -331,14 +393,14 @@ func wireAppendSystem(b []byte, v *System) []byte {
 	b = wireAppendTask(b, &v.Task)
 	b = wire.EndField(b, 1, s0)
 	b, s0 = wire.BeginMessage(b, 2)
-	b = wireAppendEntity2(b, &v.Entity)
+	b = wireAppendEntity(b, &v.Entity)
 	b = wire.EndField(b, 2, s0)
 
 	return b
 }
 
 func wireAppendTable(b []byte, v *Table) []byte {
-	b = wireFieldListOfSystem(b, 1, &v.Rows)
+	b = wireFieldListOfSystem(b, 1, v.Rows)
 
 	return b
 }
@@ -357,7 +419,7 @@ func wireAppendTicket(b []byte, v *Ticket) []byte {
 	b = wire.AppendString(b, 1, v.Dish)
 	b = wire.AppendUint(b, 2, v.Due)
 	b = wire.AppendSfixed64(b, 3, v.Weight)
-	b = wireFieldListOfString(b, 4, &v.Extras)
+	b = wireFieldListOfString(b, 4, v.Extras)
 
 	return b
 }
@@ -374,6 +436,48 @@ func wireAppendVec(b []byte, v *Vec) []byte {
 	return b
 }
 
+func wireAppendVec2(b []byte, v *Vec) []byte {
+	b = wire.AppendFloat64(b, 1, v.X)
+	b = wire.AppendFloat64(b, 2, v.Y)
+
+	return b
+}
+
+func wireAppendVec3(b []byte, v *Vec) []byte {
+	b = wire.AppendFloat64(b, 1, v.X)
+	b = wire.AppendFloat64(b, 2, v.Y)
+
+	return b
+}
+
+func wireAppendVec4(b []byte, v *Vec) []byte {
+	b = wire.AppendFloat64(b, 1, v.X)
+	b = wire.AppendFloat64(b, 2, v.Y)
+
+	return b
+}
+
+func wireAppendVec5(b []byte, v *Vec) []byte {
+	b = wire.AppendFloat64(b, 1, v.X)
+	b = wire.AppendFloat64(b, 2, v.Y)
+
+	return b
+}
+
+func wireAppendVec6(b []byte, v *Vec) []byte {
+	b = wire.AppendFloat64(b, 1, v.X)
+	b = wire.AppendFloat64(b, 2, v.Y)
+
+	return b
+}
+
+func wireAppendVec7(b []byte, v *Vec) []byte {
+	b = wire.AppendFloat64(b, 1, v.X)
+	b = wire.AppendFloat64(b, 2, v.Y)
+
+	return b
+}
+
 func wireAppendWords(b []byte, v *Words) []byte {
 	var s0 int
 
@@ -382,12 +486,12 @@ func wireAppendWords(b []byte, v *Words) []byte {
 	b = wire.AppendUint(b, 3, v.In)
 	b = wire.AppendUint(b, 4, v.Out)
 	b = wire.AppendString(b, 5, v.Ref)
-	b = wireFieldListOfString(b, 6, &v.Params)
+	b = wireFieldListOfString(b, 6, v.Params)
 	b, s0 = wire.BeginMessage(b, 7)
-	b = wireAppendVec(b, &v.Default)
+	b = wireAppendVec4(b, &v.Default)
 	b = wire.EndField(b, 7, s0)
 	b = wireFieldArray2OfInt32(b, 8, &v.Lock)
-	b = wireFieldMapOfStringToInt32(b, 9, &v.Object)
+	b = wireFieldMapOfStringToInt32(b, 9, v.Object)
 	b = wire.AppendString(b, 10, v.String)
 	b = wire.AppendString(b, 11, v.Namespace)
 	b = wire.AppendBool(b, 12, v.Words)
@@ -448,9 +552,52 @@ func wireDecodeCell(r *wire.Reader, v *Cell) {
 	}
 }
 
-func wireDecodeDepotJar(r *wire.Reader, v *depot.Jar) {
-	var items3 []string
+func wireDecodeCell2(r *wire.Reader, v *Cell) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Col = wire.ReadSint[int16](r)
+		case 2:
+			v.Row = wire.ReadSint[int16](r)
+		case 3:
+			v.On = wire.ReadBool[bool](r)
+		default:
+			r.Skip()
+		}
+	}
+}
 
+func wireDecodeCell3(r *wire.Reader, v *Cell) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Col = wire.ReadSint[int16](r)
+		case 2:
+			v.Row = wire.ReadSint[int16](r)
+		case 3:
+			v.On = wire.ReadBool[bool](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeCell4(r *wire.Reader, v *Cell) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Col = wire.ReadSint[int16](r)
+		case 2:
+			v.Row = wire.ReadSint[int16](r)
+		case 3:
+			v.On = wire.ReadBool[bool](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeDepotJar(r *wire.Reader, v *depot.Jar) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
@@ -458,14 +605,10 @@ func wireDecodeDepotJar(r *wire.Reader, v *depot.Jar) {
 		case 2:
 			v.Grams = wire.ReadFloat64[float64](r)
 		case 3:
-			items3 = wireReadListOfString(r, items3)
+			v.Tags = wireReadListOfString(r, v.Tags)
 		default:
 			r.Skip()
 		}
-	}
-
-	if len(items3) > 0 && r.Err() == nil {
-		v.Tags.Append(items3...)
 	}
 }
 
@@ -514,6 +657,8 @@ func wireDecodeEcho(r *wire.Reader, v *Echo) {
 			r.Skip()
 		}
 	}
+
+	wireFillMapsEcho(v)
 }
 
 func wireDecodeEmpty(r *wire.Reader, v *Empty) {
@@ -522,7 +667,7 @@ func wireDecodeEmpty(r *wire.Reader, v *Empty) {
 	}
 }
 
-func wireDecodeEntity2(r *wire.Reader, v *Entity) {
+func wireDecodeEntity(r *wire.Reader, v *Entity) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
@@ -570,6 +715,47 @@ func wireDecodeEverything(r *wire.Reader, v *Everything) {
 	}
 
 	r.ArrayDone(n7, len(v.Grid))
+
+	wireFillMapsEverything(v)
+}
+
+func wireDecodeEverything2(r *wire.Reader, v *Everything) {
+	var n7 int
+
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			sub := r.Message()
+			wireDecodeScalars(&sub, &v.Scalars)
+			r.Fail(sub.Err())
+		case 2:
+			sub := r.Message()
+			wireDecodeShapes(&sub, &v.Shapes)
+			r.Fail(sub.Err())
+		case 3:
+			sub := r.Message()
+			wireDecodeMeasures(&sub, &v.Measures)
+			r.Fail(sub.Err())
+		case 4:
+			sub := r.Message()
+			wireDecodeWords(&sub, &v.Words)
+			r.Fail(sub.Err())
+		case 5:
+			sub := r.Message()
+			wireDecodeEmpty(&sub, &v.Empty)
+			r.Fail(sub.Err())
+		case 6:
+			v.Heat = wire.ReadFloat64[Heat](r)
+		case 7:
+			n7 = wire.ReadSintsInto(r, v.Grid[:], n7)
+		default:
+			r.Skip()
+		}
+	}
+
+	r.ArrayDone(n7, len(v.Grid))
+
+	wireFillMapsEverything(v)
 }
 
 func wireDecodeGrid(r *wire.Reader, v *Grid) {
@@ -599,11 +785,6 @@ func wireDecodeHeat(r *wire.Reader, v *Heat) {
 }
 
 func wireDecodeLeaf(r *wire.Reader, v *Leaf) {
-	var (
-		items3 []Leaf
-		items5 []world.List[Leaf]
-	)
-
 	for r.Next() {
 		switch r.Num() {
 		case 1:
@@ -611,32 +792,21 @@ func wireDecodeLeaf(r *wire.Reader, v *Leaf) {
 		case 2:
 			v.Heat = wire.ReadFloat64[Heat](r)
 		case 3:
-			items3 = wireReadListOfLeaf(r, items3)
+			v.Kids = wireReadListOfLeaf(r, v.Kids)
 		case 4:
 			wireReadMapOfStringToLeaf(r, &v.Mem)
 		case 5:
-			items5 = wireReadListOfListOfLeaf(r, items5)
+			v.Rows = wireReadListOfListOfLeaf(r, v.Rows)
 		default:
 			r.Skip()
 		}
 	}
 
-	if len(items3) > 0 && r.Err() == nil {
-		v.Kids.Append(items3...)
-	}
-
-	if len(items5) > 0 && r.Err() == nil {
-		v.Rows.Append(items5...)
-	}
+	wireFillMapsLeaf(v)
 }
 
 func wireDecodeMeasures(r *wire.Reader, v *Measures) {
-	var (
-		n2     int
-		items3 []fixed.Fixed
-		items6 []world.List[fixed.Fixed]
-		items7 [][2]fixed.Fixed
-	)
+	var n2 int
 
 	for r.Next() {
 		switch r.Num() {
@@ -645,37 +815,26 @@ func wireDecodeMeasures(r *wire.Reader, v *Measures) {
 		case 2:
 			n2 = wire.ReadSfixed64sInto(r, v.Row[:], n2)
 		case 3:
-			items3 = wire.ReadSfixed64s(r, items3)
+			v.Weights = wire.ReadSfixed64s[fixed.Fixed](r, v.Weights)
 		case 4:
 			wireReadMapOfStringToFixed(r, &v.ByName)
 		case 5:
 			wireReadMapOfFixedToString(r, &v.ByWeight)
 		case 6:
-			items6 = wireReadListOfListOfFixed(r, items6)
+			v.Tiers = wireReadListOfListOfFixed(r, v.Tiers)
 		case 7:
-			items7 = wireReadListOfArray2OfFixed(r, items7)
+			v.Steps = wireReadListOfArray2OfFixed(r, v.Steps)
 		default:
 			r.Skip()
 		}
 	}
 
 	r.ArrayDone(n2, len(v.Row))
-	if len(items3) > 0 && r.Err() == nil {
-		v.Weights.Append(items3...)
-	}
 
-	if len(items6) > 0 && r.Err() == nil {
-		v.Tiers.Append(items6...)
-	}
-
-	if len(items7) > 0 && r.Err() == nil {
-		v.Steps.Append(items7...)
-	}
+	wireFillMapsMeasures(v)
 }
 
 func wireDecodeOrder(r *wire.Reader, v *Order) {
-	var items3 []string
-
 	for r.Next() {
 		switch r.Num() {
 		case 1:
@@ -683,16 +842,12 @@ func wireDecodeOrder(r *wire.Reader, v *Order) {
 		case 2:
 			v.Count = wire.ReadUint[uint16](r)
 		case 3:
-			items3 = wireReadListOfString(r, items3)
+			v.Notes = wireReadListOfString(r, v.Notes)
 		case 4:
 			v.For = wire.ReadFixed64[world.Entity](r)
 		default:
 			r.Skip()
 		}
-	}
-
-	if len(items3) > 0 && r.Err() == nil {
-		v.Notes.Append(items3...)
 	}
 }
 
@@ -718,7 +873,7 @@ func wireDecodeRound(r *wire.Reader, v *Round) {
 			v.Number = wire.ReadUint[uint32](r)
 		case 2:
 			sub := r.Message()
-			wireDecodeVec(&sub, &v.Best)
+			wireDecodeVec2(&sub, &v.Best)
 			r.Fail(sub.Err())
 		case 3:
 			wireReadMapOfStringToScore(r, &v.Board)
@@ -730,6 +885,8 @@ func wireDecodeRound(r *wire.Reader, v *Round) {
 	}
 
 	r.ArrayDone(n4, len(v.Grid))
+
+	wireFillMapsRound(v)
 }
 
 func wireDecodeScalars(r *wire.Reader, v *Scalars) {
@@ -808,42 +965,23 @@ func wireDecodeServed(r *wire.Reader, v *Served) {
 
 func wireDecodeShapes(r *wire.Reader, v *Shapes) {
 	var (
-		n11     int
-		n12     int
-		n13     int
-		n14     int
-		n15     int
-		n16     int
-		n17     int
-		n18     int
-		items19 []int32
-		items20 []int64
-		items21 []uint16
-		items22 []uint64
-		items23 []bool
-		items24 []Ratio
-		items25 []float64
-		items26 []string
-		items27 []Vec
-		items28 []Cell
-		items29 []Leaf
-		items30 []depot.Jar
-		items31 []world.Entity
-		items32 []Hash
-		items33 []world.List[byte]
-		items34 [][2]float32
-		items35 []world.List[int32]
-		items36 []world.List[world.List[string]]
-		items37 []world.Map[string, int]
-		n38     int
-		n39     int
+		n11 int
+		n12 int
+		n13 int
+		n14 int
+		n15 int
+		n16 int
+		n17 int
+		n18 int
+		n38 int
+		n39 int
 	)
 
 	for r.Next() {
 		switch r.Num() {
 		case 1:
 			sub := r.Message()
-			wireDecodeVec(&sub, &v.Vec)
+			wireDecodeVec3(&sub, &v.Vec)
 			r.Fail(sub.Err())
 		case 2:
 			sub := r.Message()
@@ -872,7 +1010,7 @@ func wireDecodeShapes(r *wire.Reader, v *Shapes) {
 		case 9:
 			wire.ReadByteArray(r, v.Raw[:])
 		case 10:
-			v.Blob = world.ListOf(r.Bytes()...)
+			v.Blob = append([]byte(nil), r.Bytes()...)
 		case 11:
 			n11 = wire.ReadSintsInto(r, v.Grid[:], n11)
 		case 12:
@@ -890,43 +1028,43 @@ func wireDecodeShapes(r *wire.Reader, v *Shapes) {
 		case 18:
 			n18 = wire.ReadFixed64sInto(r, v.Ents[:], n18)
 		case 19:
-			items19 = wire.ReadSints(r, items19)
+			v.Ints = wire.ReadSints[int32](r, v.Ints)
 		case 20:
-			items20 = wire.ReadSints(r, items20)
+			v.Longs = wire.ReadSints[int64](r, v.Longs)
 		case 21:
-			items21 = wire.ReadUints(r, items21)
+			v.Narrow = wire.ReadUints[uint16](r, v.Narrow)
 		case 22:
-			items22 = wire.ReadUints(r, items22)
+			v.Wide = wire.ReadUints[uint64](r, v.Wide)
 		case 23:
-			items23 = wire.ReadBools(r, items23)
+			v.Bools = wire.ReadBools[bool](r, v.Bools)
 		case 24:
-			items24 = wire.ReadFloat32s(r, items24)
+			v.Ratios = wire.ReadFloat32s[Ratio](r, v.Ratios)
 		case 25:
-			items25 = wire.ReadFloat64s(r, items25)
+			v.Doubles = wire.ReadFloat64s[float64](r, v.Doubles)
 		case 26:
-			items26 = wireReadListOfString(r, items26)
+			v.Strs = wireReadListOfString(r, v.Strs)
 		case 27:
-			items27 = wireReadListOfVec(r, items27)
+			v.VecList = wireReadListOfVec(r, v.VecList)
 		case 28:
-			items28 = wireReadListOfCell(r, items28)
+			v.Cells2 = wireReadListOfCell(r, v.Cells2)
 		case 29:
-			items29 = wireReadListOfLeaf(r, items29)
+			v.Leaves = wireReadListOfLeaf(r, v.Leaves)
 		case 30:
-			items30 = wireReadListOfDepotJar(r, items30)
+			v.Jars = wireReadListOfDepotJar(r, v.Jars)
 		case 31:
-			items31 = wire.ReadFixed64s(r, items31)
+			v.Targets = wire.ReadFixed64s[world.Entity](r, v.Targets)
 		case 32:
-			items32 = wireReadListOfHash(r, items32)
+			v.Hashes = wireReadListOfHash(r, v.Hashes)
 		case 33:
-			items33 = wireReadListOfListOfUint8(r, items33)
+			v.Blobs = wireReadListOfListOfUint8(r, v.Blobs)
 		case 34:
-			items34 = wireReadListOfArray2OfFloat32(r, items34)
+			v.Pairs = wireReadListOfArray2OfFloat32(r, v.Pairs)
 		case 35:
-			items35 = wireReadListOfListOfInt32(r, items35)
+			v.Nested = wireReadListOfListOfInt32(r, v.Nested)
 		case 36:
-			items36 = wireReadListOfListOfListOfString(r, items36)
+			v.Deep = wireReadListOfListOfListOfString(r, v.Deep)
 		case 37:
-			items37 = wireReadListOfMapOfStringToInt(r, items37)
+			v.Maps = wireReadListOfMapOfStringToInt(r, v.Maps)
 		case 38:
 			n38 = wireReadArray2OfListOfString(r, &v.Lists, n38)
 		case 39:
@@ -966,84 +1104,10 @@ func wireDecodeShapes(r *wire.Reader, v *Shapes) {
 	r.ArrayDone(n16, len(v.Flags))
 	r.ArrayDone(n17, len(v.Levels))
 	r.ArrayDone(n18, len(v.Ents))
-	if len(items19) > 0 && r.Err() == nil {
-		v.Ints.Append(items19...)
-	}
-
-	if len(items20) > 0 && r.Err() == nil {
-		v.Longs.Append(items20...)
-	}
-
-	if len(items21) > 0 && r.Err() == nil {
-		v.Narrow.Append(items21...)
-	}
-
-	if len(items22) > 0 && r.Err() == nil {
-		v.Wide.Append(items22...)
-	}
-
-	if len(items23) > 0 && r.Err() == nil {
-		v.Bools.Append(items23...)
-	}
-
-	if len(items24) > 0 && r.Err() == nil {
-		v.Ratios.Append(items24...)
-	}
-
-	if len(items25) > 0 && r.Err() == nil {
-		v.Doubles.Append(items25...)
-	}
-
-	if len(items26) > 0 && r.Err() == nil {
-		v.Strs.Append(items26...)
-	}
-
-	if len(items27) > 0 && r.Err() == nil {
-		v.VecList.Append(items27...)
-	}
-
-	if len(items28) > 0 && r.Err() == nil {
-		v.Cells2.Append(items28...)
-	}
-
-	if len(items29) > 0 && r.Err() == nil {
-		v.Leaves.Append(items29...)
-	}
-
-	if len(items30) > 0 && r.Err() == nil {
-		v.Jars.Append(items30...)
-	}
-
-	if len(items31) > 0 && r.Err() == nil {
-		v.Targets.Append(items31...)
-	}
-
-	if len(items32) > 0 && r.Err() == nil {
-		v.Hashes.Append(items32...)
-	}
-
-	if len(items33) > 0 && r.Err() == nil {
-		v.Blobs.Append(items33...)
-	}
-
-	if len(items34) > 0 && r.Err() == nil {
-		v.Pairs.Append(items34...)
-	}
-
-	if len(items35) > 0 && r.Err() == nil {
-		v.Nested.Append(items35...)
-	}
-
-	if len(items36) > 0 && r.Err() == nil {
-		v.Deep.Append(items36...)
-	}
-
-	if len(items37) > 0 && r.Err() == nil {
-		v.Maps.Append(items37...)
-	}
-
 	r.ArrayDone(n38, len(v.Lists))
 	r.ArrayDone(n39, len(v.Grids))
+
+	wireFillMapsShapes(v)
 }
 
 func wireDecodeSubmit(r *wire.Reader, v *Submit) {
@@ -1051,7 +1115,7 @@ func wireDecodeSubmit(r *wire.Reader, v *Submit) {
 		switch r.Num() {
 		case 1:
 			sub := r.Message()
-			wireDecodeEverything(&sub, &v.All)
+			wireDecodeEverything2(&sub, &v.All)
 			r.Fail(sub.Err())
 		case 2:
 			v.Seq = wire.ReadUint[uint32](r)
@@ -1059,6 +1123,8 @@ func wireDecodeSubmit(r *wire.Reader, v *Submit) {
 			r.Skip()
 		}
 	}
+
+	wireFillMapsSubmit(v)
 }
 
 func wireDecodeSystem(r *wire.Reader, v *System) {
@@ -1070,7 +1136,7 @@ func wireDecodeSystem(r *wire.Reader, v *System) {
 			r.Fail(sub.Err())
 		case 2:
 			sub := r.Message()
-			wireDecodeEntity2(&sub, &v.Entity)
+			wireDecodeEntity(&sub, &v.Entity)
 			r.Fail(sub.Err())
 		default:
 			r.Skip()
@@ -1079,19 +1145,13 @@ func wireDecodeSystem(r *wire.Reader, v *System) {
 }
 
 func wireDecodeTable(r *wire.Reader, v *Table) {
-	var items1 []System
-
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			items1 = wireReadListOfSystem(r, items1)
+			v.Rows = wireReadListOfSystem(r, v.Rows)
 		default:
 			r.Skip()
 		}
-	}
-
-	if len(items1) > 0 && r.Err() == nil {
-		v.Rows.Append(items1...)
 	}
 }
 
@@ -1109,8 +1169,6 @@ func wireDecodeTask(r *wire.Reader, v *Task) {
 }
 
 func wireDecodeTicket(r *wire.Reader, v *Ticket) {
-	var items4 []string
-
 	for r.Next() {
 		switch r.Num() {
 		case 1:
@@ -1120,14 +1178,10 @@ func wireDecodeTicket(r *wire.Reader, v *Ticket) {
 		case 3:
 			v.Weight = wire.ReadSfixed64[fixed.Fixed](r)
 		case 4:
-			items4 = wireReadListOfString(r, items4)
+			v.Extras = wireReadListOfString(r, v.Extras)
 		default:
 			r.Skip()
 		}
-	}
-
-	if len(items4) > 0 && r.Err() == nil {
-		v.Extras.Append(items4...)
 	}
 }
 
@@ -1144,11 +1198,86 @@ func wireDecodeVec(r *wire.Reader, v *Vec) {
 	}
 }
 
+func wireDecodeVec2(r *wire.Reader, v *Vec) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.X = wire.ReadFloat64[float64](r)
+		case 2:
+			v.Y = wire.ReadFloat64[float64](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeVec3(r *wire.Reader, v *Vec) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.X = wire.ReadFloat64[float64](r)
+		case 2:
+			v.Y = wire.ReadFloat64[float64](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeVec4(r *wire.Reader, v *Vec) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.X = wire.ReadFloat64[float64](r)
+		case 2:
+			v.Y = wire.ReadFloat64[float64](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeVec5(r *wire.Reader, v *Vec) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.X = wire.ReadFloat64[float64](r)
+		case 2:
+			v.Y = wire.ReadFloat64[float64](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeVec6(r *wire.Reader, v *Vec) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.X = wire.ReadFloat64[float64](r)
+		case 2:
+			v.Y = wire.ReadFloat64[float64](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeVec7(r *wire.Reader, v *Vec) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.X = wire.ReadFloat64[float64](r)
+		case 2:
+			v.Y = wire.ReadFloat64[float64](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
 func wireDecodeWords(r *wire.Reader, v *Words) {
-	var (
-		items6 []string
-		n8     int
-	)
+	var n8 int
 
 	for r.Next() {
 		switch r.Num() {
@@ -1163,10 +1292,10 @@ func wireDecodeWords(r *wire.Reader, v *Words) {
 		case 5:
 			v.Ref = wire.ReadString[string](r)
 		case 6:
-			items6 = wireReadListOfString(r, items6)
+			v.Params = wireReadListOfString(r, v.Params)
 		case 7:
 			sub := r.Message()
-			wireDecodeVec(&sub, &v.Default)
+			wireDecodeVec4(&sub, &v.Default)
 			r.Fail(sub.Err())
 		case 8:
 			n8 = wire.ReadSintsInto(r, v.Lock[:], n8)
@@ -1201,11 +1330,9 @@ func wireDecodeWords(r *wire.Reader, v *Words) {
 		}
 	}
 
-	if len(items6) > 0 && r.Err() == nil {
-		v.Params.Append(items6...)
-	}
-
 	r.ArrayDone(n8, len(v.Lock))
+
+	wireFillMapsWords(v)
 }
 
 func wireEqualArray2OfDepotJar(a, b *[2]depot.Jar) bool {
@@ -1228,9 +1355,9 @@ func wireEqualArray2OfFloat32(a, b *[2]float32) bool {
 	return true
 }
 
-func wireEqualArray2OfListOfString(a, b *[2]world.List[string]) bool {
+func wireEqualArray2OfListOfString(a, b *[2][]string) bool {
 	for i := range a {
-		if !a[i].EqualFunc(b[i], wireSameString) {
+		if !wireEqualListOfString(&a[i], &b[i]) {
 			return false
 		}
 	}
@@ -1266,7 +1393,7 @@ func wireEqualBell(a, b *Bell) bool {
 func wireEqualDepotJar(a, b *depot.Jar) bool {
 	return a.Label == b.Label &&
 		wire.EqualFloat64(a.Grams, b.Grams) &&
-		a.Tags.EqualFunc(b.Tags, wireSameString)
+		wireEqualListOfString(&a.Tags, &b.Tags)
 }
 
 func wireEqualDepotShelf(a, b *depot.Shelf) bool {
@@ -1310,32 +1437,695 @@ func wireEqualHeat(a, b *Heat) bool {
 func wireEqualLeaf(a, b *Leaf) bool {
 	return a.Name == b.Name &&
 		wire.EqualFloat64(a.Heat, b.Heat) &&
-		a.Kids.EqualFunc(b.Kids, wireSameLeaf) &&
-		a.Mem.EqualFunc(b.Mem, wireSameLeaf) &&
-		a.Rows.EqualFunc(b.Rows, wireSameListOfLeaf)
+		wireEqualListOfLeaf(&a.Kids, &b.Kids) &&
+		wireEqualMapOfStringToLeaf(&a.Mem, &b.Mem) &&
+		wireEqualListOfListOfLeaf(&a.Rows, &b.Rows)
+}
+
+func wireEqualListOfArray2OfFixed(a, b *[][2]fixed.Fixed) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfArray2OfFloat32(a, b *[][2]float32) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wireEqualArray2OfFloat32(&x[i], &y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfBool(a, b *[]bool) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfCell(a, b *[]Cell) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfDepotJar(a, b *[]depot.Jar) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wireEqualDepotJar(&x[i], &y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfEntity(a, b *[]world.Entity) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfFixed(a, b *[]fixed.Fixed) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfFloat64(a, b *[]float64) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wire.EqualFloat64(x[i], y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfHash(a, b *[]Hash) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfInt32(a, b *[]int32) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfInt64(a, b *[]int64) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfLeaf(a, b *[]Leaf) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wireEqualLeaf(&x[i], &y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfListOfFixed(a, b *[][]fixed.Fixed) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wireEqualListOfFixed(&x[i], &y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfListOfInt32(a, b *[][]int32) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wireEqualListOfInt32(&x[i], &y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfListOfLeaf(a, b *[][]Leaf) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wireEqualListOfLeaf(&x[i], &y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfListOfListOfString(a, b *[][][]string) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wireEqualListOfListOfString(&x[i], &y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfListOfString(a, b *[][]string) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wireEqualListOfString(&x[i], &y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfListOfUint8(a, b *[][]byte) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !bytes.Equal(x[i], y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfMapOfStringToInt(a, b *[]map[string]int) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wireEqualMapOfStringToInt(&x[i], &y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfRatio(a, b *[]Ratio) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wire.EqualFloat32(x[i], y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfString(a, b *[]string) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfSystem(a, b *[]System) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfUint16(a, b *[]uint16) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfUint64(a, b *[]uint64) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualListOfVec(a, b *[]Vec) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if !wireEqualVec(&x[i], &y[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfEntityToBool(a, b *map[world.Entity]bool) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfFixedToString(a, b *map[fixed.Fixed]string) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfInt16ToLeaf(a, b *map[int16]Leaf) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || !wireSameLeaf(e, other) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfInt32ToBool(a, b *map[int32]bool) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfInt64ToUint32(a, b *map[int64]uint32) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfInt8ToHash(a, b *map[int8]Hash) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfLabelToArray2OfVec(a, b *map[Label][2]Vec) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || !wireEqualArray2OfVec(&e, &other) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfLevelToCell(a, b *map[Level]Cell) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfStringToFixed(a, b *map[string]fixed.Fixed) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfStringToFloat32(a, b *map[string]float32) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || !wire.EqualFloat32(e, other) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfStringToInt(a, b *map[string]int) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfStringToInt32(a, b *map[string]int32) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfStringToLeaf(a, b *map[string]Leaf) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || !wireSameLeaf(e, other) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfStringToListOfUint8(a, b *map[string][]byte) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || !bytes.Equal(e, other) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfStringToMapOfInt32ToBool(a, b *map[string]map[int32]bool) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || !wireEqualMapOfInt32ToBool(&e, &other) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfStringToScore(a, b *map[string]Score) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfUint32ToEntity(a, b *map[uint32]world.Entity) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || e != other {
+			return false
+		}
+	}
+
+	return true
+}
+
+func wireEqualMapOfUint64ToListOfInt64(a, b *map[uint64][]int64) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for k, e := range x {
+		other, ok := y[k]
+		if !ok || !wireEqualListOfInt64(&e, &other) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func wireEqualMeasures(a, b *Measures) bool {
 	return a.Weight == b.Weight &&
 		a.Row == b.Row &&
-		a.Weights.EqualFunc(b.Weights, wireSameFixed) &&
-		a.ByName.EqualFunc(b.ByName, wireSameFixed) &&
-		a.ByWeight.EqualFunc(b.ByWeight, wireSameString) &&
-		a.Tiers.EqualFunc(b.Tiers, wireSameListOfFixed) &&
-		a.Steps.EqualFunc(b.Steps, wireSameArray2OfFixed)
+		wireEqualListOfFixed(&a.Weights, &b.Weights) &&
+		wireEqualMapOfStringToFixed(&a.ByName, &b.ByName) &&
+		wireEqualMapOfFixedToString(&a.ByWeight, &b.ByWeight) &&
+		wireEqualListOfListOfFixed(&a.Tiers, &b.Tiers) &&
+		wireEqualListOfArray2OfFixed(&a.Steps, &b.Steps)
 }
 
 func wireEqualOrder(a, b *Order) bool {
 	return a.Dish == b.Dish &&
 		a.Count == b.Count &&
-		a.Notes.EqualFunc(b.Notes, wireSameString) &&
+		wireEqualListOfString(&a.Notes, &b.Notes) &&
 		a.For == b.For
 }
 
 func wireEqualRound(a, b *Round) bool {
 	return a.Number == b.Number &&
 		wireEqualVec(&a.Best, &b.Best) &&
-		a.Board.EqualFunc(b.Board, wireSameScore) &&
+		wireEqualMapOfStringToScore(&a.Board, &b.Board) &&
 		a.Grid == b.Grid
 }
 
@@ -1382,7 +2172,7 @@ func wireEqualShapes(a, b *Shapes) bool {
 		wireEqualDepotVec(&a.Far, &b.Far) &&
 		a.Hash == b.Hash &&
 		a.Raw == b.Raw &&
-		a.Blob.EqualFunc(b.Blob, wireSameUint8) &&
+		bytes.Equal(a.Blob, b.Blob) &&
 		a.Grid == b.Grid &&
 		wireEqualArray2OfVec(&a.Vecs, &b.Vecs) &&
 		a.Cells == b.Cells &&
@@ -1391,38 +2181,38 @@ func wireEqualShapes(a, b *Shapes) bool {
 		a.Flags == b.Flags &&
 		a.Levels == b.Levels &&
 		a.Ents == b.Ents &&
-		a.Ints.EqualFunc(b.Ints, wireSameInt32) &&
-		a.Longs.EqualFunc(b.Longs, wireSameInt64) &&
-		a.Narrow.EqualFunc(b.Narrow, wireSameUint16) &&
-		a.Wide.EqualFunc(b.Wide, wireSameUint64) &&
-		a.Bools.EqualFunc(b.Bools, wireSameBool) &&
-		a.Ratios.EqualFunc(b.Ratios, wireSameRatio) &&
-		a.Doubles.EqualFunc(b.Doubles, wireSameFloat64) &&
-		a.Strs.EqualFunc(b.Strs, wireSameString) &&
-		a.VecList.EqualFunc(b.VecList, wireSameVec) &&
-		a.Cells2.EqualFunc(b.Cells2, wireSameCell) &&
-		a.Leaves.EqualFunc(b.Leaves, wireSameLeaf) &&
-		a.Jars.EqualFunc(b.Jars, wireSameDepotJar) &&
-		a.Targets.EqualFunc(b.Targets, wireSameEntity) &&
-		a.Hashes.EqualFunc(b.Hashes, wireSameHash) &&
-		a.Blobs.EqualFunc(b.Blobs, wireSameListOfUint8) &&
-		a.Pairs.EqualFunc(b.Pairs, wireSameArray2OfFloat32) &&
-		a.Nested.EqualFunc(b.Nested, wireSameListOfInt32) &&
-		a.Deep.EqualFunc(b.Deep, wireSameListOfListOfString) &&
-		a.Maps.EqualFunc(b.Maps, wireSameMapOfStringToInt) &&
+		wireEqualListOfInt32(&a.Ints, &b.Ints) &&
+		wireEqualListOfInt64(&a.Longs, &b.Longs) &&
+		wireEqualListOfUint16(&a.Narrow, &b.Narrow) &&
+		wireEqualListOfUint64(&a.Wide, &b.Wide) &&
+		wireEqualListOfBool(&a.Bools, &b.Bools) &&
+		wireEqualListOfRatio(&a.Ratios, &b.Ratios) &&
+		wireEqualListOfFloat64(&a.Doubles, &b.Doubles) &&
+		wireEqualListOfString(&a.Strs, &b.Strs) &&
+		wireEqualListOfVec(&a.VecList, &b.VecList) &&
+		wireEqualListOfCell(&a.Cells2, &b.Cells2) &&
+		wireEqualListOfLeaf(&a.Leaves, &b.Leaves) &&
+		wireEqualListOfDepotJar(&a.Jars, &b.Jars) &&
+		wireEqualListOfEntity(&a.Targets, &b.Targets) &&
+		wireEqualListOfHash(&a.Hashes, &b.Hashes) &&
+		wireEqualListOfListOfUint8(&a.Blobs, &b.Blobs) &&
+		wireEqualListOfArray2OfFloat32(&a.Pairs, &b.Pairs) &&
+		wireEqualListOfListOfInt32(&a.Nested, &b.Nested) &&
+		wireEqualListOfListOfListOfString(&a.Deep, &b.Deep) &&
+		wireEqualListOfMapOfStringToInt(&a.Maps, &b.Maps) &&
 		wireEqualArray2OfListOfString(&a.Lists, &b.Lists) &&
 		a.Grids == b.Grids &&
-		a.ByName.EqualFunc(b.ByName, wireSameFloat32) &&
-		a.ByID.EqualFunc(b.ByID, wireSameLeaf) &&
-		a.ByLong.EqualFunc(b.ByLong, wireSameUint32) &&
-		a.ByKey.EqualFunc(b.ByKey, wireSameListOfInt64) &&
-		a.ByLabel.EqualFunc(b.ByLabel, wireSameArray2OfVec) &&
-		a.ByEnt.EqualFunc(b.ByEnt, wireSameBool) &&
-		a.ByLevel.EqualFunc(b.ByLevel, wireSameCell) &&
-		a.OfMaps.EqualFunc(b.OfMaps, wireSameMapOfInt32ToBool) &&
-		a.OfBlobs.EqualFunc(b.OfBlobs, wireSameListOfUint8) &&
-		a.OfHash.EqualFunc(b.OfHash, wireSameHash) &&
-		a.OfEnts.EqualFunc(b.OfEnts, wireSameEntity)
+		wireEqualMapOfStringToFloat32(&a.ByName, &b.ByName) &&
+		wireEqualMapOfInt16ToLeaf(&a.ByID, &b.ByID) &&
+		wireEqualMapOfInt64ToUint32(&a.ByLong, &b.ByLong) &&
+		wireEqualMapOfUint64ToListOfInt64(&a.ByKey, &b.ByKey) &&
+		wireEqualMapOfLabelToArray2OfVec(&a.ByLabel, &b.ByLabel) &&
+		wireEqualMapOfEntityToBool(&a.ByEnt, &b.ByEnt) &&
+		wireEqualMapOfLevelToCell(&a.ByLevel, &b.ByLevel) &&
+		wireEqualMapOfStringToMapOfInt32ToBool(&a.OfMaps, &b.OfMaps) &&
+		wireEqualMapOfStringToListOfUint8(&a.OfBlobs, &b.OfBlobs) &&
+		wireEqualMapOfInt8ToHash(&a.OfHash, &b.OfHash) &&
+		wireEqualMapOfUint32ToEntity(&a.OfEnts, &b.OfEnts)
 }
 
 func wireEqualSubmit(a, b *Submit) bool {
@@ -1431,14 +2221,14 @@ func wireEqualSubmit(a, b *Submit) bool {
 }
 
 func wireEqualTable(a, b *Table) bool {
-	return a.Rows.EqualFunc(b.Rows, wireSameSystem)
+	return wireEqualListOfSystem(&a.Rows, &b.Rows)
 }
 
 func wireEqualTicket(a, b *Ticket) bool {
 	return a.Dish == b.Dish &&
 		a.Due == b.Due &&
 		a.Weight == b.Weight &&
-		a.Extras.EqualFunc(b.Extras, wireSameString)
+		wireEqualListOfString(&a.Extras, &b.Extras)
 }
 
 func wireEqualVec(a, b *Vec) bool {
@@ -1452,10 +2242,10 @@ func wireEqualWords(a, b *Words) bool {
 		a.In == b.In &&
 		a.Out == b.Out &&
 		a.Ref == b.Ref &&
-		a.Params.EqualFunc(b.Params, wireSameString) &&
+		wireEqualListOfString(&a.Params, &b.Params) &&
 		wireEqualVec(&a.Default, &b.Default) &&
 		a.Lock == b.Lock &&
-		a.Object.EqualFunc(b.Object, wireSameInt32) &&
+		wireEqualMapOfStringToInt32(&a.Object, &b.Object) &&
 		a.String == b.String &&
 		a.Namespace == b.Namespace &&
 		a.Words == b.Words &&
@@ -1537,11 +2327,11 @@ func wireFieldArray2OfInt32(b []byte, num uint32, v *[2]int32) []byte {
 	return wire.EndPackedArray(b, num, s0)
 }
 
-func wireFieldArray2OfListOfString(b []byte, num uint32, v *[2]world.List[string]) []byte {
+func wireFieldArray2OfListOfString(b []byte, num uint32, v *[2][]string) []byte {
 	first := len(b)
 
 	for i := range v {
-		b = wireWrapListOfString(b, num, &v[i])
+		b = wireWrapListOfString(b, num, v[i])
 	}
 
 	return wire.EndArray(b, num, first, len(v))
@@ -1554,7 +2344,21 @@ func wireFieldArray2OfVec(b []byte, num uint32, v *[2]Vec) []byte {
 
 	for i := range v {
 		b, s0 = wire.BeginMessage(b, num)
-		b = wireAppendVec(b, &v[i])
+		b = wireAppendVec5(b, &v[i])
+		b = wire.EndMessage(b, s0)
+	}
+
+	return wire.EndArray(b, num, first, len(v))
+}
+
+func wireFieldArray2OfVec2(b []byte, num uint32, v *[2]Vec) []byte {
+	var s0 int
+
+	first := len(b)
+
+	for i := range v {
+		b, s0 = wire.BeginMessage(b, num)
+		b = wireAppendVec7(b, &v[i])
 		b = wire.EndMessage(b, s0)
 	}
 
@@ -1568,7 +2372,7 @@ func wireFieldArray3OfCell(b []byte, num uint32, v *[3]Cell) []byte {
 
 	for i := range v {
 		b, s0 = wire.BeginMessage(b, num)
-		b = wireAppendCell(b, &v[i])
+		b = wireAppendCell2(b, &v[i])
 		b = wire.EndMessage(b, s0)
 	}
 
@@ -1640,7 +2444,7 @@ func wireFieldArray3OfString(b []byte, num uint32, v *[3]string) []byte {
 	return wire.EndArray(b, num, first, len(v))
 }
 
-func wireFieldGrid(b []byte, num uint32, v *Grid) []byte {
+func wireFieldGrid2(b []byte, num uint32, v *Grid) []byte {
 	var s0 int
 
 	b, s0 = wire.BeginMessage(b, num)
@@ -1651,293 +2455,298 @@ func wireFieldGrid(b []byte, num uint32, v *Grid) []byte {
 	return wire.EndPackedArray(b, num, s0)
 }
 
-func wireFieldListOfArray2OfFixed(b []byte, num uint32, v *world.List[[2]fixed.Fixed]) []byte {
-	for e := range v.Values() {
-		b = wireWrapArray2OfFixed(b, num, &e)
+func wireFieldListOfArray2OfFixed(b []byte, num uint32, v [][2]fixed.Fixed) []byte {
+	for i := range v {
+		b = wireWrapArray2OfFixed(b, num, &v[i])
 	}
 
 	return b
 }
 
-func wireFieldListOfArray2OfFloat32(b []byte, num uint32, v *world.List[[2]float32]) []byte {
-	for e := range v.Values() {
-		b = wireWrapArray2OfFloat32(b, num, &e)
+func wireFieldListOfArray2OfFloat32(b []byte, num uint32, v [][2]float32) []byte {
+	for i := range v {
+		b = wireWrapArray2OfFloat32(b, num, &v[i])
 	}
 
 	return b
 }
 
-func wireFieldListOfBool(b []byte, num uint32, v *world.List[bool]) []byte {
+func wireFieldListOfBool(b []byte, num uint32, v []bool) []byte {
 	var s0 int
 
-	if v.Len() == 0 {
+	if len(v) == 0 {
 		return b
 	}
 
 	b, s0 = wire.BeginMessage(b, num)
-	for e := range v.Values() {
+	for _, e := range v {
 		b = wire.PackBool(b, e)
 	}
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfCell(b []byte, num uint32, v *world.List[Cell]) []byte {
+func wireFieldListOfCell(b []byte, num uint32, v []Cell) []byte {
 	var s0 int
 
-	for e := range v.Values() {
+	for i := range v {
 		b, s0 = wire.BeginMessage(b, num)
-		b = wireAppendCell(b, &e)
+		b = wireAppendCell3(b, &v[i])
 		b = wire.EndMessage(b, s0)
 	}
 
 	return b
 }
 
-func wireFieldListOfDepotJar(b []byte, num uint32, v *world.List[depot.Jar]) []byte {
+func wireFieldListOfDepotJar(b []byte, num uint32, v []depot.Jar) []byte {
 	var s0 int
 
-	for e := range v.Values() {
+	for i := range v {
 		b, s0 = wire.BeginMessage(b, num)
-		b = wireAppendDepotJar(b, &e)
+		b = wireAppendDepotJar(b, &v[i])
 		b = wire.EndMessage(b, s0)
 	}
 
 	return b
 }
 
-func wireFieldListOfEntity(b []byte, num uint32, v *world.List[world.Entity]) []byte {
+func wireFieldListOfEntity(b []byte, num uint32, v []world.Entity) []byte {
 	var s0 int
 
-	if v.Len() == 0 {
+	if len(v) == 0 {
 		return b
 	}
 
 	b, s0 = wire.BeginMessage(b, num)
-	for e := range v.Values() {
+	for _, e := range v {
 		b = wire.PackFixed64(b, e)
 	}
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfFixed(b []byte, num uint32, v *world.List[fixed.Fixed]) []byte {
+func wireFieldListOfFixed(b []byte, num uint32, v []fixed.Fixed) []byte {
 	var s0 int
 
-	if v.Len() == 0 {
+	if len(v) == 0 {
 		return b
 	}
 
 	b, s0 = wire.BeginMessage(b, num)
-	for e := range v.Values() {
+	for _, e := range v {
 		b = wire.PackSfixed64(b, e)
 	}
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfFloat64(b []byte, num uint32, v *world.List[float64]) []byte {
+func wireFieldListOfFloat64(b []byte, num uint32, v []float64) []byte {
 	var s0 int
 
-	if v.Len() == 0 {
+	if len(v) == 0 {
 		return b
 	}
 
 	b, s0 = wire.BeginMessage(b, num)
-	for e := range v.Values() {
+	for _, e := range v {
 		b = wire.PackFloat64(b, e)
 	}
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfHash(b []byte, num uint32, v *world.List[Hash]) []byte {
-	for e := range v.Values() {
-		b = wire.PutByteArray(b, num, e[:])
+func wireFieldListOfHash(b []byte, num uint32, v []Hash) []byte {
+	for i := range v {
+		b = wire.PutByteArray(b, num, v[i][:])
 	}
 
 	return b
 }
 
-func wireFieldListOfInt32(b []byte, num uint32, v *world.List[int32]) []byte {
+func wireFieldListOfInt32(b []byte, num uint32, v []int32) []byte {
 	var s0 int
 
-	if v.Len() == 0 {
+	if len(v) == 0 {
 		return b
 	}
 
 	b, s0 = wire.BeginMessage(b, num)
-	for e := range v.Values() {
+	for _, e := range v {
 		b = wire.PackSint(b, e)
 	}
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfInt64(b []byte, num uint32, v *world.List[int64]) []byte {
+func wireFieldListOfInt64(b []byte, num uint32, v []int64) []byte {
 	var s0 int
 
-	if v.Len() == 0 {
+	if len(v) == 0 {
 		return b
 	}
 
 	b, s0 = wire.BeginMessage(b, num)
-	for e := range v.Values() {
+	for _, e := range v {
 		b = wire.PackSint(b, e)
 	}
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfLeaf(b []byte, num uint32, v *world.List[Leaf]) []byte {
+func wireFieldListOfLeaf(b []byte, num uint32, v []Leaf) []byte {
 	var s0 int
 
-	for e := range v.Values() {
+	for i := range v {
 		b, s0 = wire.BeginMessage(b, num)
-		b = wireAppendValueLeaf(b, e)
+		b = wireAppendLeaf(b, &v[i])
 		b = wire.EndMessage(b, s0)
 	}
 
 	return b
 }
 
-func wireFieldListOfListOfFixed(b []byte, num uint32, v *world.List[world.List[fixed.Fixed]]) []byte {
-	for e := range v.Values() {
-		b = wireWrapListOfFixed(b, num, &e)
+func wireFieldListOfListOfFixed(b []byte, num uint32, v [][]fixed.Fixed) []byte {
+	for i := range v {
+		b = wireWrapListOfFixed(b, num, v[i])
 	}
 
 	return b
 }
 
-func wireFieldListOfListOfInt32(b []byte, num uint32, v *world.List[world.List[int32]]) []byte {
-	for e := range v.Values() {
-		b = wireWrapListOfInt32(b, num, &e)
+func wireFieldListOfListOfInt32(b []byte, num uint32, v [][]int32) []byte {
+	for i := range v {
+		b = wireWrapListOfInt32(b, num, v[i])
 	}
 
 	return b
 }
 
-func wireFieldListOfListOfLeaf(b []byte, num uint32, v *world.List[world.List[Leaf]]) []byte {
-	for e := range v.Values() {
-		b = wireWrapValueListOfLeaf(b, num, e)
+func wireFieldListOfListOfLeaf(b []byte, num uint32, v [][]Leaf) []byte {
+	for i := range v {
+		b = wireWrapListOfLeaf(b, num, v[i])
 	}
 
 	return b
 }
 
-func wireFieldListOfListOfListOfString(b []byte, num uint32, v *world.List[world.List[world.List[string]]]) []byte {
-	for e := range v.Values() {
-		b = wireWrapListOfListOfString(b, num, &e)
+func wireFieldListOfListOfListOfString(b []byte, num uint32, v [][][]string) []byte {
+	for i := range v {
+		b = wireWrapListOfListOfString(b, num, v[i])
 	}
 
 	return b
 }
 
-func wireFieldListOfListOfString(b []byte, num uint32, v *world.List[world.List[string]]) []byte {
-	for e := range v.Values() {
-		b = wireWrapListOfString(b, num, &e)
+func wireFieldListOfListOfString(b []byte, num uint32, v [][]string) []byte {
+	for i := range v {
+		b = wireWrapListOfString(b, num, v[i])
 	}
 
 	return b
 }
 
-func wireFieldListOfListOfUint8(b []byte, num uint32, v *world.List[world.List[byte]]) []byte {
-	for e := range v.Values() {
-		b = wire.PutBytes(b, num, e)
+func wireFieldListOfListOfUint8(b []byte, num uint32, v [][]byte) []byte {
+	for i := range v {
+		b = wire.PutBytes(b, num, v[i])
 	}
 
 	return b
 }
 
-func wireFieldListOfMapOfStringToInt(b []byte, num uint32, v *world.List[world.Map[string, int]]) []byte {
-	for e := range v.Values() {
-		b = wireWrapMapOfStringToInt(b, num, &e)
+func wireFieldListOfMapOfStringToInt(b []byte, num uint32, v []map[string]int) []byte {
+	for i := range v {
+		b = wireWrapMapOfStringToInt(b, num, v[i])
 	}
 
 	return b
 }
 
-func wireFieldListOfRatio(b []byte, num uint32, v *world.List[Ratio]) []byte {
+func wireFieldListOfRatio(b []byte, num uint32, v []Ratio) []byte {
 	var s0 int
 
-	if v.Len() == 0 {
+	if len(v) == 0 {
 		return b
 	}
 
 	b, s0 = wire.BeginMessage(b, num)
-	for e := range v.Values() {
+	for _, e := range v {
 		b = wire.PackFloat32(b, e)
 	}
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfString(b []byte, num uint32, v *world.List[string]) []byte {
-	for e := range v.Values() {
-		b = wire.PutString(b, num, e)
+func wireFieldListOfString(b []byte, num uint32, v []string) []byte {
+	for i := range v {
+		b = wire.PutString(b, num, v[i])
 	}
 
 	return b
 }
 
-func wireFieldListOfSystem(b []byte, num uint32, v *world.List[System]) []byte {
+func wireFieldListOfSystem(b []byte, num uint32, v []System) []byte {
 	var s0 int
 
-	for e := range v.Values() {
+	for i := range v {
 		b, s0 = wire.BeginMessage(b, num)
-		b = wireAppendSystem(b, &e)
+		b = wireAppendSystem(b, &v[i])
 		b = wire.EndMessage(b, s0)
 	}
 
 	return b
 }
 
-func wireFieldListOfUint16(b []byte, num uint32, v *world.List[uint16]) []byte {
+func wireFieldListOfUint16(b []byte, num uint32, v []uint16) []byte {
 	var s0 int
 
-	if v.Len() == 0 {
+	if len(v) == 0 {
 		return b
 	}
 
 	b, s0 = wire.BeginMessage(b, num)
-	for e := range v.Values() {
+	for _, e := range v {
 		b = wire.PackUint(b, e)
 	}
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfUint64(b []byte, num uint32, v *world.List[uint64]) []byte {
+func wireFieldListOfUint64(b []byte, num uint32, v []uint64) []byte {
 	var s0 int
 
-	if v.Len() == 0 {
+	if len(v) == 0 {
 		return b
 	}
 
 	b, s0 = wire.BeginMessage(b, num)
-	for e := range v.Values() {
+	for _, e := range v {
 		b = wire.PackUint(b, e)
 	}
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfVec(b []byte, num uint32, v *world.List[Vec]) []byte {
+func wireFieldListOfVec(b []byte, num uint32, v []Vec) []byte {
 	var s0 int
 
-	for e := range v.Values() {
+	for i := range v {
 		b, s0 = wire.BeginMessage(b, num)
-		b = wireAppendVec(b, &e)
+		b = wireAppendVec6(b, &v[i])
 		b = wire.EndMessage(b, s0)
 	}
 
 	return b
 }
 
-func wireFieldMapOfEntityToBool(b []byte, num uint32, v *world.Map[world.Entity, bool]) []byte {
+func wireFieldMapOfEntityToBool(b []byte, num uint32, v map[world.Entity]bool) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutFixed64(b, 1, k)
 		b = wire.PutBool(b, 2, e)
@@ -1947,10 +2756,15 @@ func wireFieldMapOfEntityToBool(b []byte, num uint32, v *world.Map[world.Entity,
 	return b
 }
 
-func wireFieldMapOfFixedToString(b []byte, num uint32, v *world.Map[fixed.Fixed, string]) []byte {
+func wireFieldMapOfFixedToString(b []byte, num uint32, v map[fixed.Fixed]string) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutSfixed64(b, 1, k)
 		b = wire.PutString(b, 2, e)
@@ -1960,10 +2774,15 @@ func wireFieldMapOfFixedToString(b []byte, num uint32, v *world.Map[fixed.Fixed,
 	return b
 }
 
-func wireFieldMapOfInt16ToLeaf(b []byte, num uint32, v *world.Map[int16, Leaf]) []byte {
+func wireFieldMapOfInt16ToLeaf(b []byte, num uint32, v map[int16]Leaf) []byte {
 	var s0, s1 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutSint(b, 1, k)
 		b, s1 = wire.BeginMessage(b, 2)
@@ -1975,10 +2794,15 @@ func wireFieldMapOfInt16ToLeaf(b []byte, num uint32, v *world.Map[int16, Leaf]) 
 	return b
 }
 
-func wireFieldMapOfInt32ToBool(b []byte, num uint32, v *world.Map[int32, bool]) []byte {
+func wireFieldMapOfInt32ToBool(b []byte, num uint32, v map[int32]bool) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutSint(b, 1, k)
 		b = wire.PutBool(b, 2, e)
@@ -1988,10 +2812,15 @@ func wireFieldMapOfInt32ToBool(b []byte, num uint32, v *world.Map[int32, bool]) 
 	return b
 }
 
-func wireFieldMapOfInt64ToUint32(b []byte, num uint32, v *world.Map[int64, uint32]) []byte {
+func wireFieldMapOfInt64ToUint32(b []byte, num uint32, v map[int64]uint32) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutSint(b, 1, k)
 		b = wire.PutUint(b, 2, e)
@@ -2001,10 +2830,15 @@ func wireFieldMapOfInt64ToUint32(b []byte, num uint32, v *world.Map[int64, uint3
 	return b
 }
 
-func wireFieldMapOfInt8ToHash(b []byte, num uint32, v *world.Map[int8, Hash]) []byte {
+func wireFieldMapOfInt8ToHash(b []byte, num uint32, v map[int8]Hash) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutSint(b, 1, k)
 		b = wire.PutByteArray(b, 2, e[:])
@@ -2014,27 +2848,37 @@ func wireFieldMapOfInt8ToHash(b []byte, num uint32, v *world.Map[int8, Hash]) []
 	return b
 }
 
-func wireFieldMapOfLabelToArray2OfVec(b []byte, num uint32, v *world.Map[Label, [2]Vec]) []byte {
+func wireFieldMapOfLabelToArray2OfVec(b []byte, num uint32, v map[Label][2]Vec) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutString(b, 1, k)
-		b = wireWrapArray2OfVec(b, 2, &e)
+		b = wireWrapArray2OfVec2(b, 2, &e)
 		b = wire.EndMessage(b, s0)
 	}
 
 	return b
 }
 
-func wireFieldMapOfLevelToCell(b []byte, num uint32, v *world.Map[Level, Cell]) []byte {
+func wireFieldMapOfLevelToCell(b []byte, num uint32, v map[Level]Cell) []byte {
 	var s0, s1 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutUint(b, 1, k)
 		b, s1 = wire.BeginMessage(b, 2)
-		b = wireAppendCell(b, &e)
+		b = wireAppendCell4(b, &e)
 		b = wire.EndMessage(b, s1)
 		b = wire.EndMessage(b, s0)
 	}
@@ -2042,10 +2886,15 @@ func wireFieldMapOfLevelToCell(b []byte, num uint32, v *world.Map[Level, Cell]) 
 	return b
 }
 
-func wireFieldMapOfStringToFixed(b []byte, num uint32, v *world.Map[string, fixed.Fixed]) []byte {
+func wireFieldMapOfStringToFixed(b []byte, num uint32, v map[string]fixed.Fixed) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutString(b, 1, k)
 		b = wire.PutSfixed64(b, 2, e)
@@ -2055,10 +2904,15 @@ func wireFieldMapOfStringToFixed(b []byte, num uint32, v *world.Map[string, fixe
 	return b
 }
 
-func wireFieldMapOfStringToFloat32(b []byte, num uint32, v *world.Map[string, float32]) []byte {
+func wireFieldMapOfStringToFloat32(b []byte, num uint32, v map[string]float32) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutString(b, 1, k)
 		b = wire.PutFloat32(b, 2, e)
@@ -2068,10 +2922,15 @@ func wireFieldMapOfStringToFloat32(b []byte, num uint32, v *world.Map[string, fl
 	return b
 }
 
-func wireFieldMapOfStringToInt(b []byte, num uint32, v *world.Map[string, int]) []byte {
+func wireFieldMapOfStringToInt(b []byte, num uint32, v map[string]int) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutString(b, 1, k)
 		b = wire.PutSint(b, 2, e)
@@ -2081,10 +2940,15 @@ func wireFieldMapOfStringToInt(b []byte, num uint32, v *world.Map[string, int]) 
 	return b
 }
 
-func wireFieldMapOfStringToInt32(b []byte, num uint32, v *world.Map[string, int32]) []byte {
+func wireFieldMapOfStringToInt32(b []byte, num uint32, v map[string]int32) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutString(b, 1, k)
 		b = wire.PutSint(b, 2, e)
@@ -2094,10 +2958,15 @@ func wireFieldMapOfStringToInt32(b []byte, num uint32, v *world.Map[string, int3
 	return b
 }
 
-func wireFieldMapOfStringToLeaf(b []byte, num uint32, v *world.Map[string, Leaf]) []byte {
+func wireFieldMapOfStringToLeaf(b []byte, num uint32, v map[string]Leaf) []byte {
 	var s0, s1 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutString(b, 1, k)
 		b, s1 = wire.BeginMessage(b, 2)
@@ -2109,10 +2978,15 @@ func wireFieldMapOfStringToLeaf(b []byte, num uint32, v *world.Map[string, Leaf]
 	return b
 }
 
-func wireFieldMapOfStringToListOfUint8(b []byte, num uint32, v *world.Map[string, world.List[byte]]) []byte {
+func wireFieldMapOfStringToListOfUint8(b []byte, num uint32, v map[string][]byte) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutString(b, 1, k)
 		b = wire.PutBytes(b, 2, e)
@@ -2122,23 +2996,33 @@ func wireFieldMapOfStringToListOfUint8(b []byte, num uint32, v *world.Map[string
 	return b
 }
 
-func wireFieldMapOfStringToMapOfInt32ToBool(b []byte, num uint32, v *world.Map[string, world.Map[int32, bool]]) []byte {
+func wireFieldMapOfStringToMapOfInt32ToBool(b []byte, num uint32, v map[string]map[int32]bool) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutString(b, 1, k)
-		b = wireWrapMapOfInt32ToBool(b, 2, &e)
+		b = wireWrapMapOfInt32ToBool(b, 2, e)
 		b = wire.EndMessage(b, s0)
 	}
 
 	return b
 }
 
-func wireFieldMapOfStringToScore(b []byte, num uint32, v *world.Map[string, Score]) []byte {
+func wireFieldMapOfStringToScore(b []byte, num uint32, v map[string]Score) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutString(b, 1, k)
 		b = wire.PutSint(b, 2, e)
@@ -2148,10 +3032,15 @@ func wireFieldMapOfStringToScore(b []byte, num uint32, v *world.Map[string, Scor
 	return b
 }
 
-func wireFieldMapOfUint32ToEntity(b []byte, num uint32, v *world.Map[uint32, world.Entity]) []byte {
+func wireFieldMapOfUint32ToEntity(b []byte, num uint32, v map[uint32]world.Entity) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutUint(b, 1, k)
 		b = wire.PutFixed64(b, 2, e)
@@ -2161,17 +3050,100 @@ func wireFieldMapOfUint32ToEntity(b []byte, num uint32, v *world.Map[uint32, wor
 	return b
 }
 
-func wireFieldMapOfUint64ToListOfInt64(b []byte, num uint32, v *world.Map[uint64, world.List[int64]]) []byte {
+func wireFieldMapOfUint64ToListOfInt64(b []byte, num uint32, v map[uint64][]int64) []byte {
 	var s0 int
 
-	for k, e := range v.All() {
+	if len(v) == 0 {
+		return b
+	}
+
+	for _, k := range wire.SortedKeys(v) {
+		e := v[k]
 		b, s0 = wire.BeginMessage(b, num)
 		b = wire.PutUint(b, 1, k)
-		b = wireWrapListOfInt64(b, 2, &e)
+		b = wireWrapListOfInt64(b, 2, e)
 		b = wire.EndMessage(b, s0)
 	}
 
 	return b
+}
+
+func wireFillMapsEcho(v *Echo) {
+	wireFillMapsEverything(&v.All)
+}
+
+func wireFillMapsEverything(v *Everything) {
+	wireFillMapsShapes(&v.Shapes)
+	wireFillMapsMeasures(&v.Measures)
+	wireFillMapsWords(&v.Words)
+}
+
+func wireFillMapsLeaf(v *Leaf) {
+	if v.Mem == nil {
+		v.Mem = make(map[string]Leaf)
+	}
+}
+
+func wireFillMapsMeasures(v *Measures) {
+	if v.ByName == nil {
+		v.ByName = make(map[string]fixed.Fixed)
+	}
+	if v.ByWeight == nil {
+		v.ByWeight = make(map[fixed.Fixed]string)
+	}
+}
+
+func wireFillMapsRound(v *Round) {
+	if v.Board == nil {
+		v.Board = make(map[string]Score)
+	}
+}
+
+func wireFillMapsShapes(v *Shapes) {
+	wireFillMapsLeaf(&v.Leaf)
+	if v.ByName == nil {
+		v.ByName = make(map[string]float32)
+	}
+	if v.ByID == nil {
+		v.ByID = make(map[int16]Leaf)
+	}
+	if v.ByLong == nil {
+		v.ByLong = make(map[int64]uint32)
+	}
+	if v.ByKey == nil {
+		v.ByKey = make(map[uint64][]int64)
+	}
+	if v.ByLabel == nil {
+		v.ByLabel = make(map[Label][2]Vec)
+	}
+	if v.ByEnt == nil {
+		v.ByEnt = make(map[world.Entity]bool)
+	}
+	if v.ByLevel == nil {
+		v.ByLevel = make(map[Level]Cell)
+	}
+	if v.OfMaps == nil {
+		v.OfMaps = make(map[string]map[int32]bool)
+	}
+	if v.OfBlobs == nil {
+		v.OfBlobs = make(map[string][]byte)
+	}
+	if v.OfHash == nil {
+		v.OfHash = make(map[int8]Hash)
+	}
+	if v.OfEnts == nil {
+		v.OfEnts = make(map[uint32]world.Entity)
+	}
+}
+
+func wireFillMapsSubmit(v *Submit) {
+	wireFillMapsEverything(&v.All)
+}
+
+func wireFillMapsWords(v *Words) {
+	if v.Object == nil {
+		v.Object = make(map[string]int32)
+	}
 }
 
 func wireReadArray2OfArray3OfInt16(r *wire.Reader, v *[2][3]int16, n int) int {
@@ -2202,8 +3174,8 @@ func wireReadArray2OfDepotJar(r *wire.Reader, v *[2]depot.Jar, n int) int {
 	return n + 1
 }
 
-func wireReadArray2OfListOfString(r *wire.Reader, v *[2]world.List[string], n int) int {
-	var extra world.List[string]
+func wireReadArray2OfListOfString(r *wire.Reader, v *[2][]string, n int) int {
+	var extra []string
 
 	slot := &extra
 	if n < len(v) {
@@ -2224,7 +3196,22 @@ func wireReadArray2OfVec(r *wire.Reader, v *[2]Vec, n int) int {
 	}
 
 	sub := r.Message()
-	wireDecodeVec(&sub, slot)
+	wireDecodeVec5(&sub, slot)
+	r.Fail(sub.Err())
+
+	return n + 1
+}
+
+func wireReadArray2OfVec2(r *wire.Reader, v *[2]Vec, n int) int {
+	var extra Vec
+
+	slot := &extra
+	if n < len(v) {
+		slot = &v[n]
+	}
+
+	sub := r.Message()
+	wireDecodeVec7(&sub, slot)
 	r.Fail(sub.Err())
 
 	return n + 1
@@ -2239,7 +3226,7 @@ func wireReadArray3OfCell(r *wire.Reader, v *[3]Cell, n int) int {
 	}
 
 	sub := r.Message()
-	wireDecodeCell(&sub, slot)
+	wireDecodeCell2(&sub, slot)
 	r.Fail(sub.Err())
 
 	return n + 1
@@ -2278,7 +3265,7 @@ func wireReadListOfCell(r *wire.Reader, items []Cell) []Cell {
 	var e Cell
 
 	sub := r.Message()
-	wireDecodeCell(&sub, &e)
+	wireDecodeCell3(&sub, &e)
 	r.Fail(sub.Err())
 
 	return append(items, e)
@@ -2312,56 +3299,56 @@ func wireReadListOfLeaf(r *wire.Reader, items []Leaf) []Leaf {
 	return append(items, e)
 }
 
-func wireReadListOfListOfFixed(r *wire.Reader, items []world.List[fixed.Fixed]) []world.List[fixed.Fixed] {
-	var e world.List[fixed.Fixed]
+func wireReadListOfListOfFixed(r *wire.Reader, items [][]fixed.Fixed) [][]fixed.Fixed {
+	var e []fixed.Fixed
 
 	wireUnwrapListOfFixed(r, &e)
 
 	return append(items, e)
 }
 
-func wireReadListOfListOfInt32(r *wire.Reader, items []world.List[int32]) []world.List[int32] {
-	var e world.List[int32]
+func wireReadListOfListOfInt32(r *wire.Reader, items [][]int32) [][]int32 {
+	var e []int32
 
 	wireUnwrapListOfInt32(r, &e)
 
 	return append(items, e)
 }
 
-func wireReadListOfListOfLeaf(r *wire.Reader, items []world.List[Leaf]) []world.List[Leaf] {
-	var e world.List[Leaf]
+func wireReadListOfListOfLeaf(r *wire.Reader, items [][]Leaf) [][]Leaf {
+	var e []Leaf
 
 	wireUnwrapListOfLeaf(r, &e)
 
 	return append(items, e)
 }
 
-func wireReadListOfListOfListOfString(r *wire.Reader, items []world.List[world.List[string]]) []world.List[world.List[string]] {
-	var e world.List[world.List[string]]
+func wireReadListOfListOfListOfString(r *wire.Reader, items [][][]string) [][][]string {
+	var e [][]string
 
 	wireUnwrapListOfListOfString(r, &e)
 
 	return append(items, e)
 }
 
-func wireReadListOfListOfString(r *wire.Reader, items []world.List[string]) []world.List[string] {
-	var e world.List[string]
+func wireReadListOfListOfString(r *wire.Reader, items [][]string) [][]string {
+	var e []string
 
 	wireUnwrapListOfString(r, &e)
 
 	return append(items, e)
 }
 
-func wireReadListOfListOfUint8(r *wire.Reader, items []world.List[byte]) []world.List[byte] {
-	var e world.List[byte]
+func wireReadListOfListOfUint8(r *wire.Reader, items [][]byte) [][]byte {
+	var e []byte
 
-	e = world.ListOf(r.Bytes()...)
+	e = append([]byte(nil), r.Bytes()...)
 
 	return append(items, e)
 }
 
-func wireReadListOfMapOfStringToInt(r *wire.Reader, items []world.Map[string, int]) []world.Map[string, int] {
-	var e world.Map[string, int]
+func wireReadListOfMapOfStringToInt(r *wire.Reader, items []map[string]int) []map[string]int {
+	var e map[string]int
 
 	wireUnwrapMapOfStringToInt(r, &e)
 
@@ -2386,13 +3373,13 @@ func wireReadListOfVec(r *wire.Reader, items []Vec) []Vec {
 	var e Vec
 
 	sub := r.Message()
-	wireDecodeVec(&sub, &e)
+	wireDecodeVec6(&sub, &e)
 	r.Fail(sub.Err())
 
 	return append(items, e)
 }
 
-func wireReadMapOfEntityToBool(r *wire.Reader, v *world.Map[world.Entity, bool]) {
+func wireReadMapOfEntityToBool(r *wire.Reader, v *map[world.Entity]bool) {
 	entry := r.Message()
 
 	var (
@@ -2417,10 +3404,14 @@ func wireReadMapOfEntityToBool(r *wire.Reader, v *world.Map[world.Entity, bool])
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[world.Entity]bool)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfFixedToString(r *wire.Reader, v *world.Map[fixed.Fixed, string]) {
+func wireReadMapOfFixedToString(r *wire.Reader, v *map[fixed.Fixed]string) {
 	entry := r.Message()
 
 	var (
@@ -2445,10 +3436,14 @@ func wireReadMapOfFixedToString(r *wire.Reader, v *world.Map[fixed.Fixed, string
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[fixed.Fixed]string)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfInt16ToLeaf(r *wire.Reader, v *world.Map[int16, Leaf]) {
+func wireReadMapOfInt16ToLeaf(r *wire.Reader, v *map[int16]Leaf) {
 	entry := r.Message()
 
 	var (
@@ -2475,10 +3470,16 @@ func wireReadMapOfInt16ToLeaf(r *wire.Reader, v *world.Map[int16, Leaf]) {
 		return
 	}
 
-	v.Set(k, e)
+	wireFillMapsLeaf(&e)
+
+	if *v == nil {
+		*v = make(map[int16]Leaf)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfInt32ToBool(r *wire.Reader, v *world.Map[int32, bool]) {
+func wireReadMapOfInt32ToBool(r *wire.Reader, v *map[int32]bool) {
 	entry := r.Message()
 
 	var (
@@ -2503,10 +3504,14 @@ func wireReadMapOfInt32ToBool(r *wire.Reader, v *world.Map[int32, bool]) {
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[int32]bool)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfInt64ToUint32(r *wire.Reader, v *world.Map[int64, uint32]) {
+func wireReadMapOfInt64ToUint32(r *wire.Reader, v *map[int64]uint32) {
 	entry := r.Message()
 
 	var (
@@ -2531,10 +3536,14 @@ func wireReadMapOfInt64ToUint32(r *wire.Reader, v *world.Map[int64, uint32]) {
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[int64]uint32)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfInt8ToHash(r *wire.Reader, v *world.Map[int8, Hash]) {
+func wireReadMapOfInt8ToHash(r *wire.Reader, v *map[int8]Hash) {
 	entry := r.Message()
 
 	var (
@@ -2559,10 +3568,14 @@ func wireReadMapOfInt8ToHash(r *wire.Reader, v *world.Map[int8, Hash]) {
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[int8]Hash)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfLabelToArray2OfVec(r *wire.Reader, v *world.Map[Label, [2]Vec]) {
+func wireReadMapOfLabelToArray2OfVec(r *wire.Reader, v *map[Label][2]Vec) {
 	entry := r.Message()
 
 	var (
@@ -2575,7 +3588,7 @@ func wireReadMapOfLabelToArray2OfVec(r *wire.Reader, v *world.Map[Label, [2]Vec]
 		case 1:
 			k = wire.ReadString[Label](&entry)
 		case 2:
-			wireUnwrapArray2OfVec(&entry, &e)
+			wireUnwrapArray2OfVec2(&entry, &e)
 		default:
 			entry.Skip()
 		}
@@ -2587,10 +3600,14 @@ func wireReadMapOfLabelToArray2OfVec(r *wire.Reader, v *world.Map[Label, [2]Vec]
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[Label][2]Vec)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfLevelToCell(r *wire.Reader, v *world.Map[Level, Cell]) {
+func wireReadMapOfLevelToCell(r *wire.Reader, v *map[Level]Cell) {
 	entry := r.Message()
 
 	var (
@@ -2604,7 +3621,7 @@ func wireReadMapOfLevelToCell(r *wire.Reader, v *world.Map[Level, Cell]) {
 			k = wire.ReadUint[Level](&entry)
 		case 2:
 			sub := entry.Message()
-			wireDecodeCell(&sub, &e)
+			wireDecodeCell4(&sub, &e)
 			entry.Fail(sub.Err())
 		default:
 			entry.Skip()
@@ -2617,10 +3634,14 @@ func wireReadMapOfLevelToCell(r *wire.Reader, v *world.Map[Level, Cell]) {
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[Level]Cell)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfStringToFixed(r *wire.Reader, v *world.Map[string, fixed.Fixed]) {
+func wireReadMapOfStringToFixed(r *wire.Reader, v *map[string]fixed.Fixed) {
 	entry := r.Message()
 
 	var (
@@ -2645,10 +3666,14 @@ func wireReadMapOfStringToFixed(r *wire.Reader, v *world.Map[string, fixed.Fixed
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[string]fixed.Fixed)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfStringToFloat32(r *wire.Reader, v *world.Map[string, float32]) {
+func wireReadMapOfStringToFloat32(r *wire.Reader, v *map[string]float32) {
 	entry := r.Message()
 
 	var (
@@ -2673,10 +3698,14 @@ func wireReadMapOfStringToFloat32(r *wire.Reader, v *world.Map[string, float32])
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[string]float32)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfStringToInt(r *wire.Reader, v *world.Map[string, int]) {
+func wireReadMapOfStringToInt(r *wire.Reader, v *map[string]int) {
 	entry := r.Message()
 
 	var (
@@ -2701,10 +3730,14 @@ func wireReadMapOfStringToInt(r *wire.Reader, v *world.Map[string, int]) {
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[string]int)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfStringToInt32(r *wire.Reader, v *world.Map[string, int32]) {
+func wireReadMapOfStringToInt32(r *wire.Reader, v *map[string]int32) {
 	entry := r.Message()
 
 	var (
@@ -2729,10 +3762,14 @@ func wireReadMapOfStringToInt32(r *wire.Reader, v *world.Map[string, int32]) {
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[string]int32)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfStringToLeaf(r *wire.Reader, v *world.Map[string, Leaf]) {
+func wireReadMapOfStringToLeaf(r *wire.Reader, v *map[string]Leaf) {
 	entry := r.Message()
 
 	var (
@@ -2759,15 +3796,21 @@ func wireReadMapOfStringToLeaf(r *wire.Reader, v *world.Map[string, Leaf]) {
 		return
 	}
 
-	v.Set(k, e)
+	wireFillMapsLeaf(&e)
+
+	if *v == nil {
+		*v = make(map[string]Leaf)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfStringToListOfUint8(r *wire.Reader, v *world.Map[string, world.List[byte]]) {
+func wireReadMapOfStringToListOfUint8(r *wire.Reader, v *map[string][]byte) {
 	entry := r.Message()
 
 	var (
 		k string
-		e world.List[byte]
+		e []byte
 	)
 
 	for entry.Next() {
@@ -2775,7 +3818,7 @@ func wireReadMapOfStringToListOfUint8(r *wire.Reader, v *world.Map[string, world
 		case 1:
 			k = wire.ReadString[string](&entry)
 		case 2:
-			e = world.ListOf(entry.Bytes()...)
+			e = append([]byte(nil), entry.Bytes()...)
 		default:
 			entry.Skip()
 		}
@@ -2787,15 +3830,19 @@ func wireReadMapOfStringToListOfUint8(r *wire.Reader, v *world.Map[string, world
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[string][]byte)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfStringToMapOfInt32ToBool(r *wire.Reader, v *world.Map[string, world.Map[int32, bool]]) {
+func wireReadMapOfStringToMapOfInt32ToBool(r *wire.Reader, v *map[string]map[int32]bool) {
 	entry := r.Message()
 
 	var (
 		k string
-		e world.Map[int32, bool]
+		e map[int32]bool
 	)
 
 	for entry.Next() {
@@ -2815,10 +3862,18 @@ func wireReadMapOfStringToMapOfInt32ToBool(r *wire.Reader, v *world.Map[string, 
 		return
 	}
 
-	v.Set(k, e)
+	if e == nil {
+		e = make(map[int32]bool)
+	}
+
+	if *v == nil {
+		*v = make(map[string]map[int32]bool)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfStringToScore(r *wire.Reader, v *world.Map[string, Score]) {
+func wireReadMapOfStringToScore(r *wire.Reader, v *map[string]Score) {
 	entry := r.Message()
 
 	var (
@@ -2843,10 +3898,14 @@ func wireReadMapOfStringToScore(r *wire.Reader, v *world.Map[string, Score]) {
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[string]Score)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfUint32ToEntity(r *wire.Reader, v *world.Map[uint32, world.Entity]) {
+func wireReadMapOfUint32ToEntity(r *wire.Reader, v *map[uint32]world.Entity) {
 	entry := r.Message()
 
 	var (
@@ -2871,15 +3930,19 @@ func wireReadMapOfUint32ToEntity(r *wire.Reader, v *world.Map[uint32, world.Enti
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[uint32]world.Entity)
+	}
+
+	(*v)[k] = e
 }
 
-func wireReadMapOfUint64ToListOfInt64(r *wire.Reader, v *world.Map[uint64, world.List[int64]]) {
+func wireReadMapOfUint64ToListOfInt64(r *wire.Reader, v *map[uint64][]int64) {
 	entry := r.Message()
 
 	var (
 		k uint64
-		e world.List[int64]
+		e []int64
 	)
 
 	for entry.Next() {
@@ -2899,139 +3962,16 @@ func wireReadMapOfUint64ToListOfInt64(r *wire.Reader, v *world.Map[uint64, world
 		return
 	}
 
-	v.Set(k, e)
+	if *v == nil {
+		*v = make(map[uint64][]int64)
+	}
+
+	(*v)[k] = e
 }
 
-func wireSameArray2OfFixed(x, y [2]fixed.Fixed) bool {
-	return x == y
-}
-
-func wireSameArray2OfFloat32(x, y [2]float32) bool {
-	return wireEqualArray2OfFloat32(&x, &y)
-}
-
-func wireSameArray2OfVec(x, y [2]Vec) bool {
-	return wireEqualArray2OfVec(&x, &y)
-}
-
-func wireSameBool(x, y bool) bool {
-	return x == y
-}
-
-func wireSameCell(x, y Cell) bool {
-	return x == y
-}
-
-func wireSameDepotJar(x, y depot.Jar) bool {
-	return wireEqualDepotJar(&x, &y)
-}
-
-func wireSameEntity(x, y world.Entity) bool {
-	return x == y
-}
-
-func wireSameFixed(x, y fixed.Fixed) bool {
-	return x == y
-}
-
-func wireSameFloat32(x, y float32) bool {
-	return wire.EqualFloat32(x, y)
-}
-
-func wireSameFloat64(x, y float64) bool {
-	return wire.EqualFloat64(x, y)
-}
-
-func wireSameHash(x, y Hash) bool {
-	return x == y
-}
-
-func wireSameInt(x, y int) bool {
-	return x == y
-}
-
-func wireSameInt32(x, y int32) bool {
-	return x == y
-}
-
-func wireSameInt64(x, y int64) bool {
-	return x == y
-}
-
+//go:noinline
 func wireSameLeaf(x, y Leaf) bool {
 	return wireEqualLeaf(&x, &y)
-}
-
-func wireSameListOfFixed(x, y world.List[fixed.Fixed]) bool {
-	return x.EqualFunc(y, wireSameFixed)
-}
-
-func wireSameListOfInt32(x, y world.List[int32]) bool {
-	return x.EqualFunc(y, wireSameInt32)
-}
-
-func wireSameListOfInt64(x, y world.List[int64]) bool {
-	return x.EqualFunc(y, wireSameInt64)
-}
-
-func wireSameListOfLeaf(x, y world.List[Leaf]) bool {
-	return x.EqualFunc(y, wireSameLeaf)
-}
-
-func wireSameListOfListOfString(x, y world.List[world.List[string]]) bool {
-	return x.EqualFunc(y, wireSameListOfString)
-}
-
-func wireSameListOfString(x, y world.List[string]) bool {
-	return x.EqualFunc(y, wireSameString)
-}
-
-func wireSameListOfUint8(x, y world.List[byte]) bool {
-	return x.EqualFunc(y, wireSameUint8)
-}
-
-func wireSameMapOfInt32ToBool(x, y world.Map[int32, bool]) bool {
-	return x.EqualFunc(y, wireSameBool)
-}
-
-func wireSameMapOfStringToInt(x, y world.Map[string, int]) bool {
-	return x.EqualFunc(y, wireSameInt)
-}
-
-func wireSameRatio(x, y Ratio) bool {
-	return wire.EqualFloat32(x, y)
-}
-
-func wireSameScore(x, y Score) bool {
-	return x == y
-}
-
-func wireSameString(x, y string) bool {
-	return x == y
-}
-
-func wireSameSystem(x, y System) bool {
-	return x == y
-}
-
-func wireSameUint16(x, y uint16) bool {
-	return x == y
-}
-
-func wireSameUint32(x, y uint32) bool {
-	return x == y
-}
-
-func wireSameUint64(x, y uint64) bool {
-	return x == y
-}
-
-func wireSameUint8(x, y uint8) bool {
-	return x == y
-}
-
-func wireSameVec(x, y Vec) bool {
-	return wireEqualVec(&x, &y)
 }
 
 func wireUnwrapArray2OfFixed(r *wire.Reader, v *[2]fixed.Fixed) {
@@ -3072,7 +4012,7 @@ func wireUnwrapArray2OfFloat32(r *wire.Reader, v *[2]float32) {
 	r.Fail(w.Err())
 }
 
-func wireUnwrapArray2OfVec(r *wire.Reader, v *[2]Vec) {
+func wireUnwrapArray2OfVec2(r *wire.Reader, v *[2]Vec) {
 	w := r.Message()
 
 	var n int
@@ -3083,7 +4023,7 @@ func wireUnwrapArray2OfVec(r *wire.Reader, v *[2]Vec) {
 			continue
 		}
 
-		n = wireReadArray2OfVec(&w, v, n)
+		n = wireReadArray2OfVec2(&w, v, n)
 	}
 
 	w.ArrayDone(n, len(v))
@@ -3110,10 +4050,8 @@ func wireUnwrapArray3OfInt16(r *wire.Reader, v *[3]int16) {
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfFixed(r *wire.Reader, v *world.List[fixed.Fixed]) {
+func wireUnwrapListOfFixed(r *wire.Reader, v *[]fixed.Fixed) {
 	w := r.Message()
-
-	var items []fixed.Fixed
 
 	for w.Next() {
 		if w.Num() != 1 {
@@ -3121,20 +4059,14 @@ func wireUnwrapListOfFixed(r *wire.Reader, v *world.List[fixed.Fixed]) {
 			continue
 		}
 
-		items = wire.ReadSfixed64s(&w, items)
-	}
-
-	if len(items) > 0 && w.Err() == nil {
-		v.Append(items...)
+		*v = wire.ReadSfixed64s[fixed.Fixed](&w, *v)
 	}
 
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfInt32(r *wire.Reader, v *world.List[int32]) {
+func wireUnwrapListOfInt32(r *wire.Reader, v *[]int32) {
 	w := r.Message()
-
-	var items []int32
 
 	for w.Next() {
 		if w.Num() != 1 {
@@ -3142,20 +4074,14 @@ func wireUnwrapListOfInt32(r *wire.Reader, v *world.List[int32]) {
 			continue
 		}
 
-		items = wire.ReadSints(&w, items)
-	}
-
-	if len(items) > 0 && w.Err() == nil {
-		v.Append(items...)
+		*v = wire.ReadSints[int32](&w, *v)
 	}
 
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfInt64(r *wire.Reader, v *world.List[int64]) {
+func wireUnwrapListOfInt64(r *wire.Reader, v *[]int64) {
 	w := r.Message()
-
-	var items []int64
 
 	for w.Next() {
 		if w.Num() != 1 {
@@ -3163,20 +4089,14 @@ func wireUnwrapListOfInt64(r *wire.Reader, v *world.List[int64]) {
 			continue
 		}
 
-		items = wire.ReadSints(&w, items)
-	}
-
-	if len(items) > 0 && w.Err() == nil {
-		v.Append(items...)
+		*v = wire.ReadSints[int64](&w, *v)
 	}
 
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfLeaf(r *wire.Reader, v *world.List[Leaf]) {
+func wireUnwrapListOfLeaf(r *wire.Reader, v *[]Leaf) {
 	w := r.Message()
-
-	var items []Leaf
 
 	for w.Next() {
 		if w.Num() != 1 {
@@ -3184,20 +4104,14 @@ func wireUnwrapListOfLeaf(r *wire.Reader, v *world.List[Leaf]) {
 			continue
 		}
 
-		items = wireReadListOfLeaf(&w, items)
-	}
-
-	if len(items) > 0 && w.Err() == nil {
-		v.Append(items...)
+		*v = wireReadListOfLeaf(&w, *v)
 	}
 
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfListOfString(r *wire.Reader, v *world.List[world.List[string]]) {
+func wireUnwrapListOfListOfString(r *wire.Reader, v *[][]string) {
 	w := r.Message()
-
-	var items []world.List[string]
 
 	for w.Next() {
 		if w.Num() != 1 {
@@ -3205,20 +4119,14 @@ func wireUnwrapListOfListOfString(r *wire.Reader, v *world.List[world.List[strin
 			continue
 		}
 
-		items = wireReadListOfListOfString(&w, items)
-	}
-
-	if len(items) > 0 && w.Err() == nil {
-		v.Append(items...)
+		*v = wireReadListOfListOfString(&w, *v)
 	}
 
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfString(r *wire.Reader, v *world.List[string]) {
+func wireUnwrapListOfString(r *wire.Reader, v *[]string) {
 	w := r.Message()
-
-	var items []string
 
 	for w.Next() {
 		if w.Num() != 1 {
@@ -3226,17 +4134,13 @@ func wireUnwrapListOfString(r *wire.Reader, v *world.List[string]) {
 			continue
 		}
 
-		items = wireReadListOfString(&w, items)
-	}
-
-	if len(items) > 0 && w.Err() == nil {
-		v.Append(items...)
+		*v = wireReadListOfString(&w, *v)
 	}
 
 	r.Fail(w.Err())
 }
 
-func wireUnwrapMapOfInt32ToBool(r *wire.Reader, v *world.Map[int32, bool]) {
+func wireUnwrapMapOfInt32ToBool(r *wire.Reader, v *map[int32]bool) {
 	w := r.Message()
 
 	for w.Next() {
@@ -3248,10 +4152,14 @@ func wireUnwrapMapOfInt32ToBool(r *wire.Reader, v *world.Map[int32, bool]) {
 		wireReadMapOfInt32ToBool(&w, v)
 	}
 
+	if *v == nil {
+		*v = make(map[int32]bool)
+	}
+
 	r.Fail(w.Err())
 }
 
-func wireUnwrapMapOfStringToInt(r *wire.Reader, v *world.Map[string, int]) {
+func wireUnwrapMapOfStringToInt(r *wire.Reader, v *map[string]int) {
 	w := r.Message()
 
 	for w.Next() {
@@ -3261,6 +4169,10 @@ func wireUnwrapMapOfStringToInt(r *wire.Reader, v *world.Map[string, int]) {
 		}
 
 		wireReadMapOfStringToInt(&w, v)
+	}
+
+	if *v == nil {
+		*v = make(map[string]int)
 	}
 
 	r.Fail(w.Err())
@@ -3280,9 +4192,9 @@ func wireWrapArray2OfFloat32(b []byte, num uint32, v *[2]float32) []byte {
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapArray2OfVec(b []byte, num uint32, v *[2]Vec) []byte {
+func wireWrapArray2OfVec2(b []byte, num uint32, v *[2]Vec) []byte {
 	b, s0 := wire.BeginMessage(b, num)
-	b = wireFieldArray2OfVec(b, 1, v)
+	b = wireFieldArray2OfVec2(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
@@ -3294,63 +4206,58 @@ func wireWrapArray3OfInt16(b []byte, num uint32, v *[3]int16) []byte {
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfFixed(b []byte, num uint32, v *world.List[fixed.Fixed]) []byte {
+func wireWrapListOfFixed(b []byte, num uint32, v []fixed.Fixed) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfFixed(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfInt32(b []byte, num uint32, v *world.List[int32]) []byte {
+func wireWrapListOfInt32(b []byte, num uint32, v []int32) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfInt32(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfInt64(b []byte, num uint32, v *world.List[int64]) []byte {
+func wireWrapListOfInt64(b []byte, num uint32, v []int64) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfInt64(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfLeaf(b []byte, num uint32, v *world.List[Leaf]) []byte {
+func wireWrapListOfLeaf(b []byte, num uint32, v []Leaf) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfLeaf(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfListOfString(b []byte, num uint32, v *world.List[world.List[string]]) []byte {
+func wireWrapListOfListOfString(b []byte, num uint32, v [][]string) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfListOfString(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfString(b []byte, num uint32, v *world.List[string]) []byte {
+func wireWrapListOfString(b []byte, num uint32, v []string) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfString(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapMapOfInt32ToBool(b []byte, num uint32, v *world.Map[int32, bool]) []byte {
+func wireWrapMapOfInt32ToBool(b []byte, num uint32, v map[int32]bool) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldMapOfInt32ToBool(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapMapOfStringToInt(b []byte, num uint32, v *world.Map[string, int]) []byte {
+func wireWrapMapOfStringToInt(b []byte, num uint32, v map[string]int) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldMapOfStringToInt(b, 1, v)
 
 	return wire.EndMessage(b, s0)
-}
-
-//go:noinline
-func wireWrapValueListOfLeaf(b []byte, num uint32, v world.List[Leaf]) []byte {
-	return wireWrapListOfLeaf(b, num, &v)
 }

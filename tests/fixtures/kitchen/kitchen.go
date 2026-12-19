@@ -1,15 +1,11 @@
 // Package kitchen is the generator's fixture: a shard whose registered types take every shape the
-// wire layer carries. Its generated files are checked in, and the tests of packages wire and
-// wiregen hold the generated codecs to the reflection codec, value for value and byte for byte.
-// Its components and singletons are public, so that the .proto file for clients has every shape
-// too. Package pantry's are private; they stay in that file because the kitchen's types hold them.
+// wire layer carries. Its generated files are checked in. Its tables and vars are public, so that
+// the .proto file for clients has every shape too. Package pantry's are private; they stay in that
+// file because the kitchen's types hold them.
 //
 // Regenerate with, from the repository root:
 //
 //	go run ./cli/cmd/world gen ./tests/fixtures/kitchen ./tests/fixtures/kitchen/pantry
-//	go test ./world/wire -run TestGoldenBytes -update
-//
-// The second command rewrites the golden bytes, which hold this shard's schema hash.
 package kitchen
 
 import (
@@ -46,16 +42,16 @@ type Cell struct {
 	On  bool
 }
 
-// Leaf holds itself through a List, through a Map, and through a List of Lists.
+// Leaf holds itself through a slice, through a map, and through a slice of slices.
 type Leaf struct {
 	Name string
 	Heat Heat
-	Kids world.List[Leaf]
-	Mem  world.Map[string, Leaf]
-	Rows world.List[world.List[Leaf]]
+	Kids []Leaf
+	Mem  map[string]Leaf
+	Rows [][]Leaf
 }
 
-// Scalars is a component with one field of every scalar type.
+// Scalars is a table with one field of every scalar type.
 type Scalars struct {
 	B     bool
 	I     int
@@ -81,7 +77,7 @@ type Scalars struct {
 	Tick  world.TickNum
 }
 
-// Shapes is a component with one field of every shape that is not a scalar.
+// Shapes is a table with one field of every shape that is not a scalar.
 type Shapes struct {
 	Vec    Vec
 	Cell   Cell
@@ -91,7 +87,7 @@ type Shapes struct {
 	Stock  pantry.Stock
 	Hash   Hash
 	Raw    [5]byte
-	Blob   world.List[byte]
+	Blob   []byte
 	Grid   Grid
 	Vecs   [2]Vec
 	Cells  [3]Cell
@@ -101,57 +97,57 @@ type Shapes struct {
 	Levels [3]Level
 	Ents   [2]world.Entity
 
-	Ints    world.List[int32]
-	Wide    world.List[uint64]
-	Bools   world.List[bool]
-	Ratios  world.List[Ratio]
-	Doubles world.List[float64]
-	Strs    world.List[string]
-	VecList world.List[Vec]
-	Cells2  world.List[Cell]
-	Leaves  world.List[Leaf]
-	Jars    world.List[pantry.Jar]
-	Targets world.List[world.Entity]
-	Hashes  world.List[Hash]
-	Blobs   world.List[world.List[byte]]
-	Pairs   world.List[[2]float32]
-	Nested  world.List[world.List[int32]]
-	Deep    world.List[world.List[world.List[string]]]
-	Maps    world.List[world.Map[string, int]]
-	Lists   [2]world.List[string]
+	Ints    []int32
+	Wide    []uint64
+	Bools   []bool
+	Ratios  []Ratio
+	Doubles []float64
+	Strs    []string
+	VecList []Vec
+	Cells2  []Cell
+	Leaves  []Leaf
+	Jars    []pantry.Jar
+	Targets []world.Entity
+	Hashes  []Hash
+	Blobs   [][]byte
+	Pairs   [][2]float32
+	Nested  [][]int32
+	Deep    [][][]string
+	Maps    []map[string]int
+	Lists   [2][]string
 	Grids   [2][3]int16
 
-	ByName  world.Map[string, float32]
-	ByID    world.Map[int16, Leaf]
-	ByKey   world.Map[uint64, world.List[int64]]
-	ByLabel world.Map[Label, [2]Vec]
-	ByEnt   world.Map[world.Entity, bool]
-	ByLevel world.Map[Level, Cell]
-	OfMaps  world.Map[string, world.Map[int32, bool]]
-	OfBlobs world.Map[string, world.List[byte]]
-	OfHash  world.Map[int8, Hash]
+	ByName  map[string]float32
+	ByID    map[int16]Leaf
+	ByKey   map[uint64][]int64
+	ByLabel map[Label][2]Vec
+	ByEnt   map[world.Entity]bool
+	ByLevel map[Level]Cell
+	OfMaps  map[string]map[int32]bool
+	OfBlobs map[string][]byte
+	OfHash  map[int8]Hash
 }
 
-// Empty is a component with no fields.
+// Empty is a table with no fields.
 type Empty struct{}
 
 // Measures holds fixed-point numbers in every place a number can be.
 type Measures struct {
 	Weight   fixed.Fixed
 	Row      [3]fixed.Fixed
-	Weights  world.List[fixed.Fixed]
-	ByName   world.Map[string, fixed.Fixed]
-	ByWeight world.Map[fixed.Fixed, string]
-	Tiers    world.List[world.List[fixed.Fixed]]
-	Steps    world.List[[2]fixed.Fixed]
+	Weights  []fixed.Fixed
+	ByName   map[string]fixed.Fixed
+	ByWeight map[fixed.Fixed]string
+	Tiers    [][]fixed.Fixed
+	Steps    [][2]fixed.Fixed
 }
 
-// Ticket is an item of a queue.
+// Ticket is a timer payload.
 type Ticket struct {
 	Dish   Label
 	Due    world.TickNum
 	Weight fixed.Fixed
-	Extras world.List[string]
+	Extras []string
 }
 
 // Parcel is a message to another shard: the message type of an outbox.
@@ -161,21 +157,21 @@ type Parcel struct {
 	At     Vec
 	Weight fixed.Fixed
 	For    world.Entity
-	Notes  world.List[string]
+	Notes  []string
 }
 
-// Round is a singleton.
+// Round is a var.
 type Round struct {
 	Number uint32
 	Best   Vec
-	Board  world.Map[string, Score]
+	Board  map[string]Score
 }
 
 // Order is a command.
 type Order struct {
 	Dish  Label
 	Count uint16
-	Notes world.List[string]
+	Notes []string
 	For   world.Entity
 }
 
@@ -187,63 +183,62 @@ type Served struct {
 	Jar  pantry.Jar
 }
 
-// Bell is a signal the host injects.
+// Bell is an input the host injects.
 type Bell struct {
 	Rings uint8
 	At    Vec
 }
 
-// Whisper is a signal that never leaves a tick, so the wire does not know it.
-type Whisper struct {
-	Text string
+// Game holds the kitchen shard's stores and messages.
+type Game struct {
+	Pantry   *pantry.Pantry
+	Scalars  world.Table[Scalars]
+	Shapes   world.Table[Shapes]
+	Empties  world.Table[Empty]
+	Grids    world.Table[Grid]
+	Leaves   world.Table[Leaf]
+	Measures world.Table[Measures]
+	Round    world.Var[Round]
+	Heat     world.Var[Heat]
+	Tickets  world.Timers[Ticket]
+	Parcels  world.Outbox[Parcel]
+	Orders   world.Command[Order]
+	Served   world.Event[Served]
+	Bells    world.Input[Bell]
 }
 
-// Module declares the kitchen's types.
-func Module() world.ModuleDef {
-	return world.Module("kitchen", parts()...)
-}
-
-func parts() []world.Part {
-	return []world.Part{
-		world.Component[Scalars](world.Public),
-		world.Component[Shapes](world.Public),
-		world.Component[Empty](world.Public),
-		world.Component[Grid](world.Public),
-		world.Component[Leaf](world.Public),
-		world.Component[Measures](world.Public),
-		world.Singleton[Round](world.Public),
-		world.Singleton[Heat](world.Public),
-		world.Queue[Ticket](),
-		world.Outbox[Parcel](),
-		world.Command[Order](),
-		world.Event[Served](),
-		world.Signal[Bell](world.External),
-		world.Signal[Whisper](),
-		world.System(Cook{}),
-		world.System(Waiter{}),
+// New registers the kitchen shard's schema.
+//
+//world:game
+func New(reg *world.Registry) *Game {
+	return &Game{
+		Pantry:   pantry.New(reg),
+		Scalars:  world.NewTable[Scalars](reg, "kitchen.Scalars", world.Public),
+		Shapes:   world.NewTable[Shapes](reg, "kitchen.Shapes", world.Public),
+		Empties:  world.NewTable[Empty](reg, "kitchen.Empty", world.Public),
+		Grids:    world.NewTable[Grid](reg, "kitchen.Grid", world.Public),
+		Leaves:   world.NewTable[Leaf](reg, "kitchen.Leaf", world.Public),
+		Measures: world.NewTable[Measures](reg, "kitchen.Measures", world.Public),
+		Round:    world.NewVar[Round](reg, "kitchen.Round", world.Public),
+		Heat:     world.NewVar[Heat](reg, "kitchen.Heat", world.Public),
+		Tickets:  world.NewTimers[Ticket](reg, "kitchen.Ticket"),
+		Parcels:  world.NewOutbox[Parcel](reg, "kitchen.Parcel"),
+		Orders:   world.NewCommand[Order](reg, "kitchen.Order"),
+		Served:   world.NewEvent[Served](reg, "kitchen.Served"),
+		Bells:    world.NewInput[Bell](reg, "kitchen.Bell"),
 	}
 }
 
-// Cook takes every input, so that a shard with this module starts.
-type Cook struct {
-	Orders   world.Cmds[Order]
-	Bells    world.Recv[Bell]
-	Whispers world.Send[Whisper]
-	Served   world.Emit[Served]
-	Tickets  world.Push[Ticket]
-	Parcels  world.Post[Parcel]
-}
-
-// Run posts the parcel of every bell the host rings. Nothing but a system can post, so this is
-// how a test puts messages in the outbox; the cook computes nothing else.
-func (c Cook) Run(world.Tick) {
-	for bell := range c.Bells.All() {
+// Update posts the parcel of every bell the host rings.
+func (g *Game) Update(ctx *world.Context) {
+	for bell := range g.Bells.All(ctx) {
+		addr, parcel := ParcelOf(bell.Body)
 		// A kitchen's shard sets no outbox limits, so a post is never refused.
-		_ = c.Parcels.To(ParcelOf(bell))
+		_ = g.Parcels.PostDurable(ctx, addr, parcel)
 	}
 }
 
-// ParcelOf returns the parcel the cook posts when the host rings bell, and the shard it posts it
+// ParcelOf returns the parcel the kitchen posts when the host rings bell, and the shard it posts it
 // to. A bell with no rings is an empty parcel for the empty address.
 func ParcelOf(bell Bell) (world.Address, Parcel) {
 	if bell.Rings == 0 {
@@ -259,18 +254,8 @@ func ParcelOf(bell Bell) (world.Address, Parcel) {
 	}
 
 	if bell.Rings%2 == 1 {
-		parcel.Notes = world.ListOf("fragile", "")
+		parcel.Notes = []string{"fragile", ""}
 	}
 
 	return world.ShardAddress("kitchen", "table-"+strconv.Itoa(int(bell.Rings%3))), parcel
 }
-
-// Waiter hears what the cook whispers, and holds the tickets without taking any: what a test
-// queues stays queued.
-type Waiter struct {
-	Heard   world.Recv[Whisper]
-	Tickets world.Drain[Ticket]
-}
-
-// Run implements the system.
-func (Waiter) Run(world.Tick) {}

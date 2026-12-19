@@ -1,5 +1,5 @@
 // Package combat is a synthetic fixture shared by host, codec and client tests.
-// It uses a single integer counter per player and a queue of adjustments.
+// It uses a single integer counter per player and scheduled adjustments.
 package combat
 
 import "github.com/argus-labs/world-engine/world"
@@ -29,53 +29,70 @@ type EnemyDeath struct {
 }
 type Hit struct{ Target world.Entity }
 type Pulse struct{ Value int }
-type Roster struct{ Names world.List[string] }
+type Roster struct{ Names []string }
 
-// Adjust drains queued changes and handles player inputs in order.
-type Adjust struct {
-	Tags    world.Read[PlayerTag]
-	Values  world.Write[Health]
-	Inputs  world.Cmds[AttackPlayerCommand]
-	Pending world.Drain[HealthIntent]
-	Hits    world.Emit[Hit]
+// Game holds the combat fixture's stores and messages.
+type Game struct {
+	Positions  world.Table[Position]
+	Velocities world.Table[Velocity]
+	Health     world.Table[Health]
+	Tags       world.Table[PlayerTag]
+	Enemies    world.Table[EnemyTag]
+	LastHits   world.Table[LastHit]
+	Debug      world.Var[DebugFlags]
+	Roster     world.Var[Roster]
+	Attacks    world.Command[AttackPlayerCommand]
+	Pending    world.Timers[HealthIntent]
+	Deaths     world.Event[EnemyDeath]
+	Hits       world.Event[Hit]
+	Pulses     world.Input[Pulse]
 }
 
-func (s Adjust) Run(world.Tick) {
-	for change := range s.Pending.All() {
-		if hp := s.Values.Mut(change.Player); hp != nil {
+// New registers the combat fixture's schema.
+//
+//world:game
+func New(reg *world.Registry) *Game {
+	return &Game{
+		Positions:  world.NewTable[Position](reg, "combat.Position", world.Public),
+		Velocities: world.NewTable[Velocity](reg, "combat.Velocity", world.Public),
+		Health:     world.NewTable[Health](reg, "combat.Health", world.Public),
+		Tags:       world.NewTable[PlayerTag](reg, "combat.PlayerTag", world.Public),
+		Enemies:    world.NewTable[EnemyTag](reg, "combat.EnemyTag", world.Public),
+		LastHits:   world.NewTable[LastHit](reg, "combat.LastHit"),
+		Debug:      world.NewVar[DebugFlags](reg, "combat.DebugFlags", world.Public),
+		Roster:     world.NewVar[Roster](reg, "combat.Roster", world.Public),
+		Attacks:    world.NewCommand[AttackPlayerCommand](reg, "combat.AttackPlayerCommand"),
+		Pending:    world.NewTimers[HealthIntent](reg, "combat.HealthIntent"),
+		Deaths:     world.NewEvent[EnemyDeath](reg, "combat.EnemyDeath"),
+		Hits:       world.NewEvent[Hit](reg, "combat.Hit"),
+		Pulses:     world.NewInput[Pulse](reg, "combat.Pulse"),
+	}
+}
+
+// Update fires due health intents and handles player attack commands in order.
+func (g *Game) Update(ctx *world.Context) {
+	for change := range g.Pending.Fire(ctx) {
+		if hp := g.Health.Mut(change.Player); hp != nil {
 			hp.HP += change.DeltaHP
 		}
 	}
 
-	s.Inputs.Each(func(input world.Cmd[AttackPlayerCommand]) error {
-		for id, tag := range s.Tags.All() {
-			if tag.Nickname == input.Body.TargetNickname && s.Values.Has(id) {
-				s.Values.Mut(id).HP -= int(input.Body.Damage)
-				s.Hits.Send(Hit{Target: id})
+	for cmd := range g.Attacks.All(ctx) {
+		matched := false
 
-				return nil
+		for id, tag := range g.Tags.All() {
+			if tag.Nickname == cmd.Body.TargetNickname && g.Health.Has(id) {
+				g.Health.Mut(id).HP -= int(cmd.Body.Damage)
+				g.Hits.Broadcast(ctx, Hit{Target: id})
+
+				matched = true
+
+				break
 			}
 		}
 
-		return world.Reject("no matching player")
-	})
-}
-
-func Module() world.ModuleDef {
-	return world.Module("combat",
-		world.Component[Position](world.Public),
-		world.Component[Velocity](world.Public),
-		world.Component[Health](world.Public),
-		world.Component[PlayerTag](world.Public),
-		world.Component[EnemyTag](world.Public),
-		world.Component[LastHit](),
-		world.Singleton[DebugFlags](world.Public),
-		world.Singleton[Roster](world.Public),
-		world.Command[AttackPlayerCommand](),
-		world.Queue[HealthIntent](),
-		world.Event[EnemyDeath](),
-		world.Event[Hit](),
-		world.Signal[Pulse](world.External),
-		world.System(Adjust{}),
-	)
+		if !matched {
+			cmd.Reject("no matching player")
+		}
+	}
 }

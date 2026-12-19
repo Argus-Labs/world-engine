@@ -5,10 +5,10 @@
 # The revision lines at the end are its history, one for each run of `world gen` that changed it:
 # an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
 # locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
-version 1
+version 3
 epoch 1
 
-public component depot.Jar = 1 {
+public table depot.Jar = 1 {
   Label string = 1
   Grams double = 2
   Tags list<string> = 3
@@ -17,59 +17,52 @@ public component depot.Jar = 1 {
 command depot.Restock = 2 {
   Jar depot.Jar = 1
   Count uint32 = 2
-  At depot.Vec = 3
+  At depot.Restock.At = 3
 }
 
-event depot.Restocked = 3 {
-  Stock uint32 = 1
-  Shelf depot.Shelf = 2
-  At depot.Vec = 3
-}
-
-struct depot.Shelf {
-  Jars array<2,depot.Jar> = 1
-  Level sint8 = 2
-}
-
-public singleton depot.Stock = 4 {
-  Value uint32 = 1
-}
-
-struct depot.Vec {
+struct depot.Restock.At {
   X float = 1
   Y float = 2
   Z float = 3
 }
 
-struct shapes.Action {
-  Result shapes.Result = 1
+event depot.Restocked = 3 {
+  Stock uint32 = 1
+  Shelf depot.Restocked.Shelf = 2
+  At depot.Restocked.At = 3
 }
 
-signal shapes.Bell = 5 {
+struct depot.Restocked.At {
+  X float = 1
+  Y float = 2
+  Z float = 3
+}
+
+struct depot.Restocked.Shelf {
+  Jars array<2,depot.Jar> = 1
+  Level sint8 = 2
+}
+
+public var depot.Stock = 4 {
+  Value uint32 = 1
+}
+
+input shapes.Bell = 5 {
   Rings uint8 = 1
-  At shapes.Vec = 2
+  At shapes.Bell.At = 2
 }
 
-struct shapes.Cell {
-  Col sint16 = 1
-  Row sint16 = 2
-  On bool = 3
+struct shapes.Bell.At {
+  X double = 1
+  Y double = 2
 }
 
 event shapes.Echo = 6 {
-  All shapes.Everything = 1
+  All shapes.Echo.All = 1
   From entity = 2
 }
 
-public component shapes.Empty = 7 {
-}
-
-struct shapes.Entity {
-  ID entity = 1
-  Other entity = 2
-}
-
-struct shapes.Everything {
+struct shapes.Echo.All {
   Scalars shapes.Scalars = 1
   Shapes shapes.Shapes = 2
   Measures shapes.Measures = 3
@@ -79,15 +72,18 @@ struct shapes.Everything {
   Grid array<4,sint32> = 7
 }
 
-public component shapes.Grid = 8 {
+public table shapes.Empty = 7 {
+}
+
+public table shapes.Grid = 8 {
   Value array<4,sint32> = 1
 }
 
-public singleton shapes.Heat = 9 {
+public var shapes.Heat = 9 {
   Value double = 1
 }
 
-public component shapes.Leaf = 10 {
+public table shapes.Leaf = 10 {
   Name string = 1
   Heat double = 2
   Kids list<shapes.Leaf> = 3
@@ -95,7 +91,7 @@ public component shapes.Leaf = 10 {
   Rows list<list<shapes.Leaf>> = 5
 }
 
-public component shapes.Measures = 11 {
+public table shapes.Measures = 11 {
   Weight fixed = 1
   Row array<3,fixed> = 2
   Weights list<fixed> = 3
@@ -112,19 +108,19 @@ command shapes.Order = 12 {
   For entity = 4
 }
 
-struct shapes.Result {
-  Ok bool = 1
-  Code sint32 = 2
-}
-
-public singleton shapes.Round = 13 {
+public var shapes.Round = 13 {
   Number uint32 = 1
-  Best shapes.Vec = 2
+  Best shapes.Round.Best = 2
   Board map<string,sint64> = 3
   Grid array<4,sint32> = 4
 }
 
-public component shapes.Scalars = 14 {
+struct shapes.Round.Best {
+  X double = 1
+  Y double = 2
+}
+
+public table shapes.Scalars = 14 {
   B bool = 1
   I sint64 = 2
   I8 sint8 = 3
@@ -157,20 +153,20 @@ event shapes.Served = 15 {
   Jar depot.Jar = 4
 }
 
-public component shapes.Shapes = 16 {
-  Vec shapes.Vec = 1
-  Cell shapes.Cell = 2
+public table shapes.Shapes = 16 {
+  Vec shapes.Shapes.Vec = 1
+  Cell shapes.Shapes.Cell = 2
   Leaf shapes.Leaf = 3
   Jar depot.Jar = 4
-  Shelf depot.Shelf = 5
+  Shelf shapes.Shapes.Shelf = 5
   Stock uint32 = 6
-  Far depot.Vec = 7
+  Far shapes.Shapes.Far = 7
   Hash bytes<8> = 8
   Raw bytes<5> = 9
   Blob bytes = 10
   Grid array<4,sint32> = 11
-  Vecs array<2,shapes.Vec> = 12
-  Cells array<3,shapes.Cell> = 13
+  Vecs array<2,shapes.Shapes.Vecs> = 12
+  Cells array<3,shapes.Shapes.Cells> = 13
   Names array<3,string> = 14
   Heats array<3,double> = 15
   Flags array<3,bool> = 16
@@ -184,8 +180,8 @@ public component shapes.Shapes = 16 {
   Ratios list<float> = 24
   Doubles list<double> = 25
   Strs list<string> = 26
-  VecList list<shapes.Vec> = 27
-  Cells2 list<shapes.Cell> = 28
+  VecList list<shapes.Shapes.VecList> = 27
+  Cells2 list<shapes.Shapes.Cells2> = 28
   Leaves list<shapes.Leaf> = 29
   Jars list<depot.Jar> = 30
   Targets list<entity> = 31
@@ -201,53 +197,100 @@ public component shapes.Shapes = 16 {
   ByID map<sint16,shapes.Leaf> = 41
   ByLong map<sint64,uint32> = 42
   ByKey map<uint64,list<sint64>> = 43
-  ByLabel map<string,array<2,shapes.Vec>> = 44
+  ByLabel map<string,array<2,shapes.Shapes.ByLabel>> = 44
   ByEnt map<entity,bool> = 45
-  ByLevel map<uint8,shapes.Cell> = 46
+  ByLevel map<uint8,shapes.Shapes.ByLevel> = 46
   OfMaps map<string,map<sint32,bool>> = 47
   OfBlobs map<string,bytes> = 48
   OfHash map<sint8,bytes<8>> = 49
   OfEnts map<uint32,entity> = 50
 }
 
+struct shapes.Shapes.ByLabel {
+  X double = 1
+  Y double = 2
+}
+
+struct shapes.Shapes.ByLevel {
+  Col sint16 = 1
+  Row sint16 = 2
+  On bool = 3
+}
+
+struct shapes.Shapes.Cell {
+  Col sint16 = 1
+  Row sint16 = 2
+  On bool = 3
+}
+
+struct shapes.Shapes.Cells {
+  Col sint16 = 1
+  Row sint16 = 2
+  On bool = 3
+}
+
+struct shapes.Shapes.Cells2 {
+  Col sint16 = 1
+  Row sint16 = 2
+  On bool = 3
+}
+
+struct shapes.Shapes.Far {
+  X float = 1
+  Y float = 2
+  Z float = 3
+}
+
+struct shapes.Shapes.Shelf {
+  Jars array<2,depot.Jar> = 1
+  Level sint8 = 2
+}
+
+struct shapes.Shapes.Vec {
+  X double = 1
+  Y double = 2
+}
+
+struct shapes.Shapes.VecList {
+  X double = 1
+  Y double = 2
+}
+
+struct shapes.Shapes.Vecs {
+  X double = 1
+  Y double = 2
+}
+
 command shapes.Submit = 17 {
-  All shapes.Everything = 1
+  All shapes.Submit.All = 1
   Seq uint32 = 2
 }
 
-struct shapes.System {
-  Task shapes.Task = 1
-  Entity shapes.Entity = 2
+struct shapes.Submit.All {
+  Scalars shapes.Scalars = 1
+  Shapes shapes.Shapes = 2
+  Measures shapes.Measures = 3
+  Words shapes.Words = 4
+  Empty shapes.Empty = 5
+  Heat double = 6
+  Grid array<4,sint32> = 7
 }
 
-struct shapes.Table {
-  Rows list<shapes.System> = 1
-}
-
-struct shapes.Task {
-  Action shapes.Action = 1
-}
-
-queue shapes.Ticket = 18 {
+timers shapes.Ticket = 18 {
   Dish string = 1
   Due uint64 = 2
   Weight fixed = 3
   Extras list<string> = 4
 }
 
-struct shapes.Vec {
-  X double = 1
-  Y double = 2
-}
-
-public component shapes.Words = 19 {
+public table shapes.Words = 19 {
   Class sint32 = 1
   Event bool = 2
   In uint8 = 3
   Out uint8 = 4
   Ref string = 5
   Params list<string> = 6
-  Default shapes.Vec = 7
+  Default shapes.Words.Default = 7
   Lock array<2,sint32> = 8
   Object map<string,sint32> = 9
   String string = 10
@@ -260,7 +303,39 @@ public component shapes.Words = 19 {
   ID uint32 = 17
   HTTPCode sint32 = 18
   Value sint64 = 19
-  Table shapes.Table = 20
+  Table shapes.Words.Table = 20
 }
 
-revision 0e570aa812a88a58cab4b8cd3940073bf14e775325f49e754c3fbeeabb182ca4 epoch 1 schema 889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
+struct shapes.Words.Default {
+  X double = 1
+  Y double = 2
+}
+
+struct shapes.Words.Table {
+  Rows list<shapes.Words.Table.Rows> = 1
+}
+
+struct shapes.Words.Table.Rows {
+  Task shapes.Words.Table.Rows.Task = 1
+  Entity shapes.Words.Table.Rows.Entity = 2
+}
+
+struct shapes.Words.Table.Rows.Entity {
+  ID entity = 1
+  Other entity = 2
+}
+
+struct shapes.Words.Table.Rows.Task {
+  Action shapes.Words.Table.Rows.Task.Action = 1
+}
+
+struct shapes.Words.Table.Rows.Task.Action {
+  Result shapes.Words.Table.Rows.Task.Action.Result = 1
+}
+
+struct shapes.Words.Table.Rows.Task.Action.Result {
+  Ok bool = 1
+  Code sint32 = 2
+}
+
+revision 34afac722bbfc0964020e867d450dc1a855a7282deff74e65ac4263fc39334de epoch 1 schema dcabd817424ff8d77cbc3b87ba354736e5912bf27e188d2a05152d5ce9240be9

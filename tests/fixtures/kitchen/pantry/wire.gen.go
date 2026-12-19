@@ -3,23 +3,21 @@
 package pantry
 
 import (
-	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// WireCodecs returns the generated codec of every type this package's modules register. A server
-// passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
+// WireCodecs returns the generated wire codecs for this package.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{
-		wire.GeneratedCodec(0x750f223bd275b0a7, wireAppendJar, wireDecodeJar, wireEqualJar),       // pantry.Jar
-		wire.GeneratedCodec(0xe1f449b218e214d7, wireAppendStock, wireDecodeStock, wireEqualStock), // pantry.Stock
+		wire.GeneratedCodec(0x3b30489dafe789e6, wireAppendJar, wireDecodeJar, wireEqualJar),       // pantry.Jar
+		wire.GeneratedCodec(0x07b1da76dc3c7b63, wireAppendStock, wireDecodeStock, wireEqualStock), // pantry.Stock
 	}
 }
 
 func wireAppendJar(b []byte, v *Jar) []byte {
 	b = wire.AppendString(b, 1, v.Label)
 	b = wire.AppendFloat64(b, 2, v.Grams)
-	b = wireFieldListOfString(b, 3, &v.Tags)
+	b = wireFieldListOfString(b, 3, v.Tags)
 
 	return b
 }
@@ -31,8 +29,6 @@ func wireAppendStock(b []byte, v *Stock) []byte {
 }
 
 func wireDecodeJar(r *wire.Reader, v *Jar) {
-	var items3 []string
-
 	for r.Next() {
 		switch r.Num() {
 		case 1:
@@ -40,14 +36,10 @@ func wireDecodeJar(r *wire.Reader, v *Jar) {
 		case 2:
 			v.Grams = wire.ReadFloat64[float64](r)
 		case 3:
-			items3 = wireReadListOfString(r, items3)
+			v.Tags = wireReadListOfString(r, v.Tags)
 		default:
 			r.Skip()
 		}
-	}
-
-	if len(items3) > 0 && r.Err() == nil {
-		v.Tags.Append(items3...)
 	}
 }
 
@@ -65,16 +57,31 @@ func wireDecodeStock(r *wire.Reader, v *Stock) {
 func wireEqualJar(a, b *Jar) bool {
 	return a.Label == b.Label &&
 		wire.EqualFloat64(a.Grams, b.Grams) &&
-		a.Tags.EqualFunc(b.Tags, wireSameString)
+		wireEqualListOfString(&a.Tags, &b.Tags)
+}
+
+func wireEqualListOfString(a, b *[]string) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
 }
 
 func wireEqualStock(a, b *Stock) bool {
 	return *a == *b
 }
 
-func wireFieldListOfString(b []byte, num uint32, v *world.List[string]) []byte {
-	for e := range v.Values() {
-		b = wire.PutString(b, num, e)
+func wireFieldListOfString(b []byte, num uint32, v []string) []byte {
+	for i := range v {
+		b = wire.PutString(b, num, v[i])
 	}
 
 	return b
@@ -82,8 +89,4 @@ func wireFieldListOfString(b []byte, num uint32, v *world.List[string]) []byte {
 
 func wireReadListOfString(r *wire.Reader, items []string) []string {
 	return append(items, wire.ReadString[string](r))
-}
-
-func wireSameString(x, y string) bool {
-	return x == y
 }

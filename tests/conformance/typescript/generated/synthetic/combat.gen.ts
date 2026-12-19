@@ -21,10 +21,6 @@ export type Payloads = {
     "HP": bigint;
     "MaxHP": bigint;
   };
-  "combat.HealthIntent": Message<"combat.HealthIntent"> & {
-    "Player": bigint;
-    "DeltaHP": bigint;
-  };
   "combat.Hit": Message<"combat.Hit"> & {
     "Target": bigint;
   };
@@ -35,9 +31,6 @@ export type Payloads = {
     "X": number;
     "Y": number;
     "Altitude": number;
-  };
-  "combat.Pulse": Message<"combat.Pulse"> & {
-    "Value": bigint;
   };
   "combat.Roster": Message<"combat.Roster"> & {
     "Names": string[];
@@ -53,26 +46,26 @@ export const project = { shardId: "combat", gameId: "", authUrl: "" };
 export function connect(options: ConnectOptions) {
   return openShard(options, {
     protocolEpoch: 1,
-    schemaHash: "RLpO3o5mqkiofQXl0qZKziDwnwEHIXZc/cN+Yyfo3d8=",
-    descriptor: "Cgxjb21iYXQucHJvdG8SBmNvbWJhdCJVChNBdHRhY2tQbGF5ZXJDb21tYW5kEiYKDlRhcmdldE5pY2tuYW1lGAEgASgJUg5UYXJnZXROaWNrbmFtZRIWCgZEYW1hZ2UYAiABKA1SBkRhbWFnZSImCgpEZWJ1Z0ZsYWdzEhgKB0VuYWJsZWQYASABKAhSB0VuYWJsZWQiRgoKRW5lbXlEZWF0aBIUCgVFbmVteRgBIAEoBlIFRW5lbXkSIgoDUG9zGAIgASgLMhAuY29tYmF0LlBvc2l0aW9uUgNQb3MiOAoIRW5lbXlUYWcSEgoEVHlwZRgBIAEoCVIEVHlwZRIYCgdJc0VsaXRlGAIgASgIUgdJc0VsaXRlIi4KBkhlYWx0aBIOCgJIUBgBIAEoElICSFASFAoFTWF4SFAYAiABKBJSBU1heEhQIkAKDEhlYWx0aEludGVudBIWCgZQbGF5ZXIYASABKAZSBlBsYXllchIYCgdEZWx0YUhQGAIgASgSUgdEZWx0YUhQIh0KA0hpdBIWCgZUYXJnZXQYASABKAZSBlRhcmdldCInCglQbGF5ZXJUYWcSGgoITmlja25hbWUYASABKAlSCE5pY2tuYW1lIkIKCFBvc2l0aW9uEgwKAVgYASABKAFSAVgSDAoBWRgCIAEoAVIBWRIaCghBbHRpdHVkZRgDIAEoAVIIQWx0aXR1ZGUiHQoFUHVsc2USFAoFVmFsdWUYASABKBJSBVZhbHVlIh4KBlJvc3RlchIUCgVOYW1lcxgBIAMoCVIFTmFtZXMiJgoIVmVsb2NpdHkSDAoBWBgBIAEoAVIBWBIMCgFZGAIgASgBUgFZYgZwcm90bzM=",
+    schemaHash: "+4Czv5zPSTJ7d1CC0ZgthRef5Pn2VxUnbzTN/Ht4Bsg=",
+    descriptor: "Cgxjb21iYXQucHJvdG8SBmNvbWJhdCJVChNBdHRhY2tQbGF5ZXJDb21tYW5kEiYKDlRhcmdldE5pY2tuYW1lGAEgASgJUg5UYXJnZXROaWNrbmFtZRIWCgZEYW1hZ2UYAiABKA1SBkRhbWFnZSImCgpEZWJ1Z0ZsYWdzEhgKB0VuYWJsZWQYASABKAhSB0VuYWJsZWQiRgoKRW5lbXlEZWF0aBIUCgVFbmVteRgBIAEoBlIFRW5lbXkSIgoDUG9zGAIgASgLMhAuY29tYmF0LlBvc2l0aW9uUgNQb3MiOAoIRW5lbXlUYWcSEgoEVHlwZRgBIAEoCVIEVHlwZRIYCgdJc0VsaXRlGAIgASgIUgdJc0VsaXRlIi4KBkhlYWx0aBIOCgJIUBgBIAEoElICSFASFAoFTWF4SFAYAiABKBJSBU1heEhQIh0KA0hpdBIWCgZUYXJnZXQYASABKAZSBlRhcmdldCInCglQbGF5ZXJUYWcSGgoITmlja25hbWUYASABKAlSCE5pY2tuYW1lIkIKCFBvc2l0aW9uEgwKAVgYASABKAFSAVgSDAoBWRgCIAEoAVIBWRIaCghBbHRpdHVkZRgDIAEoAVIIQWx0aXR1ZGUiHgoGUm9zdGVyEhQKBU5hbWVzGAEgAygJUgVOYW1lcyImCghWZWxvY2l0eRIMCgFYGAEgASgBUgFYEgwKAVkYAiABKAFSAVliBnByb3RvMw==",
   }, (s) => ({
     tables: {
       ["EnemyTag"]: s.table<Payloads["combat.EnemyTag"]>(4, 3),
       ["Health"]: s.table<Payloads["combat.Health"]>(5, 4),
-      ["PlayerTag"]: s.table<Payloads["combat.PlayerTag"]>(9, 7),
-      ["Position"]: s.table<Payloads["combat.Position"]>(10, 8),
-      ["Velocity"]: s.table<Payloads["combat.Velocity"]>(13, 11),
+      ["PlayerTag"]: s.table<Payloads["combat.PlayerTag"]>(9, 6),
+      ["Position"]: s.table<Payloads["combat.Position"]>(10, 7),
+      ["Velocity"]: s.table<Payloads["combat.Velocity"]>(13, 9),
     },
     singletons: {
       ["DebugFlags"]: s.singleton<Payloads["combat.DebugFlags"]>(2, 1),
-      ["Roster"]: s.singleton<Payloads["combat.Roster"]>(12, 10),
+      ["Roster"]: s.singleton<Payloads["combat.Roster"]>(12, 8),
     },
     commands: {
       ["AttackPlayerCommand"]: s.command<Payloads["combat.AttackPlayerCommand"]>(1, 0),
     },
     events: {
       ["EnemyDeath"]: s.event<Payloads["combat.EnemyDeath"]>(3, 2),
-      ["Hit"]: s.event<Payloads["combat.Hit"]>(7, 6),
+      ["Hit"]: s.event<Payloads["combat.Hit"]>(7, 5),
     },
   }));
 }

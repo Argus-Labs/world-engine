@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/tests/conformance"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
@@ -161,17 +161,17 @@ type fixture struct {
 }
 
 func newFixture(
-	t *testing.T, name, lockText string, codecs []wire.Generated, modules ...world.ModuleDef,
+	t *testing.T, name, lockText string, codecs []wire.Generated, factory world.Factory,
 ) fixture {
 	t.Helper()
 
-	shard, err := world.NewWithOptions(world.Options{}, modules...)
+	shard, err := world.New(factory)
 	require.NoError(t, err)
 
 	lock, err := wire.ParseLock(lockText)
 	require.NoError(t, err)
 
-	cat, err := wire.Bind(shard.Schema(), lock, codecs...)
+	cat, err := wire.Bind(shard.Schema(), lock, wire.WithCodecs(codecs...))
 	require.NoError(t, err)
 
 	return fixture{t: t, name: name, cat: cat, lock: lock}
@@ -214,13 +214,13 @@ type row struct {
 }
 
 // upserts groups rows into TableUpserts. Consecutive rows of one type share an entry.
-func (f fixture) upserts(rows ...row) []*worldv2.TableUpserts {
-	var out []*worldv2.TableUpserts
+func (f fixture) upserts(rows ...row) []*worldv3.TableUpserts {
+	var out []*worldv3.TableUpserts
 
 	for _, r := range rows {
 		id, payload := f.enc(r.v)
 		if n := len(out); n == 0 || out[n-1].GetTypeId() != id {
-			out = append(out, &worldv2.TableUpserts{TypeId: id})
+			out = append(out, &worldv3.TableUpserts{TypeId: id})
 		}
 
 		last := out[len(out)-1]
@@ -233,13 +233,13 @@ func (f fixture) upserts(rows ...row) []*worldv2.TableUpserts {
 }
 
 // deletes groups rows into TableDeletes. Consecutive rows of one type share an entry.
-func (f fixture) deletes(rows ...row) []*worldv2.TableDeletes {
-	var out []*worldv2.TableDeletes
+func (f fixture) deletes(rows ...row) []*worldv3.TableDeletes {
+	var out []*worldv3.TableDeletes
 
 	for _, r := range rows {
 		id := f.typeID(r.v)
 		if n := len(out); n == 0 || out[n-1].GetTypeId() != id {
-			out = append(out, &worldv2.TableDeletes{TypeId: id})
+			out = append(out, &worldv3.TableDeletes{TypeId: id})
 		}
 
 		last := out[len(out)-1]
@@ -250,35 +250,31 @@ func (f fixture) deletes(rows ...row) []*worldv2.TableDeletes {
 	return out
 }
 
-// events groups events into batches. Consecutive events of one type share a batch.
-func (f fixture) events(values ...any) []*worldv2.EventBatch {
-	var out []*worldv2.EventBatch
+// events encodes values into Event entries in emission order.
+func (f fixture) events(values ...any) []*worldv3.Event {
+	out := make([]*worldv3.Event, 0, len(values))
 
 	for _, v := range values {
 		id, payload := f.enc(v)
-		if n := len(out); n == 0 || out[n-1].GetTypeId() != id {
-			out = append(out, &worldv2.EventBatch{TypeId: id})
-		}
-
-		out[len(out)-1].Payloads = append(out[len(out)-1].Payloads, payload)
+		out = append(out, &worldv3.Event{TypeId: id, Payload: payload})
 	}
 
 	return out
 }
 
-func (f fixture) singletons(values ...any) []*worldv2.SingletonUpsert {
-	out := make([]*worldv2.SingletonUpsert, 0, len(values))
+func (f fixture) singletons(values ...any) []*worldv3.SingletonUpsert {
+	out := make([]*worldv3.SingletonUpsert, 0, len(values))
 
 	for _, v := range values {
 		id, payload := f.enc(v)
-		out = append(out, &worldv2.SingletonUpsert{TypeId: id, Value: payload})
+		out = append(out, &worldv3.SingletonUpsert{TypeId: id, Value: payload})
 	}
 
 	return out
 }
 
-func reply(seq uint64, code worldv2.ReplyCode, message string) *worldv2.Reply {
-	return &worldv2.Reply{Seq: seq, Code: code, Message: message}
+func reply(seq uint64, code worldv3.ReplyCode, message string) *worldv3.Reply {
+	return &worldv3.Reply{Seq: seq, Code: code, Message: message}
 }
 
 // marshal encodes a message the one way a stock encoder does.
@@ -303,26 +299,26 @@ func (f fixture) hello(streamEpoch uint64, tickRate uint32) []byte {
 func (f fixture) helloIn(streamEpoch uint64, tickRate uint32, token string) []byte {
 	hash := f.cat.SchemaHash()
 
-	return f.helloWith(&worldv2.ServerHello{
+	return f.helloWith(&worldv3.ServerHello{
 		ProtocolEpoch:  f.cat.Epoch(),
 		SchemaHash:     hash[:],
 		StreamEpoch:    streamEpoch,
-		Status:         worldv2.HelloStatus_HELLO_STATUS_OK,
+		Status:         worldv3.HelloStatus_HELLO_STATUS_OK,
 		TickRate:       tickRate,
 		ReconnectToken: []byte(token),
 	})
 }
 
-func (f fixture) helloWith(hello *worldv2.ServerHello) []byte {
-	return marshal(f.t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: hello}})
+func (f fixture) helloWith(hello *worldv3.ServerHello) []byte {
+	return marshal(f.t, &worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Hello{Hello: hello}})
 }
 
-func (f fixture) baseline(b *worldv2.Baseline) []byte {
-	return marshal(f.t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Baseline{Baseline: b}})
+func (f fixture) baseline(b *worldv3.Baseline) []byte {
+	return marshal(f.t, &worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Baseline{Baseline: b}})
 }
 
-func (f fixture) tick(frame *worldv2.TickFrame) []byte {
-	return marshal(f.t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Tick{Tick: frame}})
+func (f fixture) tick(frame *worldv3.TickFrame) []byte {
+	return marshal(f.t, &worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Tick{Tick: frame}})
 }
 
 // The helpers below write protobuf by hand, for the encodings FRAME.md allows and a stock
@@ -395,8 +391,8 @@ func (f fixture) nums(typeName string) map[string]protowire.Number {
 }
 
 // rawUpserts is one row whose payload is written by hand, of the table of v's type.
-func (f fixture) rawUpserts(v any, e world.Entity, payload []byte) []*worldv2.TableUpserts {
-	return []*worldv2.TableUpserts{{
+func (f fixture) rawUpserts(v any, e world.Entity, payload []byte) []*worldv3.TableUpserts {
+	return []*worldv3.TableUpserts{{
 		TypeId:      f.typeID(v),
 		Indexes:     []uint32{e.Index()},
 		Generations: []uint32{e.Generation()},

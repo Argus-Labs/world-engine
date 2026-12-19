@@ -1,8 +1,6 @@
 // Package combat is the ShatterMark example of the API sketch as a package of its own, so that
-// `world gen` can read it: the types, systems and module of
-// world/worldtest/shatter_example_test.go, unchanged. The golden corpus under
-// tests/conformance/corpus holds frames of its types, and the C# client generated from it is the
-// one the sketch's Combat.g.cs describes.
+// `world gen` can read it. The golden corpus under tests/conformance/corpus holds frames of its
+// types, and the C# client generated from it is the one the sketch's Combat.g.cs describes.
 //
 // Regenerate with, from the repository root:
 //
@@ -40,87 +38,66 @@ type DamageDealt struct {
 	Shattered bool
 }
 
-// CastShatterSystem marks the target of each CastShatter.
-type CastShatterSystem struct {
-	Casts  world.Cmds[CastShatter]
-	Health world.Read[Health]
-	Marks  world.Write[ShatterMark]
+// Game holds the combat game's stores and messages.
+type Game struct {
+	Health  world.Table[Health]
+	Marks   world.Table[ShatterMark]
+	Casts   world.Command[CastShatter]
+	Attacks world.Command[Attack]
+	Dealt   world.Event[DamageDealt]
 }
 
-// Run implements the system.
-func (s CastShatterSystem) Run(t world.Tick) {
-	s.Casts.Each(func(c world.Cmd[CastShatter]) error {
-		if !s.Health.Has(c.Body.Target) {
-			return world.Reject("target cannot be damaged")
-		}
-
-		s.Marks.Set(c.Body.Target, ShatterMark{Percent: 200, ExpiresAt: t.Plus(3 * time.Second)})
-
-		return nil
-	})
-}
-
-// ApplyDamage applies each Attack, and destroys a target that runs out of health.
-type ApplyDamage struct {
-	Attacks world.Cmds[Attack]
-	Health  world.Write[Health]
-	Marks   world.Write[ShatterMark]
-	Dealt   world.Emit[DamageDealt]
-	World   world.Entities
-}
-
-// Run implements the system.
-func (s ApplyDamage) Run(world.Tick) {
-	s.Attacks.Each(func(c world.Cmd[Attack]) error {
-		hp := s.Health.Mut(c.Body.Target)
-		if hp == nil {
-			return world.Reject("no such target")
-		}
-
-		dmg, shattered := c.Body.Amount, false
-		if m, ok := s.Marks.Get(c.Body.Target); ok {
-			dmg, shattered = dmg*m.Percent/100, true
-
-			s.Marks.Delete(c.Body.Target)
-		}
-
-		hp.Current -= dmg
-		s.Dealt.Send(DamageDealt{Target: c.Body.Target, Amount: dmg, Shattered: shattered})
-
-		if hp.Current <= 0 {
-			s.World.Destroy(c.Body.Target) // Health, ShatterMark and every other row go with it
-		}
-
-		return nil
-	})
-}
-
-// ExpireShatter removes the marks whose time is up.
-type ExpireShatter struct {
-	Marks world.Write[ShatterMark]
-}
-
-// Run implements the system.
-func (s ExpireShatter) Run(t world.Tick) {
-	for e, m := range s.Marks.All() {
-		if t.Number >= m.ExpiresAt {
-			s.Marks.Delete(e) // safe mid-iteration: deletes apply when the system returns
-		}
+// New registers the combat game's schema.
+//
+//world:game
+func New(reg *world.Registry) *Game {
+	return &Game{
+		Health:  world.NewTable[Health](reg, "combat.Health", world.Public),
+		Marks:   world.NewTable[ShatterMark](reg, "combat.ShatterMark", world.Public),
+		Casts:   world.NewCommand[CastShatter](reg, "combat.CastShatter"),
+		Attacks: world.NewCommand[Attack](reg, "combat.Attack"),
+		Dealt:   world.NewEvent[DamageDealt](reg, "combat.DamageDealt"),
 	}
 }
 
-// Module declares the combat module.
-func Module() world.ModuleDef {
-	return world.Module("combat",
-		world.Component[Health](world.Public),
-		world.Component[ShatterMark](world.Public),
+// Update handles CastShatter and Attack commands, then expires marks whose time is up.
+func (g *Game) Update(ctx *world.Context) {
+	for c := range g.Casts.All(ctx) {
+		if !g.Health.Has(c.Body.Target) {
+			c.Reject("target cannot be damaged")
 
-		world.Command[CastShatter](),
-		world.Command[Attack](),
-		world.Event[DamageDealt](world.About(func(d DamageDealt) world.Entity { return d.Target })),
+			continue
+		}
 
-		world.System(CastShatterSystem{}),
-		world.System(ApplyDamage{}),
-		world.System(ExpireShatter{}),
-	)
+		g.Marks.Set(c.Body.Target, ShatterMark{Percent: 200, ExpiresAt: ctx.Plus(3 * time.Second)})
+	}
+
+	for c := range g.Attacks.All(ctx) {
+		hp := g.Health.Mut(c.Body.Target)
+		if hp == nil {
+			c.Reject("no such target")
+
+			continue
+		}
+
+		dmg, shattered := c.Body.Amount, false
+		if m, ok := g.Marks.Get(c.Body.Target); ok {
+			dmg, shattered = dmg*m.Percent/100, true
+
+			g.Marks.Delete(c.Body.Target)
+		}
+
+		hp.Current -= dmg
+		g.Dealt.About(ctx, c.Body.Target, DamageDealt{Target: c.Body.Target, Amount: dmg, Shattered: shattered})
+
+		if hp.Current <= 0 {
+			ctx.Entities.Destroy(c.Body.Target) // Health, ShatterMark and every other row go with it
+		}
+	}
+
+	for e, m := range g.Marks.All() {
+		if ctx.Tick >= m.ExpiresAt {
+			g.Marks.Delete(e)
+		}
+	}
 }

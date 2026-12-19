@@ -6,6 +6,7 @@ import (
 	_ "embed"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -18,23 +19,32 @@ func WireLock() string {
 	return wireLock
 }
 
-// WireCodecs returns the generated codec of every type this package's modules register. A server
-// passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
+// WireCatalog binds a world schema to the generated lock and codecs.
+func WireCatalog(schema []world.SchemaEntry) (*wire.Catalog, error) {
+	return wire.BindText(schema, WireLock(), wire.WithCodecs(WireCodecs()...))
+}
+
+// Definition binds the game constructor to its generated protocol.
+func Definition(configure ...func(*server.Options)) world.Definition {
+	return server.Define(world.MakeFactory(New), WireLock(), WireCodecs(), configure...)
+}
+
+// WireCodecs returns the generated wire codecs for this package.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{
 		wire.GeneratedCodec(0x15697db791595e4f, wireAppendAttackPlayerCommand, wireDecodeAttackPlayerCommand, wireEqualAttackPlayerCommand), // combat.AttackPlayerCommand
-		wire.GeneratedCodec(0xaa91b7cf582ef313, wireAppendDebugFlags, wireDecodeDebugFlags, wireEqualDebugFlags),                            // combat.DebugFlags
-		wire.GeneratedCodec(0xfbabcd6875d009e7, wireAppendEnemyDeath, wireDecodeEnemyDeath, wireEqualEnemyDeath),                            // combat.EnemyDeath
-		wire.GeneratedCodec(0x32917dd8f40e9247, wireAppendEnemyTag, wireDecodeEnemyTag, wireEqualEnemyTag),                                  // combat.EnemyTag
-		wire.GeneratedCodec(0xca6af6f4cada1c81, wireAppendHealth, wireDecodeHealth, wireEqualHealth),                                        // combat.Health
-		wire.GeneratedCodec(0xd69ebe8f5307c08f, wireAppendHealthIntent, wireDecodeHealthIntent, wireEqualHealthIntent),                      // combat.HealthIntent
+		wire.GeneratedCodec(0xd247635ec7759d6f, wireAppendDebugFlags, wireDecodeDebugFlags, wireEqualDebugFlags),                            // combat.DebugFlags
+		wire.GeneratedCodec(0xa392f7f6e6937eda, wireAppendEnemyDeath, wireDecodeEnemyDeath, wireEqualEnemyDeath),                            // combat.EnemyDeath
+		wire.GeneratedCodec(0x96eeca9d3c1c1164, wireAppendEnemyTag, wireDecodeEnemyTag, wireEqualEnemyTag),                                  // combat.EnemyTag
+		wire.GeneratedCodec(0x731d6f38d0a8fad9, wireAppendHealth, wireDecodeHealth, wireEqualHealth),                                        // combat.Health
+		wire.GeneratedCodec(0x3b70f8344b36388a, wireAppendHealthIntent, wireDecodeHealthIntent, wireEqualHealthIntent),                      // combat.HealthIntent
 		wire.GeneratedCodec(0x1da96c9fcfc72f80, wireAppendHit, wireDecodeHit, wireEqualHit),                                                 // combat.Hit
-		wire.GeneratedCodec(0x674a92d22ed10cd4, wireAppendLastHit, wireDecodeLastHit, wireEqualLastHit),                                     // combat.LastHit
-		wire.GeneratedCodec(0xa030018ffb31513f, wireAppendPlayerTag, wireDecodePlayerTag, wireEqualPlayerTag),                               // combat.PlayerTag
-		wire.GeneratedCodec(0x33212fddfe20a0a4, wireAppendPosition, wireDecodePosition, wireEqualPosition),                                  // combat.Position
-		wire.GeneratedCodec(0x4972de9fb54ee5c8, wireAppendPulse, wireDecodePulse, wireEqualPulse),                                           // combat.Pulse
-		wire.GeneratedCodec(0x2b6935c435bca556, wireAppendRoster, wireDecodeRoster, wireEqualRoster),                                        // combat.Roster
-		wire.GeneratedCodec(0xa72ea5868c079556, wireAppendVelocity, wireDecodeVelocity, wireEqualVelocity),                                  // combat.Velocity
+		wire.GeneratedCodec(0x73bfcd0944730391, wireAppendLastHit, wireDecodeLastHit, wireEqualLastHit),                                     // combat.LastHit
+		wire.GeneratedCodec(0x9618162d68c9b812, wireAppendPlayerTag, wireDecodePlayerTag, wireEqualPlayerTag),                               // combat.PlayerTag
+		wire.GeneratedCodec(0xb8500ac185f78616, wireAppendPosition, wireDecodePosition, wireEqualPosition),                                  // combat.Position
+		wire.GeneratedCodec(0x9d1b5222e4cf73a7, wireAppendPulse, wireDecodePulse, wireEqualPulse),                                           // combat.Pulse
+		wire.GeneratedCodec(0xa0a60c7f90c0e9d0, wireAppendRoster, wireDecodeRoster, wireEqualRoster),                                        // combat.Roster
+		wire.GeneratedCodec(0x19b78208977e5190, wireAppendVelocity, wireDecodeVelocity, wireEqualVelocity),                                  // combat.Velocity
 	}
 }
 
@@ -127,7 +137,7 @@ func wireAppendPulse(b []byte, v *Pulse) []byte {
 }
 
 func wireAppendRoster(b []byte, v *Roster) []byte {
-	b = wireFieldListOfString(b, 1, &v.Names)
+	b = wireFieldListOfString(b, 1, v.Names)
 
 	return b
 }
@@ -292,19 +302,13 @@ func wireDecodePulse(r *wire.Reader, v *Pulse) {
 }
 
 func wireDecodeRoster(r *wire.Reader, v *Roster) {
-	var items1 []string
-
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			items1 = wireReadListOfString(r, items1)
+			v.Names = wireReadListOfString(r, v.Names)
 		default:
 			r.Skip()
 		}
-	}
-
-	if len(items1) > 0 && r.Err() == nil {
-		v.Names.Append(items1...)
 	}
 }
 
@@ -354,6 +358,21 @@ func wireEqualLastHit(a, b *LastHit) bool {
 	return *a == *b
 }
 
+func wireEqualListOfString(a, b *[]string) bool {
+	x, y := *a, *b
+	if len(x) != len(y) {
+		return false
+	}
+
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
 func wireEqualPlayerTag(a, b *PlayerTag) bool {
 	return *a == *b
 }
@@ -369,7 +388,7 @@ func wireEqualPulse(a, b *Pulse) bool {
 }
 
 func wireEqualRoster(a, b *Roster) bool {
-	return a.Names.EqualFunc(b.Names, wireSameString)
+	return wireEqualListOfString(&a.Names, &b.Names)
 }
 
 func wireEqualVelocity(a, b *Velocity) bool {
@@ -377,9 +396,9 @@ func wireEqualVelocity(a, b *Velocity) bool {
 		wire.EqualFloat64(a.Y, b.Y)
 }
 
-func wireFieldListOfString(b []byte, num uint32, v *world.List[string]) []byte {
-	for e := range v.Values() {
-		b = wire.PutString(b, num, e)
+func wireFieldListOfString(b []byte, num uint32, v []string) []byte {
+	for i := range v {
+		b = wire.PutString(b, num, v[i])
 	}
 
 	return b
@@ -387,8 +406,4 @@ func wireFieldListOfString(b []byte, num uint32, v *world.List[string]) []byte {
 
 func wireReadListOfString(r *wire.Reader, items []string) []string {
 	return append(items, wire.ReadString[string](r))
-}
-
-func wireSameString(x, y string) bool {
-	return x == y
 }

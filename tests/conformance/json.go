@@ -1,11 +1,12 @@
 package conformance
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 
-	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -71,7 +72,7 @@ func (w *jsonWriter) message(t *wire.Type, v reflect.Value) {
 		w.quote(f.Name)
 		w.raw(":")
 
-		if v.Kind() == reflect.Struct && !isCollection(v.Type()) {
+		if v.Kind() == reflect.Struct {
 			w.value(f.Type, v.FieldByName(f.Name))
 		} else {
 			w.value(f.Type, v)
@@ -79,12 +80,6 @@ func (w *jsonWriter) message(t *wire.Type, v reflect.Value) {
 	}
 
 	w.raw("}")
-}
-
-// isCollection reports whether a Go type is a world.List or world.Map, which are structs
-// in Go and collections on the wire.
-func isCollection(t reflect.Type) bool {
-	return t.PkgPath() == wire.ImmutablePkgPath()
 }
 
 // value writes a value of a field type.
@@ -118,7 +113,7 @@ func (w *jsonWriter) value(r wire.TypeRef, v reflect.Value) {
 	}
 }
 
-// bytesOf returns the bytes of a byte array or a List of bytes.
+// bytesOf returns the bytes of a byte array or a byte slice.
 func bytesOf(v reflect.Value) []byte {
 	if v.Kind() == reflect.Array {
 		out := make([]byte, v.Len())
@@ -129,57 +124,44 @@ func bytesOf(v reflect.Value) []byte {
 		return out
 	}
 
-	list, _ := reflect.TypeAssert[world.List[byte]](v)
-
-	out := make([]byte, 0, list.Len())
-	for c := range list.Values() {
-		out = append(out, c)
-	}
-
-	return out
+	return v.Bytes()
 }
 
 func (w *jsonWriter) list(elem wire.TypeRef, v reflect.Value) {
 	w.raw("[")
 
-	if v.Kind() == reflect.Array {
-		for i := range v.Len() {
-			if i > 0 {
-				w.raw(",")
-			}
-
-			w.value(elem, v.Index(i))
+	for i := range v.Len() {
+		if i > 0 {
+			w.raw(",")
 		}
-	} else {
-		first := true
 
-		for _, item := range v.MethodByName("All").Call(nil)[0].Seq2() {
-			if !first {
-				w.raw(",")
-			}
-
-			first = false
-
-			w.value(elem, item)
-		}
+		w.value(elem, v.Index(i))
 	}
 
 	w.raw("]")
 }
 
-// mapOf writes a Map as an object whose members are in ascending key order, which is the order
-// the shard writes and iterates the entries in.
+// mapOf writes a map as an object whose members are in ascending key order, which is the order
+// the shard writes the entries in.
 func (w *jsonWriter) mapOf(r wire.TypeRef, v reflect.Value) {
 	w.raw("{")
 
-	first := true
+	keys := v.MapKeys()
+	slices.SortFunc(keys, func(a, b reflect.Value) int {
+		switch r.Key.Kind { //nolint:exhaustive // the lock allows no other key type
+		case wire.RefString:
+			return cmp.Compare(a.String(), b.String())
+		case wire.RefSint32, wire.RefSint64, wire.RefFixed:
+			return cmp.Compare(a.Int(), b.Int())
+		default:
+			return cmp.Compare(a.Uint(), b.Uint())
+		}
+	})
 
-	for key, value := range v.MethodByName("All").Call(nil)[0].Seq2() {
-		if !first {
+	for i, key := range keys {
+		if i > 0 {
 			w.raw(",")
 		}
-
-		first = false
 
 		switch r.Key.Kind { //nolint:exhaustive // the lock allows no other key type
 		case wire.RefString:
@@ -191,7 +173,7 @@ func (w *jsonWriter) mapOf(r wire.TypeRef, v reflect.Value) {
 		}
 
 		w.raw(":")
-		w.value(*r.Elem, value)
+		w.value(*r.Elem, v.MapIndex(key))
 	}
 
 	w.raw("}")

@@ -6,7 +6,7 @@
 // drives it with lines on standard input, each answered by one line on standard output:
 //
 //	(at start)                       ready port=<port> stream_epoch=<n> targets=<n>
-//	restart                          stops the host and boots it again on the same journal, as a
+//	restart                          stops the host and boots it again on the same snapshot dir, as a
 //	                                 shard that restarted: ready port=<port> stream_epoch=<n> ...
 //	mirror <identity>                opens a session as the identity, which ends any other
 //	                                 session it has, applies it to a Go sync.Mirror up to the
@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -62,24 +63,24 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-// Seed spawns the entities a client can hit: the run's starting state.
-type Seed struct {
-	Targets  int
-	Entities world.Entities
-	Health   world.Write[combat.Health]
+// seededGame wraps combat.Game and seeds the initial Health targets on Init.
+type seededGame struct {
+	*combat.Game
+
+	targets int
 }
 
-// Run implements the system.
-func (s Seed) Run(world.Tick) {
-	for range s.Targets {
-		s.Health.Set(s.Entities.Spawn("world"), combat.Health{Current: 100, Max: 100})
+// Init spawns the entities a client can hit: the run's starting state.
+func (g *seededGame) Init(ctx *world.Context) {
+	for range g.targets {
+		g.Health.Set(ctx.Entities.Spawn("world"), combat.Health{Current: 100, Max: 100})
 	}
 }
 
 // live is the host being served, and what it takes to boot the next one.
 type live struct {
 	opts    server.Options
-	mods    []world.ModuleDef
+	factory world.Factory
 	lock    *wire.Lock
 	targets int
 
@@ -94,7 +95,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 
 	lifetime := flags.Duration("token-lifetime", time.Hour, "lifetime of a test game token")
 	argus := flags.Bool("test-argus", false, "start the local test sign-in service")
-	journalDir := flags.String("journal", "", "journal directory (required)")
+	snapshotDir := flags.String("snapshots", "", "snapshot directory (required)")
 	tickRate := flags.Int("tick-rate", defaultTickRate, "ticks per second")
 	targets := flags.Int("targets", defaultTargets, "entities with Health")
 	maxPending := flags.Int("max-pending", 0,
@@ -104,8 +105,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		return server.ExitUsage
 	}
 
-	if *journalDir == "" {
-		fmt.Fprintln(errOut, "livehost: -journal is required")
+	if *snapshotDir == "" {
+		fmt.Fprintln(errOut, "livehost: -snapshots is required")
 
 		return server.ExitUsage
 	}
@@ -117,25 +118,26 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		return server.ExitUsage
 	}
 
+	targetCount := *targets
+
 	l := &live{
 		opts: server.Options{
 			Project:       "golden",
 			ShardID:       "livehost",
 			TickRate:      *tickRate,
 			Listen:        "127.0.0.1:0",
-			JournalDir:    *journalDir,
+			SnapshotDir:   *snapshotDir,
 			Lock:          combat.WireLock(),
 			Codecs:        combat.WireCodecs(),
 			Authenticator: session.DevAuthenticator{},
 			Sessions:      session.Options{MaxPending: *maxPending},
 			Log:           zerolog.New(errOut).Level(zerolog.WarnLevel),
 		},
-		mods: []world.ModuleDef{
-			combat.Module(),
-			world.Module("arena", world.Init(Seed{Targets: *targets})),
+		factory: func(reg *world.Registry) world.Game {
+			return &seededGame{Game: combat.New(reg), targets: targetCount}
 		},
 		lock:    lock,
-		targets: *targets,
+		targets: targetCount,
 	}
 
 	if *argus {
@@ -189,9 +191,10 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	return server.ExitOK
 }
 
-// start boots a host on the journal and serves it.
+// start boots a host on the snapshot directory and waits until the first tick (including Init) has
+// run so callers connecting immediately observe the seeded world.
 func (l *live) start(out io.Writer) error {
-	h, err := server.New(l.opts, l.mods...)
+	h, err := server.New(l.opts, l.factory)
 	if err != nil {
 		return fmt.Errorf("boot the host: %w", err)
 	}
@@ -201,6 +204,13 @@ func (l *live) start(out io.Writer) error {
 	l.host, l.cancel, l.done = h, cancel, done
 
 	go func() { done <- h.Serve(ctx) }()
+
+	readyCtx, readyCancel := context.WithTimeout(context.Background(), callTimeout)
+	defer readyCancel()
+
+	if err = l.waitReady(readyCtx, h.Addr().String(), done); err != nil {
+		return err
+	}
 
 	_, port, err := net.SplitHostPort(h.Addr().String())
 	if err != nil {
@@ -217,6 +227,49 @@ func (l *live) start(out io.Writer) error {
 	)
 
 	return nil
+}
+
+func (l *live) waitReady(ctx context.Context, addr string, done <-chan error) error {
+	transport := &http.Transport{DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{Timeout: time.Second, Transport: transport}
+	url := "http://" + addr + "/readyz"
+
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return errors.Join(fmt.Errorf("build readyz request: %w", err), l.stop())
+		}
+
+		resp, err := client.Do(req)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+
+		select {
+		case serveErr := <-done:
+			cancel := l.cancel
+			l.host, l.cancel, l.done = nil, nil, nil
+
+			if cancel != nil {
+				cancel()
+			}
+
+			return fmt.Errorf("host stopped before becoming ready: %w", serveErr)
+		case <-ctx.Done():
+			return errors.Join(fmt.Errorf("wait for host readiness: %w", ctx.Err()), l.stop())
+		case <-ticker.C:
+		}
+	}
 }
 
 // stop shuts the host down cleanly. Calling stop on a host that is not running is a no-op.

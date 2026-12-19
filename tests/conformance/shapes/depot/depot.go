@@ -1,15 +1,15 @@
-// Package depot is the second package of the golden corpus's fixture shard: it declares a module
-// of its own, with a command and an event, and package shapes holds its types as fields. One of
-// its types has the name of a type of package shapes.
+// Package depot is the second package of the golden corpus's fixture shard: it registers types of
+// its own, with a command and an event, and package shapes holds its types as fields. One of its
+// types has the name of a type of package shapes.
 package depot
 
 import "github.com/argus-labs/world-engine/world"
 
-// Jar is a component, and a struct that types of package shapes hold.
+// Jar is a table, and a struct that types of package shapes hold.
 type Jar struct {
 	Label string
 	Grams float64
-	Tags  world.List[string]
+	Tags  []string
 }
 
 // Shelf is a struct that only other types hold.
@@ -28,36 +28,34 @@ type Vec struct {
 	Z float32
 }
 
-// Restock is a command of this module.
+// Restock is a command of this package.
 type Restock struct {
 	Jar   Jar
 	Count uint32
 	At    Vec
 }
 
-// Restocked is an event of this module.
+// Restocked is an event of this package.
 type Restocked struct {
 	Stock Stock
 	Shelf Shelf
 	At    Vec
 }
 
-// Clerk takes the module's command and sends its event, so that a shard with this module starts.
-type Clerk struct {
-	Restocks world.Cmds[Restock]
-	Done     world.Emit[Restocked]
+// Depot holds the depot package's registered handles.
+type Depot struct {
+	Jars      world.Table[Jar]
+	Stock     world.Var[Stock]
+	Restocks  world.Command[Restock]
+	Restocked world.Event[Restocked]
 }
 
-// Run implements the system.
-func (Clerk) Run(world.Tick) {}
-
-// Module declares the depot's types.
-func Module() world.ModuleDef {
-	return world.Module("depot",
-		world.Component[Jar](world.Public),
-		world.Singleton[Stock](world.Public),
-		world.Command[Restock](),
-		world.Event[Restocked](),
-		world.System(Clerk{}),
-	)
+// New registers the depot's types on reg.
+func New(reg *world.Registry) *Depot {
+	return &Depot{
+		Jars:      world.NewTable[Jar](reg, "depot.Jar", world.Public),
+		Stock:     world.NewVar[Stock](reg, "depot.Stock", world.Public),
+		Restocks:  world.NewCommand[Restock](reg, "depot.Restock"),
+		Restocked: world.NewEvent[Restocked](reg, "depot.Restocked"),
+	}
 }

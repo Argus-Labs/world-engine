@@ -13,7 +13,7 @@ namespace WorldEngine.World.Tests.Live
     /// <summary>
     /// A real shard for a test: the program tests/conformance/cmd/livehost, which serves the
     /// ShatterMark shard of the corpus on a host of world/server. It is built once per
-    /// test run into a temporary directory and started once per test on a journal of its own. It
+    /// test run into a temporary directory and started once per test on a snapshot directory of its own. It
     /// listens on 127.0.0.1 at a port the system picks and says which on its standard output; the
     /// test drives it through its standard input.
     /// </summary>
@@ -27,12 +27,12 @@ namespace WorldEngine.World.Tests.Live
         private readonly Process _process;
         private readonly BlockingCollection<string> _lines = new BlockingCollection<string>();
         private readonly StringBuilder _errors = new StringBuilder();
-        private readonly string _journal;
+        private readonly string _snapshots;
 
-        private LiveHost(Process process, string journal)
+        private LiveHost(Process process, string snapshots)
         {
             _process = process;
-            _journal = journal;
+            _snapshots = snapshots;
         }
 
         /// <summary>The port the shard listens on now. A restart changes it.</summary>
@@ -45,7 +45,7 @@ namespace WorldEngine.World.Tests.Live
         public string Address => "http://127.0.0.1:" + Port.ToString(CultureInfo.InvariantCulture);
 
         /// <summary>
-        /// The directory this run's host binary and journals are in, under the system's temporary
+        /// The directory this run's host binary and snapshot directories are in, under the system's temporary
         /// directory.
         /// </summary>
         private static string Scratch
@@ -132,12 +132,12 @@ namespace WorldEngine.World.Tests.Live
         }
 
         /// <summary>
-        /// Starts a shard on a journal of its own. The arguments after the tick rate are flags of
+        /// Starts a shard on a snapshot directory of its own. The arguments after the tick rate are flags of
         /// the host program with their values, for a test that needs a shard set up another way.
         /// </summary>
         public static LiveHost Start(int tickRate = 50, params string[] flags)
         {
-            string journal = Path.Combine(Scratch, "journal-" + Guid.NewGuid().ToString("N"));
+            string snapshots = Path.Combine(Scratch, "snapshots-" + Guid.NewGuid().ToString("N"));
             var start = new ProcessStartInfo(Binary())
             {
                 RedirectStandardInput = true,
@@ -145,8 +145,8 @@ namespace WorldEngine.World.Tests.Live
                 RedirectStandardError = true,
                 UseShellExecute = false,
             };
-            start.ArgumentList.Add("-journal");
-            start.ArgumentList.Add(journal);
+            start.ArgumentList.Add("-snapshots");
+            start.ArgumentList.Add(snapshots);
             start.ArgumentList.Add("-tick-rate");
             start.ArgumentList.Add(tickRate.ToString(CultureInfo.InvariantCulture));
             foreach (string flag in flags)
@@ -154,7 +154,7 @@ namespace WorldEngine.World.Tests.Live
                 start.ArgumentList.Add(flag);
             }
 
-            var host = new LiveHost(Process.Start(start)!, journal);
+            var host = new LiveHost(Process.Start(start)!, snapshots);
             host.Listen();
             host.ReadReady(host.Expect("ready"));
             return host;
@@ -270,8 +270,8 @@ namespace WorldEngine.World.Tests.Live
         }
 
         /// <summary>
-        /// Stops the shard cleanly and boots it again on the same journal, as a shard that restarted:
-        /// a new stream epoch, a new port, and the state and the sequence spaces the journal holds.
+        /// Stops the shard cleanly and boots it again on the same snapshot directory, as a shard that restarted:
+        /// a new stream epoch, a new port, and the state and the sequence spaces the snapshot holds.
         /// </summary>
         public void Restart() => ReadReady(Ask("restart", "ready"));
 
@@ -333,9 +333,9 @@ namespace WorldEngine.World.Tests.Live
 
             try
             {
-                if (Directory.Exists(_journal))
+                if (Directory.Exists(_snapshots))
                 {
-                    Directory.Delete(_journal, true);
+                    Directory.Delete(_snapshots, true);
                 }
             }
             catch (IOException)
@@ -347,7 +347,7 @@ namespace WorldEngine.World.Tests.Live
 }
 
 /// <summary>
-/// Removes the host binary and the journals when the run's tests are done. It is in no namespace,
+/// Removes the host binary and the snapshot directories when the run's tests are done. It is in no namespace,
 /// so it is of the whole assembly: every test that starts a host is covered, whichever namespace
 /// it is in.
 /// </summary>

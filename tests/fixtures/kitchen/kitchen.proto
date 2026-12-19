@@ -7,38 +7,25 @@ syntax = "proto3";
 
 package kitchen;
 
-// Private components and singletons, and the structs only they hold, are left out: no client
-// receives them.
+// Private tables and vars, timers, outboxes, inputs, snapshotters, and the structs only they
+// hold, are left out: no client receives them.
 
-// The signal kitchen.Bell, type ID 1.
-message Bell {
-  uint32 Rings = 1;
-  Vec At = 2;
-}
-
-// The struct kitchen.Cell.
-message Cell {
-  sint32 Col = 1;
-  sint32 Row = 2;
-  bool On = 3;
-}
-
-// The component kitchen.Empty, type ID 2.
+// The table kitchen.Empty, type ID 2.
 message Empty {
 }
 
-// The component kitchen.Grid, type ID 3.
+// The table kitchen.Grid, type ID 3.
 message Grid {
   // An array: no elements, or exactly 4.
   repeated sint32 Value = 1;
 }
 
-// The singleton kitchen.Heat, type ID 4.
+// The var kitchen.Heat, type ID 4.
 message Heat {
   double Value = 1;
 }
 
-// The component kitchen.Leaf, type ID 5.
+// The table kitchen.Leaf, type ID 5.
 message Leaf {
   // One element of Rows: protobuf cannot nest a collection in another directly.
   message RowsItem {
@@ -52,7 +39,7 @@ message Leaf {
   repeated RowsItem Rows = 5;
 }
 
-// The component kitchen.Measures, type ID 13.
+// The table kitchen.Measures, type ID 6.
 message Measures {
   // One element of Tiers: protobuf cannot nest a collection in another directly.
   message TiersItem {
@@ -75,7 +62,7 @@ message Measures {
   repeated StepsItem Steps = 7;
 }
 
-// The command kitchen.Order, type ID 6.
+// The command kitchen.Order, type ID 7.
 message Order {
   string Dish = 1;
   uint32 Count = 2;
@@ -83,24 +70,20 @@ message Order {
   fixed64 For = 4;
 }
 
-// The outbox kitchen.Parcel, type ID 15.
-message Parcel {
-  string Dish = 1;
-  uint32 Count = 2;
-  Vec At = 3;
-  sfixed64 Weight = 4;
-  fixed64 For = 5;
-  repeated string Notes = 6;
-}
-
-// The singleton kitchen.Round, type ID 7.
+// The var kitchen.Round, type ID 9.
 message Round {
   uint32 Number = 1;
-  Vec Best = 2;
+  kitchen_Round_Best Best = 2;
   map<string, sint64> Board = 3;
 }
 
-// The component kitchen.Scalars, type ID 8.
+// The struct kitchen.Round.Best.
+message kitchen_Round_Best {
+  double X = 1;
+  double Y = 2;
+}
+
+// The table kitchen.Scalars, type ID 10.
 message Scalars {
   bool B = 1;
   sint64 I = 2;
@@ -126,7 +109,7 @@ message Scalars {
   uint64 Tick = 22;
 }
 
-// The event kitchen.Served, type ID 9.
+// The event kitchen.Served, type ID 11.
 message Served {
   string Dish = 1;
   fixed64 To = 2;
@@ -134,7 +117,7 @@ message Served {
   pantry_Jar Jar = 4;
 }
 
-// The component kitchen.Shapes, type ID 10.
+// The table kitchen.Shapes, type ID 12.
 message Shapes {
   // One element of Pairs: protobuf cannot nest a collection in another directly.
   message PairsItem {
@@ -181,7 +164,7 @@ message Shapes {
   // One element of ByLabel: protobuf cannot nest a collection in another directly.
   message ByLabelItem {
     // An array: no elements, or exactly 2.
-    repeated Vec Items = 1;
+    repeated kitchen_Shapes_ByLabel Items = 1;
   }
 
   // One element of OfMaps: protobuf cannot nest a collection in another directly.
@@ -189,11 +172,11 @@ message Shapes {
     map<sint32, bool> Items = 1;
   }
 
-  Vec Vec = 1;
-  Cell Cell = 2;
+  kitchen_Shapes_Vec Vec = 1;
+  kitchen_Shapes_Cell Cell = 2;
   Leaf Leaf = 3;
   pantry_Jar Jar = 4;
-  pantry_Shelf Shelf = 5;
+  kitchen_Shapes_Shelf Shelf = 5;
   uint32 Stock = 6;
   // A byte array: no bytes, or exactly 8.
   bytes Hash = 7;
@@ -203,9 +186,9 @@ message Shapes {
   // An array: no elements, or exactly 4.
   repeated sint32 Grid = 10;
   // An array: no elements, or exactly 2.
-  repeated Vec Vecs = 11;
+  repeated kitchen_Shapes_Vecs Vecs = 11;
   // An array: no elements, or exactly 3.
-  repeated Cell Cells = 12;
+  repeated kitchen_Shapes_Cells Cells = 12;
   // An array: no elements, or exactly 3.
   repeated string Names = 13;
   // An array: no elements, or exactly 3.
@@ -222,8 +205,8 @@ message Shapes {
   repeated float Ratios = 21;
   repeated double Doubles = 22;
   repeated string Strs = 23;
-  repeated Vec VecList = 24;
-  repeated Cell Cells2 = 25;
+  repeated kitchen_Shapes_VecList VecList = 24;
+  repeated kitchen_Shapes_Cells2 Cells2 = 25;
   repeated Leaf Leaves = 26;
   repeated pantry_Jar Jars = 27;
   repeated fixed64 Targets = 28;
@@ -242,36 +225,74 @@ message Shapes {
   map<uint64, ByKeyItem> ByKey = 39;
   map<string, ByLabelItem> ByLabel = 40;
   map<fixed64, bool> ByEnt = 41;
-  map<uint32, Cell> ByLevel = 42;
+  map<uint32, kitchen_Shapes_ByLevel> ByLevel = 42;
   map<string, OfMapsItem> OfMaps = 43;
   map<string, bytes> OfBlobs = 44;
   map<sint32, bytes> OfHash = 45;
 }
 
-// The queue kitchen.Ticket, type ID 14.
-message Ticket {
-  string Dish = 1;
-  uint64 Due = 2;
-  sfixed64 Weight = 3;
-  repeated string Extras = 4;
-}
-
-// The struct kitchen.Vec.
-message Vec {
+// The struct kitchen.Shapes.ByLabel.
+message kitchen_Shapes_ByLabel {
   double X = 1;
   double Y = 2;
 }
 
-// The component pantry.Jar, type ID 11.
+// The struct kitchen.Shapes.ByLevel.
+message kitchen_Shapes_ByLevel {
+  sint32 Col = 1;
+  sint32 Row = 2;
+  bool On = 3;
+}
+
+// The struct kitchen.Shapes.Cell.
+message kitchen_Shapes_Cell {
+  sint32 Col = 1;
+  sint32 Row = 2;
+  bool On = 3;
+}
+
+// The struct kitchen.Shapes.Cells.
+message kitchen_Shapes_Cells {
+  sint32 Col = 1;
+  sint32 Row = 2;
+  bool On = 3;
+}
+
+// The struct kitchen.Shapes.Cells2.
+message kitchen_Shapes_Cells2 {
+  sint32 Col = 1;
+  sint32 Row = 2;
+  bool On = 3;
+}
+
+// The struct kitchen.Shapes.Shelf.
+message kitchen_Shapes_Shelf {
+  // An array: no elements, or exactly 2.
+  repeated pantry_Jar Jars = 1;
+  sint32 Level = 2;
+}
+
+// The struct kitchen.Shapes.Vec.
+message kitchen_Shapes_Vec {
+  double X = 1;
+  double Y = 2;
+}
+
+// The struct kitchen.Shapes.VecList.
+message kitchen_Shapes_VecList {
+  double X = 1;
+  double Y = 2;
+}
+
+// The struct kitchen.Shapes.Vecs.
+message kitchen_Shapes_Vecs {
+  double X = 1;
+  double Y = 2;
+}
+
+// The table pantry.Jar, type ID 14.
 message pantry_Jar {
   string Label = 1;
   double Grams = 2;
   repeated string Tags = 3;
-}
-
-// The struct pantry.Shelf.
-message pantry_Shelf {
-  // An array: no elements, or exactly 2.
-  repeated pantry_Jar Jars = 1;
-  sint32 Level = 2;
 }

@@ -21,8 +21,8 @@ func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *sync.Mirror) string {
 	singletons := make(map[uint32]string)
 
 	for _, entry := range cat.Entries() {
-		switch entry.Kind { //nolint:exhaustive // only components and singletons belong to mirror state
-		case wire.KindComponent:
+		switch entry.Kind { //nolint:exhaustive // only tables and vars belong to mirror state
+		case wire.KindTable:
 			rows := make(map[world.Entity]string)
 			for e, row := range m.Rows(entry.ID) {
 				rows[e] = valueJSON(lock, entry, reflect.NewAt(entry.Type, row).Elem())
@@ -31,8 +31,8 @@ func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *sync.Mirror) string {
 			if len(rows) > 0 {
 				tables[entry.ID] = rows
 			}
-		case wire.KindSingleton:
-			value := reflect.NewAt(entry.Type, m.Singleton(entry.ID)).Elem()
+		case wire.KindVar:
+			value := reflect.NewAt(entry.Type, m.Var(entry.ID)).Elem()
 			singletons[entry.ID] = valueJSON(lock, entry, value)
 		}
 	}

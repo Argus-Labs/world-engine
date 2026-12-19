@@ -5,7 +5,7 @@
 # The revision lines at the end are its history, one for each run of `world gen` that changed it:
 # an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
 # locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
-version 1
+version 3
 epoch 1
 
 command combat.Attack = 1 {
@@ -23,14 +23,14 @@ event combat.DamageDealt = 3 {
   Shattered bool = 3
 }
 
-public component combat.Health = 4 {
+public table combat.Health = 4 {
   Current sint32 = 1
   Max sint32 = 2
 }
 
-public component combat.ShatterMark = 5 {
+public table combat.ShatterMark = 5 {
   Percent sint32 = 1
   ExpiresAt uint64 = 2
 }
 
-revision 62f0c521073ba0f2ac4638fb176281c6dc61163fb89cf1237cd3b4e1f6c04cae epoch 1 schema aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2
+revision 3c44d4291da187f20ca910aa4c341cdbc09aec1c3bd875fd2fc36481ab79ab6b epoch 1 schema 7c23818c196aa2400c4a3717a587a2f0fa582ac496c5d92e98e605f7175a5bcd
