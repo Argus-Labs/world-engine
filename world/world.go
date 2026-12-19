@@ -62,6 +62,7 @@ type World struct {
 	eventOrder      uint32
 	auditBuf        []byte
 	auditEnabled    bool
+	tickCtx         Context
 }
 
 // New constructs a new [World] by invoking factory with a fresh [Registry].
@@ -253,7 +254,8 @@ func (w *World) Tick(inputs ...InputItem) (TickResult, error) {
 	w.resetTickScratch()
 
 	w.tick++
-	ctx := Context{Tick: w.tick, Log: w.log, w: w, wallTime: w.now()}
+	w.tickCtx = Context{Tick: w.tick, Log: w.log, w: w, wallTime: w.now()}
+	ctx := &w.tickCtx
 
 	w.admitInputs(inputs)
 
@@ -262,11 +264,11 @@ func (w *World) Tick(inputs ...InputItem) (TickResult, error) {
 	if w.initPending {
 		w.initPending = false
 		if initer, ok := w.game.(Initializer); ok {
-			initer.Init(&ctx)
+			initer.Init(ctx)
 		}
 	}
 
-	w.game.Update(&ctx)
+	w.game.Update(ctx)
 
 	for _, q := range w.cmds {
 		q.finalizeUnhandled()
@@ -275,7 +277,7 @@ func (w *World) Tick(inputs ...InputItem) (TickResult, error) {
 	reset := w.resetRequested
 	if reset {
 		w.resetRequested = false
-		w.applyReset(&ctx)
+		w.applyReset(ctx)
 	}
 
 	w.writable = false
