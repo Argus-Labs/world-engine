@@ -94,17 +94,6 @@ func New(factory world.Factory, opts ...Option) (*Server, error) {
 		return nil, err
 	}
 
-	var hostLink HostLink
-	if cfg.hostLinkFn != nil {
-		hostLink = cfg.hostLinkFn(w.Game())
-		if hostLink != nil {
-			if err := hostLink.Recovered(w.TickNum()); err != nil {
-				_ = w.Close()
-				return nil, fmt.Errorf("server: hostLink.Recovered: %w", err)
-			}
-		}
-	}
-
 	builder := worldsync.NewBuilder(w)
 	sessOpts := cfg.SessionOptions
 	sessOpts.Auth = cfg.Auth
@@ -125,10 +114,18 @@ func New(factory world.Factory, opts ...Option) (*Server, error) {
 		schemaJSON:    schemaJSON,
 		builder:       builder,
 		sessions:      sessSrv,
-		hostLink:      hostLink,
 		startedAt:     time.Now(),
 		debugStateReq: make(chan chan map[string]any, 4),
 		debugCmdReq:   make(chan debugCmdCall, 16),
+	}
+
+	if cfg.hostLinkFn != nil {
+		s.hostLink = cfg.hostLinkFn(w.Game())
+		if s.hostLink != nil {
+			if err := s.hostLink.Recovered(w.TickNum()); err != nil {
+				return nil, errors.Join(fmt.Errorf("server: hostLink.Recovered: %w", err), s.Close())
+			}
+		}
 	}
 
 	if w.HasSnapshotter() && cfg.SnapshotDir != "" {
@@ -138,8 +135,7 @@ func New(factory world.Factory, opts ...Option) (*Server, error) {
 	}
 
 	if err := s.bindListeners(); err != nil {
-		_ = s.Close()
-		return nil, err
+		return nil, errors.Join(err, s.Close())
 	}
 
 	return s, nil
@@ -417,6 +413,8 @@ func (s *Server) Close() error {
 		s.snapWriter = nil
 	}
 
+	errs = append(errs, s.closeHostLink())
+
 	if s.w != nil {
 		errs = append(errs, s.w.Close())
 		s.w = nil
@@ -676,14 +674,7 @@ func (s *Server) shutdown(halted bool, pubDone, admDone <-chan error) error {
 	snapCancel()
 
 	// Step 4: close HostLink under its own budget after Durable has been delivered.
-	if s.hostLink != nil {
-		linkCtx, linkCancel := context.WithTimeout(context.Background(), hostLinkShutdownBudget)
-		if err := s.hostLink.Close(linkCtx); err != nil {
-			errs = append(errs, fmt.Errorf("server: close host link: %w", err))
-		}
-
-		linkCancel()
-	}
+	errs = append(errs, s.closeHostLink())
 
 	// Step 5: close admin listener, authenticator, and world.
 	errs = append(errs, shutdownHTTP(s.adminSrv, admDone))
@@ -699,6 +690,24 @@ func (s *Server) shutdown(halted bool, pubDone, admDone <-chan error) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+func (s *Server) closeHostLink() error {
+	if s.hostLink == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), hostLinkShutdownBudget)
+	defer cancel()
+
+	err := s.hostLink.Close(ctx)
+	s.hostLink = nil
+
+	if err != nil {
+		return fmt.Errorf("server: close host link: %w", err)
+	}
+
+	return nil
 }
 
 func shutdownHTTP(srv *http.Server, done <-chan error) error {
