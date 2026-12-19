@@ -52,6 +52,28 @@ namespace WorldEngine.World.Tests
 
     internal static class WireFrameHelper
     {
+        public static List<ulong> DecodeBatchSeqs(List<byte[]> sentFrames)
+        {
+            var seqs = new List<ulong>();
+            // Skip frame 0 (ClientHello).
+            for (int i = 1; i < sentFrames.Count; i++)
+            {
+                var r = new MsgPackReader(sentFrames[i]);
+                Assert.That(r.ReadArrayHeader(), Is.EqualTo(2));
+                if (r.ReadUInt32() != 2u) continue;
+                int count = r.ReadArrayHeader();
+                for (int j = 0; j < count; j++)
+                {
+                    Assert.That(r.ReadArrayHeader(), Is.EqualTo(3));
+                    seqs.Add(r.ReadUInt64());
+                    r.ReadUInt32();
+                    r.ReadBytesSpan();
+                }
+            }
+
+            return seqs;
+        }
+
         public static byte[] ServerHello(
             HelloStatus status,
             string hash = "hash-v1",
@@ -846,6 +868,79 @@ namespace WorldEngine.World.Tests
             finally
             {
                 listener.Stop();
+            }
+        }
+
+        [Test]
+        public async Task CancelingAnInProgressWebSocketFlushEndsSessionOnPoll()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var sending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Task server = Task.Run(async () =>
+            {
+                using TcpClient client = await listener.AcceptTcpClientAsync(deadline.Token);
+                client.ReceiveBufferSize = 1024;
+                using NetworkStream stream = client.GetStream();
+                string request = await ReadHttpHeadersAsync(stream);
+                string key = ExtractWebSocketKey(request);
+                string accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(
+                    key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                    "Sec-WebSocket-Accept: " + accept + "\r\n\r\n"), deadline.Token);
+                await ReadWsFrameAsync(stream); // ClientHello
+                await WriteWsBinaryFrameAsync(stream, WireFrameHelper.ServerHello(HelloStatus.Ok));
+                await WriteWsBinaryFrameAsync(stream, WireFrameHelper.BaselineFrame(WireFrameHelper.BaselineBody(0, false)));
+                // Observe the start of the command frame, then stop reading to force backpressure.
+                Assert.That(await stream.ReadAsync(new byte[1], deadline.Token), Is.EqualTo(1));
+                sending.SetResult(true);
+                await stop.Task.WaitAsync(deadline.Token);
+            });
+            try
+            {
+                var command = new CommandType<byte[]>(301u, "test.Large",
+                    (ref MsgPackReader r) => r.ReadBytesSpan().ToArray(),
+                    (MsgPackWriter w, in byte[] value) => w.WriteBytes(value));
+                var schema = new WorldSchema(4u, "hash-v1", 1UL, Array.Empty<string>(), new ITypeDescriptor[] { command });
+                using var session = new ShardSession(schema);
+                await session.ConnectAsync($"ws://127.0.0.1:{port}/ws", ct: deadline.Token);
+                while (session.Status != SessionStatus.Live)
+                {
+                    deadline.Token.ThrowIfCancellationRequested();
+                    session.Poll();
+                    await Task.Delay(1, deadline.Token);
+                }
+                Task<Result> pending = session.Send(command, new byte[32 * 1024 * 1024]);
+                using var cancel = new CancellationTokenSource();
+                Task flush = session.FlushCommandsAsync(cancel.Token);
+                await sending.Task.WaitAsync(deadline.Token);
+                Assert.That(flush.IsCompleted, Is.False);
+                cancel.Cancel();
+                var error = Assert.CatchAsync<OperationCanceledException>(async () => await flush.WaitAsync(deadline.Token));
+                Assert.That(error!.CancellationToken, Is.EqualTo(cancel.Token));
+                Assert.That(deadline.IsCancellationRequested, Is.False);
+                while (!pending.IsCompleted)
+                {
+                    deadline.Token.ThrowIfCancellationRequested();
+                    session.Poll();
+                    await Task.Delay(1, deadline.Token);
+                }
+                Assert.That((await pending).Ok, Is.False);
+                Assert.That(session.PendingCommands, Is.Zero);
+                Assert.That(session.Status, Is.EqualTo(SessionStatus.Disconnected));
+                Assert.That(session.CommandBytes, Is.Zero);
+                Assert.That(deadline.IsCancellationRequested, Is.False);
+            }
+            finally
+            {
+                stop.TrySetResult(true);
+                listener.Stop();
+                using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await server.WaitAsync(shutdown.Token);
             }
         }
 
