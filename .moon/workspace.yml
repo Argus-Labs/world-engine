@@ -9,8 +9,6 @@ projects:
   unity-tests: 'tests/unity'
   conformance: 'tests/conformance'
   examples: 'examples'
-  proto-csharp: 'proto/gen/csharp'
-  proto-ts: 'proto/gen/ts'
 
 vcs:
   defaultBranch: 'main'

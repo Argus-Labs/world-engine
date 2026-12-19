@@ -18,7 +18,6 @@ on:
       - 'examples/**'
       - 'world/**'
       - 'internal/**'
-      - 'proto/**'
       - 'cli/**'
       - 'go.mod'
       - 'go.sum'
