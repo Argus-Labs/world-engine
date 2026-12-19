@@ -27,7 +27,10 @@ type Skiff struct {
 	Score    uint32
 }
 
-type Helm struct{ Cursor session.InputCursor }
+type Helm struct {
+	BoatID world.ID
+	Cursor session.InputCursor
+}
 
 type Course struct {
 	Round    uint32
@@ -203,7 +206,7 @@ func (g *Game) join(id world.ID, cmd world.Cmd[Join]) {
 	for i, busy := range taken {
 		if !busy {
 			g.Boats.Set(id, launch(uint32(i)))
-			g.Helms.Set(cmd.Sender, Helm{})
+			g.Helms.Set(cmd.Sender, Helm{BoatID: id})
 
 			return
 		}

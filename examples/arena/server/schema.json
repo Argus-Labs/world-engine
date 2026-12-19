@@ -1,6 +1,6 @@
 {
   "protocolVersion": 4,
-  "schemaHash": "2f805a759cfb95da3d2b7754b7fb4dab",
+  "schemaHash": "476e56b88d71a797071ed6c1078a86e3",
   "schemaRevision": 1,
   "acceptedHashes": [],
   "types": [
@@ -22,6 +22,12 @@
         "name": "game.Local"
       },
       "fields": [
+        {
+          "name": "ID",
+          "type": {
+            "kind": "id"
+          }
+        },
         {
           "name": "Side",
           "type": {

@@ -1,5 +1,5 @@
 import * as T from "three";
-import { Prediction } from "@argus-labs/world";
+import { Prediction, type TableWatchHandler } from "@argus-labs/world";
 import { bindTable } from "@argus-labs/world/three";
 import { connect } from "./generated/game.gen.ts";
 
@@ -46,53 +46,77 @@ const status = document.getElementById("status")!;
 const goal = document.getElementById("goal")!;
 let live = false;
 
+function wsURL() {
+  return (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
+}
+
 async function play() {
-  const game = await connect({
+  const game = connect({
+    url: wsURL(),
     devPlayer: "web-" + crypto.getRandomValues(new Uint32Array(1))[0],
     reconnect: true,
-    onStatus(s) {
-      live = s === "connected";
-      if (!live) status.textContent = "Reconnecting";
-    },
   });
+  let endError: Error | undefined;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((r) => {
+    resolveClosed = r;
+  });
+  game.onStatus((s) => {
+    live = s === "connected";
+    if (!live) status.textContent = s === "reconnecting" ? "Reconnecting" : "Offline";
+  });
+  game.onEnd((end) => {
+    if (end.terminal) {
+      endError = new Error(end.message || end.kind);
+      resolveClosed();
+    }
+  });
+  await game.ready;
   try {
     const movement = new Prediction<number, number>(
-      (Direction) => game.commands.Move({ Direction }),
+      (direction) => game.commands.gameMove({ direction }),
       (x, d) => x + d,
     );
-    const local = game.tables.Local;
-    const racers = game.tables.Racer;
+    const local = game.playerVars.gameLocal;
+    const racers = game.maps.gameRacer;
     let joining = false;
     let joinError: unknown;
     async function join() {
       joining = true;
       try {
-        await game.commands.Join({});
+        await game.commands.gameJoin({});
       } catch (error) {
         if (!live) return;
         joinError = error;
         game.close();
+        resolveClosed();
       } finally {
         joining = false;
       }
     }
     racers.watch((keys, reset) => {
-      if (!keys || reset || !local.size) movement.reset();
+      if (!keys || reset || !local.has()) movement.reset();
     });
+    const localOwner = {
+      has: (id: bigint) => local.get()?.id === id,
+      watch: (fn: TableWatchHandler<bigint>) => local.onChange(() => fn(null, false)),
+    };
     const views = bindTable(racers, scene, {
-      owner: local,
+      owner: localOwner,
       create: () => new T.Mesh(ball, coral),
       ownership: (obj, mine) => {
         obj.material = mine ? mint : coral;
         obj.position.y = 0.55;
       },
-      renderOwner: (obj, row) => { obj.position.x = movement.sample(row.X); },
+      renderOwner: (obj, row) => {
+        obj.position.x = movement.sample(row.x);
+      },
       interpolate: (obj, { previous, current, alpha }) => {
-        obj.position.x = T.MathUtils.lerp(previous.X, current.X, alpha);
+        obj.position.x = T.MathUtils.lerp(previous.x, current.x, alpha);
       },
     });
     function move(direction: number) {
-      if (!live || !local.size) return;
+      if (!live || !local.has()) return;
       movement.submit(game.tick, direction).catch((error: unknown) => {
         if (error instanceof Error && error.message === "blocked") return;
         goal.textContent = String(error);
@@ -108,30 +132,28 @@ async function play() {
     };
     renderer.setAnimationLoop((time) => {
       views.render();
-      const winner = game.singletons.Prize().Winner;
+      const winner = game.vars.gamePrize.get()?.winner ?? 0;
       prize.visible = !winner;
       prize.rotation.y = time * 0.002;
       prize.position.y = 0.86 + Math.sin(time * 0.004) * 0.12;
-      // Short reconnects restore the seat. After a restart or a longer
-      // absence the session can be live again without a racer.
-      if (live && !local.size) {
+      if (live && !local.has()) {
         status.textContent = "Joining";
         if (!joining) void join();
       } else if (live) {
         status.textContent = views.size + " in view";
         goal.textContent = winner
-          ? winner === local.only()?.Side
+          ? winner === local.get()?.side
             ? "You won the gold!"
             : "Your rival won the gold."
           : "Reach the gold before your rival.";
       }
       renderer.render(scene, camera);
     });
-    const error = await game.closed;
+    await closed;
     renderer.setAnimationLoop(null);
     views.dispose();
     if (joinError) throw joinError;
-    if (error) throw error;
+    if (endError) throw endError;
   } finally {
     game.close();
   }

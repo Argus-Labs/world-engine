@@ -1,7 +1,6 @@
-import { bindTable } from "@argus-labs/world/three";
-import { Prediction, type Sample } from "@argus-labs/world";
+import { MotionBuffer, Prediction, type Sample } from "@argus-labs/world";
 import * as T from "three";
-import type { connect, Payloads } from "./generated/game.gen.ts";
+import type { connect, GameFlight } from "./generated/game.gen.ts";
 
 export const canvas = document.querySelector("canvas")!;
 const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true });
@@ -54,7 +53,6 @@ function orb(
   return m;
 }
 
-// Sunskip • a paper glider above a winding range of mesas.
 const sun = mesh(sky, new T.CircleGeometry(8, 80), 0xfff3bc, 0, -1, -54, false);
 sun.material.fog = false;
 const ground = mesh(sky, new T.PlaneGeometry(200, 200), 0x995689, 0, -1, 0, false);
@@ -70,18 +68,9 @@ for (let i = 0; i < 24; i++) {
   sky.add(group);
   cliffs.push(group);
 }
-const streaks = Array.from({ length: 60 }, (_, i) => {
-  const m = mesh(
-    sky,
-    new T.BoxGeometry(0.035, 0.025, 1 + (i % 4)),
-    0xffac91,
-    Math.sin(i * 32) * 4,
-    -0.98,
-    6 - i,
-    false,
-  );
-  return m;
-});
+const streaks = Array.from({ length: 60 }, (_, i) =>
+  mesh(sky, new T.BoxGeometry(0.035, 0.025, 1 + (i % 4)), 0xffac91, Math.sin(i * 32) * 4, -0.98, 6 - i, false),
+);
 const scenery = [...cliffs, ...streaks];
 const glider = new T.Group();
 
@@ -91,24 +80,8 @@ for (const side of [-1, 1]) {
     "position",
     new T.Float32BufferAttribute(
       [
-        0,
-        0,
-        -1.35,
-        side * 1.65,
-        0.23,
-        0.65,
-        0,
-        0.2,
-        0.31,
-        0,
-        0,
-        -1.35,
-        side * 1.65,
-        0.23,
-        0.65,
-        0,
-        -0.12,
-        0.46,
+        0, 0, -1.35, side * 1.65, 0.23, 0.65, 0, 0.2, 0.31,
+        0, 0, -1.35, side * 1.65, 0.23, 0.65, 0, -0.12, 0.46,
       ],
       3,
     ),
@@ -135,7 +108,6 @@ for (let i = 0; i < 8; i++) {
   mesh(ring, new T.OctahedronGeometry(0.115), 0xfffaac, Math.cos(a) * 1.84, Math.sin(a) * 1.84, 0, false);
 }
 
-// Night Bloom • pick the platform under the whole flower, including the petal tips.
 const stars = new T.BufferGeometry();
 stars.setAttribute(
   "position",
@@ -150,6 +122,7 @@ stars.setAttribute(
 );
 night.add(new T.Points(stars, new T.PointsMaterial({ color: 0xdedfff, size: 2 })));
 const board = new T.Group();
+night.add(board);
 const tiles = Array.from({ length: 9 }, (_, i) => {
   const pod = new T.Group();
   board.add(pod);
@@ -207,7 +180,6 @@ function resize() {
 resize();
 window.addEventListener("resize", resize);
 
-// The idle preview and the live objects share their geometry and materials.
 class FlightView extends T.Group {
   ship = glider.clone();
   gate = ring.clone();
@@ -217,61 +189,70 @@ class FlightView extends T.Group {
   }
 }
 
+const activeFlight = new FlightView();
 const preview = new FlightView();
-sky.add(preview);
+sky.add(preview, activeFlight);
+activeFlight.visible = false;
 let time = 0;
 let dt = 0;
 
-function position(view: FlightView, sample?: Sample<Payloads["game.Flight"]>, lane?: number) {
-  const { ship: glider, gate: ring } = view;
+function position(view: FlightView, sample?: Sample<GameFlight>, lane?: number) {
+  const { ship, gate } = view;
   const flight = sample?.current;
-  const x = (lane ?? flight?.Lane ?? 0) * 2.45;
-  glider.position.x = T.MathUtils.damp(glider.position.x, x, 15, dt);
-  glider.rotation.z = (glider.position.x - x) * 0.22;
-  glider.position.y = 1.38 + Math.sin(time * 0.003) * 0.065;
-  // Only interpolate motion within one gate. A lower progress starts a new ring.
-  let progress = flight?.Progress ?? 37;
-  if (sample && sample.previous.Progress <= progress) {
-    progress = T.MathUtils.lerp(sample.previous.Progress, progress, sample.alpha);
+  const x = (lane ?? flight?.lane ?? 0) * 2.45;
+  ship.position.x = T.MathUtils.damp(ship.position.x, x, 15, dt);
+  ship.rotation.z = (ship.position.x - x) * 0.22;
+  ship.position.y = 1.38 + Math.sin(time * 0.003) * 0.065;
+  let progress = flight?.progress ?? 37;
+  if (sample && sample.previous.progress <= progress) {
+    progress = T.MathUtils.lerp(sample.previous.progress, progress, sample.alpha);
   }
-  ring.position.set((flight?.Target ?? 0) * 2.45, 1.38, -18 * (1 - progress / 100));
-  ring.rotation.z = time * 0.00055;
+  gate.position.set((flight?.target ?? 0) * 2.45, 1.38, -18 * (1 - progress / 100));
+  gate.rotation.z = time * 0.00055;
 }
 
-type Game = Awaited<ReturnType<typeof connect>>;
+type Game = ReturnType<typeof connect>;
 export function bindScene(game: Game) {
-  const steering = new Prediction<number, { Direction: number }>(
-    game.commands.Steer,
-    (lane, { Direction }) => T.MathUtils.clamp(lane + Direction, -1, 1),
+  const motion = new MotionBuffer<GameFlight>();
+  const steering = new Prediction<number, { direction: number }>(
+    (input) => game.commands.gameSteer(input),
+    (lane, { direction }) => T.MathUtils.clamp(lane + direction, -1, 1),
   );
-  game.tables.Flight.watch((keys, reset) => {
-    if (!keys || reset || !game.tables.Flight.size) steering.reset();
+  const unsubFlight = game.playerVars.gameFlight.onChange((flight) => {
+    if (!flight) {
+      motion.clear();
+      steering.reset();
+      return;
+    }
+    motion.track(game.tick, flight, performance.now() / 1000);
   });
-  const flights = bindTable(game.tables.Flight, sky, {
-    create: () => new FlightView(),
-    interpolate: (view, sample) => position(view, sample, steering.sample(sample.current.Lane)),
+  const unsubGarden = game.playerVars.gameGarden.onChange((garden) => {
+    if (!garden) return;
+    tiles.forEach((tile, i) => {
+      tile.open = (garden.bloom & (1 << i)) !== 0;
+    });
   });
-  // Each session owns at most one board. Reuse its nine platforms across games.
-  const gardens = bindTable(game.tables.Garden, night, {
-    create: () => board,
-    update: (_, garden) =>
-      tiles.forEach((tile, i) => {
-        tile.open = (garden.Bloom & (1 << i)) !== 0;
-      }),
+  const unsubReset = game.onReset(() => {
+    motion.clear();
+    steering.reset();
   });
-  game.closed.then(() => {
-    flights.dispose();
-    gardens.dispose();
-  });
-  return { flights, gardens, game, steering };
+  return {
+    game,
+    motion,
+    steering,
+    dispose() {
+      unsubFlight();
+      unsubGarden();
+      unsubReset();
+    },
+  };
 }
 
 export function draw(now: number, scene?: ReturnType<typeof bindScene>) {
   dt = Math.min(0.06, (now - time) / 1000);
   time = now;
-  scene?.gardens.render();
-  scene?.flights.render();
-  if (scene?.gardens.size) {
+  const garden = scene?.game.playerVars.gameGarden.get();
+  if (garden) {
     tiles.forEach(({ pod, flower, bud, open }, i) => {
       pod.position.y = Math.sin(time * 0.002 + i) * 0.045;
       flower.scale.setScalar(T.MathUtils.damp(flower.scale.x, open ? 1 : 0.001, 18, dt));
@@ -280,11 +261,18 @@ export function draw(now: number, scene?: ReturnType<typeof bindScene>) {
     renderer.render(night, overhead);
     return;
   }
-  preview.visible = !scene?.flights.size;
-  if (preview.visible) position(preview);
-  const flight = scene?.game.tables.Flight.only();
+  const flight = scene?.game.playerVars.gameFlight.get();
+  activeFlight.visible = !!flight;
+  preview.visible = !flight;
+  const step = scene && scene.game.tickRate > 0 ? 1 / scene.game.tickRate : 0.05;
+  const sample = flight && scene ? scene.motion.sampleAt(now / 1000, step) : undefined;
+  if (flight && scene && sample) {
+    position(activeFlight, sample, scene.steering.sample(sample.current.lane));
+  } else {
+    position(preview);
+  }
   const tickRate = scene?.game.tickRate ?? 20;
-  const speed = flight && !flight.Done ? ((2 + Math.floor(flight.Score / 3)) * tickRate * 18) / 100 : 1;
+  const speed = flight && !flight.done ? ((2 + Math.floor(flight.score / 3)) * tickRate * 18) / 100 : 1;
   for (const part of scenery) {
     part.position.z += speed * dt;
     if (part.position.z > 10) part.position.z -= 60;

@@ -25,6 +25,10 @@ const bar = element("bar");
 const crew = element("crew");
 const pointer = element("pointer");
 
+function wsURL() {
+  return (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
+}
+
 function toggleNetwork() {
   stats.hidden = !stats.hidden;
   link.setAttribute("aria-expanded", String(!stats.hidden));
@@ -42,15 +46,15 @@ function clock(ticks: bigint, rate: number) {
 function scoreboard(game: Game) {
   let last = "";
   return (race: Course, me: Skiff) => {
-    const team = Array.from(game.tables.Skiff.values()).sort((a, b) => a.Seat - b.Seat);
-    const key = [race.Round, race.Reached, me.Seat, ...team.map((b) => b.Seat + ":" + b.Score)].join("-");
+    const team = Array.from(game.maps.gameSkiff.values()).sort((a, b) => a.seat - b.seat);
+    const key = [race.round, race.reached, me.seat, ...team.map((b) => b.seat + ":" + b.score)].join("-");
     if (key === last) return;
     last = key;
-    score.textContent = race.Reached + " / " + race.Goal;
+    score.textContent = race.reached + " / " + race.goal;
     marks.replaceChildren(
-      ...Array.from({ length: race.Goal }, (_, i) => {
+      ...Array.from({ length: race.goal }, (_, i) => {
         const marker = document.createElement("i");
-        marker.classList.toggle("filled", i < race.Reached);
+        marker.classList.toggle("filled", i < race.reached);
         return marker;
       }),
     );
@@ -58,10 +62,10 @@ function scoreboard(game: Game) {
       ...team.map((boat) => {
         const row = document.createElement("span");
         const dot = document.createElement("i");
-        dot.style.setProperty("--boat", "#" + colors[boat.Seat].toString(16).padStart(6, "0"));
+        dot.style.setProperty("--boat", "#" + colors[boat.seat].toString(16).padStart(6, "0"));
         const total = document.createElement("b");
-        total.textContent = String(boat.Score);
-        row.append(dot, boat.Seat === me.Seat ? "You" : "Pilot " + (boat.Seat + 1), total);
+        total.textContent = String(boat.score);
+        row.append(dot, boat.seat === me.seat ? "You" : "Pilot " + (boat.seat + 1), total);
         return row;
       }),
     );
@@ -95,21 +99,32 @@ async function run() {
   let joining = false;
   let claiming = false;
   let clearControls: (() => void) | undefined;
-  const game = await connect({
+  let resolveClosed!: (err?: Error) => void;
+  const closed = new Promise<Error | undefined>((r) => {
+    resolveClosed = r;
+  });
+
+  const game = connect({
+    url: wsURL(),
     devPlayer: "skipper-" + crypto.getRandomValues(new Uint32Array(1))[0],
     reconnect: true,
-    onStatus(state) {
-      online = state === "connected";
-      status.textContent = status.title = online ? "Connected" : "Reconnecting…";
-      link.classList.toggle("online", online);
-      if (!online) clearControls?.();
-    },
   });
+  game.onStatus((state) => {
+    online = state === "connected";
+    status.textContent = status.title = online ? "Connected" : "Reconnecting…";
+    link.classList.toggle("online", online);
+    if (!online) clearControls?.();
+  });
+  game.onEnd((end) => {
+    if (end.terminal) resolveClosed(new Error(end.message || end.kind));
+  });
+  await game.ready;
+
   const view = stage(canvas, game);
   const { driver } = view;
   const board = scoreboard(game);
-  const course = game.singletons.Course;
-  const playing = () => online && active && !joining && course().Finished === 0n;
+  const course = () => game.vars.gameCourse.get()!;
+  const playing = () => online && active && !joining && course().finished === 0n;
   const input = controls(canvas, view, playing);
   clearControls = input.release;
   let until = 0;
@@ -118,13 +133,13 @@ async function run() {
     until = performance.now() + 1600;
   }
 
-  game.events.Pickup((event) => {
+  game.events.gamePickup.on((event) => {
     if (!active) return;
-    view.collect(event.X, event.Z);
-    const name = event.Seat === driver.state?.Seat ? "You" : "Pilot " + (event.Seat + 1);
-    flash(name + " reached beacon " + event.Gate);
+    view.collect(event.x, event.z);
+    const name = event.seat === driver.state?.seat ? "You" : "Pilot " + (event.seat + 1);
+    flash(name + " reached beacon " + event.gate);
   });
-  game.events.Finish(() => {
+  game.events.gameFinish.on(() => {
     if (!active) return;
     input.release();
   });
@@ -134,7 +149,7 @@ async function run() {
     joining = play.disabled = true;
     play.textContent = "Joining…";
     try {
-      await game.commands.Join({});
+      await game.commands.gameJoin({});
       active = start.hidden = true;
       flash(
         innerWidth < 800 || matchMedia("(pointer: coarse)").matches
@@ -158,9 +173,8 @@ async function run() {
   again.onclick = async () => {
     again.disabled = true;
     try {
-      await game.commands.Again({ Round: course().Round }, { retryOnReconnect: false });
+      await game.commands.gameAgain({ round: course().round });
     } catch {
-      // Another pilot can start the round first. The shared Course determines the screen.
       again.textContent = "Try again";
     } finally {
       again.disabled = false;
@@ -170,10 +184,7 @@ async function run() {
   async function claim(race: Course) {
     claiming = true;
     try {
-      await game.commands.Collect(
-        { Round: race.Round, Gate: race.Reached, Viewed: game.tick },
-        { retryOnReconnect: false },
-      );
+      await game.commands.gameCollect({ round: race.round, gate: race.reached, viewed: game.tick });
     } catch {
       // Another boat may win the gate, or it may drift out of reach before the command arrives.
     } finally {
@@ -186,44 +197,43 @@ async function run() {
   function frame(now: number) {
     const dt = Math.max(0, now - last) / 1000;
     last = now;
-    if (active && !game.tables.Helm.size) void join();
+    if (active && !game.playerVars.gameHelm.has()) void join();
     const race = course();
     const boat = driver.state;
-    const steering = playing() && game.tables.Helm.size ? input.sample() : undefined;
-    // Keep simulating while coasting or recharging. A moored boat needs no new inputs.
+    const steering = playing() && game.playerVars.gameHelm.has() ? input.sample() : undefined;
     const idle =
-      !steering?.X &&
-      !steering?.Z &&
-      (!boat || (boat.VX === 0 && boat.VZ === 0 && !boat.Boosting && boat.Charge === 100));
+      !steering?.x &&
+      !steering?.z &&
+      (!boat || (boat.vx === 0 && boat.vz === 0 && !boat.boosting && boat.charge === 100));
     const me = driver.advance(dt, idle ? undefined : steering);
     view.draw(Math.min(0.1, dt), active);
     if (active && me) {
-      const done = race.Finished !== 0n;
+      const done = race.finished !== 0n;
       if (done && finish.hidden) {
         input.release();
-        element("result").textContent = race.Reached === race.Goal ? "You won!" : "Time’s up";
-        const left = clock(race.Deadline - race.Finished, game.tickRate);
+        element("result").textContent = race.reached === race.goal ? "You won!" : "Time’s up";
+        const left = clock(race.deadline - race.finished, game.tickRate);
         element("summary").textContent =
           "Your crew reached " +
-          race.Reached +
+          race.reached +
           " of " +
-          race.Goal +
+          race.goal +
           " beacons with " +
           left +
           " left. You collected " +
-          me.Score +
+          me.score +
           ".";
         again.textContent = "Race again";
       }
       hud.hidden = done;
       finish.hidden = !done;
       if (!done) {
-        if (online && !claiming && Math.hypot(race.X - me.X, race.Z - me.Z) < 160) void claim(race);
+        if (online && !claiming && Math.hypot(race.x - me.x, race.z - me.z) < 160) void claim(race);
         const { x, y } = view.destination();
         indicate(x, y);
-        bar.style.transform = "scaleX(" + me.Charge / 100 + ")";
+        bar.style.transform = "scaleX(" + me.charge / 100 + ")";
         if (now > until && notice.textContent) notice.textContent = notice.title = "";
-        const left = race.Deadline - game.clock.estimatedTick;
+        const left = race.deadline - game.clock.estimatedTick;
         const text = clock(left, game.tickRate);
         if (text !== time.textContent) time.textContent = text;
         time.classList.toggle("hurry", left <= BigInt(game.tickRate * 10));
@@ -238,7 +248,7 @@ async function run() {
         if (message !== status.textContent) status.textContent = status.title = message;
       }
       if (!stats.hidden) {
-        const remote = me ? game.tables.Skiff.get(driver.entity!) : undefined;
+        const remote = me && driver.entity !== undefined ? game.maps.gameSkiff.get(driver.entity) : undefined;
         details.textContent = [
           "Server tick  " + game.tick,
           "Est. tick    " + game.clock.estimatedTick,
@@ -249,9 +259,9 @@ async function run() {
           "Through      " + driver.confirmed,
           ...(me && remote
             ? [
-                "Predicted    " + me.X + ", " + me.Z,
-                "Server       " + remote.X + ", " + remote.Z,
-                "Beacon       " + race.X + ", " + race.Z,
+                "Predicted    " + me.x + ", " + me.z,
+                "Server       " + remote.x + ", " + remote.z,
+                "Beacon       " + race.x + ", " + race.z,
               ]
             : []),
         ].join("\n");
@@ -262,7 +272,7 @@ async function run() {
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted) game.close();
   });
-  const reason = await game.closed;
+  const reason = await closed;
   view.renderer.setAnimationLoop(null);
   view.dispose();
   if (reason) offline(reason);

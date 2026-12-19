@@ -1,6 +1,6 @@
 {
   "protocolVersion": 4,
-  "schemaHash": "eb5580e8795601f23c28cfd14045e66f",
+  "schemaHash": "0276c03375867f9b9ec379976263e94e",
   "schemaRevision": 1,
   "acceptedHashes": [],
   "types": [
@@ -162,6 +162,12 @@
         "name": "game.Helm"
       },
       "fields": [
+        {
+          "name": "BoatID",
+          "type": {
+            "kind": "id"
+          }
+        },
         {
           "name": "Cursor",
           "type": {

@@ -6,30 +6,28 @@ import type { ConnectOptions } from "@argus-labs/world";
 import { connect } from "./client/threejs/generated/game.gen.ts";
 import { startShard } from "../tools/shard.ts";
 
-type Game = Awaited<ReturnType<typeof connect>>;
+type Game = ReturnType<typeof connect>;
 const solution = [0, 4, 6, 7];
 const intervalMs = 200;
 const startFlight = 1 + solution.length;
-const roundLength = startFlight + 1 + 16; // Play, four taps, Play, sixteen turns.
+const roundLength = startFlight + 1 + 16;
 
-// Alternate a solved garden and a flight long enough to cross a gate.
-// Check the owning player's state when each command is acknowledged.
 async function act(game: Game, step: number) {
-  const { Flight, Garden } = game.tables;
+  const { gameFlight, gameGarden } = game.playerVars;
   if (step === 0 || step === startFlight) {
-    await game.commands.Play({ Puzzle: step === 0 });
-    assert.equal(Garden.size, step === 0 ? 1 : 0);
-    assert.equal(Flight.size, step === 0 ? 0 : 1);
+    await game.commands.gamePlay({ puzzle: step === 0 });
+    assert.equal(gameGarden.has(), step === 0);
+    assert.equal(gameFlight.has(), step !== 0);
   } else if (step <= solution.length) {
-    await game.commands.Tap({ Cell: solution[step - 1] });
-    assert.equal(Garden.only()?.Moves, step);
-    if (step === solution.length) assert.equal(Garden.only()?.Bloom, 511);
+    await game.commands.gameTap({ cell: solution[step - 1] });
+    assert.equal(gameGarden.get()?.moves, step);
+    if (step === solution.length) assert.equal(gameGarden.get()?.bloom, 511);
   } else {
-    const flight = Flight.only();
+    const flight = gameFlight.get();
     assert.ok(flight);
-    const Direction = flight.Lane === -1 ? 1 : -1;
-    await game.commands.Steer({ Direction });
-    assert.equal(Flight.only()?.Lane, flight.Lane + Direction);
+    const direction = flight.lane === -1 ? 1 : -1;
+    await game.commands.gameSteer({ direction });
+    assert.equal(gameFlight.get()?.lane, flight.lane + direction);
   }
 }
 
@@ -38,18 +36,19 @@ export async function loadArcade(players: number, seconds: number, player: (inde
   const limit = setTimeout(() => lifetime.abort(), (seconds + 30) * 1000);
   const latency = createHistogram();
   const joining = performance.now();
+  const games: Game[] = [];
   try {
     const options = Array.from({ length: players }, (_, i) => player(i));
-    const games = await Promise.all(options.map((o) => {
+    for (const o of options) {
       const signal = o.signal ? AbortSignal.any([o.signal, lifetime.signal]) : lifetime.signal;
-      return connect({ ...o, signal, reconnect: false });
-    }));
+      games.push(connect({ ...o, signal, reconnect: false }));
+    }
+    await Promise.all(games.map((g) => g.ready));
     const start = performance.now();
     const end = start + seconds * 1000;
     async function play(game: Game, i: number) {
       assert.equal(game.tickRate, 20);
       let step = i % 2 === 0 ? 0 : startFlight;
-      // Spread input over each interval. Never catch up with a burst of old moves.
       let next = start + (i / players) * intervalMs;
       while (next < end) {
         await wait(Math.max(0, next - performance.now()), undefined, { signal: lifetime.signal });
@@ -80,6 +79,7 @@ export async function loadArcade(players: number, seconds: number, player: (inde
       },
     };
   } finally {
+    for (const g of games) g.close();
     clearTimeout(limit);
     lifetime.abort();
   }
@@ -98,7 +98,7 @@ if (import.meta.main) {
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) throw new Error("Set --seconds to 1–3600");
   const shard = await startShard("arcade");
   try {
-    const report = await loadArcade(players, seconds, (i) => ({ baseUrl: shard.baseUrl, devPlayer: "bot-" + i }));
+    const report = await loadArcade(players, seconds, (i) => ({ url: shard.wsUrl, devPlayer: "bot-" + i }));
     process.stdout.write(JSON.stringify(report) + "\n");
   } finally {
     await shard.close();

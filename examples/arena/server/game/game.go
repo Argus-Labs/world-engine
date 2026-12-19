@@ -9,7 +9,10 @@ import (
 )
 
 type Racer struct{ Side, X int32 }
-type Local struct{ Side int32 }
+type Local struct {
+	ID   world.ID
+	Side int32
+}
 type Prize struct{ Winner int32 }
 type Join struct{}
 type Move struct{ Direction int32 }
@@ -83,7 +86,7 @@ func (g *Game) join(id world.ID, cmd world.Cmd[Join]) {
 	}
 
 	g.Racers.Set(id, Racer{Side: side, X: x})
-	g.Local.Set(cmd.Sender, Local{Side: side})
+	g.Local.Set(cmd.Sender, Local{ID: id, Side: side})
 }
 
 func (g *Game) move(id world.ID, cmd world.Cmd[Move]) {
