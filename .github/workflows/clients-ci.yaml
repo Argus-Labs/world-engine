@@ -2,8 +2,8 @@ name: CI (clients)
 
 # The client runtimes under sdk/ are tested against golden frames the Go side writes
 # (tests/conformance/corpus): a change to the frame format, to a generated codec or to a runtime
-# that breaks one of them fails here. The C# job also runs the client over gRPC against a real
-# shard host, which the tests build with the Go toolchain and serve on loopback.
+# that breaks one of them fails here. The conformance and C# jobs also run live clients over
+# WebSocket against a real Go shard host built with the Go toolchain and served on loopback.
 #
 # The Unity player tests need a licensed editor and are ignored here: see tests/unity/moon.yml.
 
@@ -59,8 +59,20 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Build browser SDK for live conformance
+        working-directory: sdk/typescript
+        run: npm ci && npm run build
+
       # The corpus and the generated code of the sample shards are what the Go side writes now.
-      - name: Check the golden corpus
+      - name: Check the golden corpus and live cross-runtime conformance
         run: moon run conformance:test
 
       - name: Lint the clients and examples
