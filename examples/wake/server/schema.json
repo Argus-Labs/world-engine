@@ -1,0 +1,398 @@
+{
+  "protocolVersion": 4,
+  "schemaHash": "eb5580e8795601f23c28cfd14045e66f",
+  "schemaRevision": 1,
+  "acceptedHashes": [],
+  "types": [
+    {
+      "name": "game.Again",
+      "typeId": 111103185,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Again"
+      },
+      "fields": [
+        {
+          "name": "Round",
+          "type": {
+            "kind": "u32"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Collect",
+      "typeId": 514163367,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Collect"
+      },
+      "fields": [
+        {
+          "name": "Round",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Gate",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Viewed",
+          "type": {
+            "kind": "u64"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Course",
+      "typeId": 1829383534,
+      "kind": "sync_var",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Course"
+      },
+      "fields": [
+        {
+          "name": "Round",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Reached",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Goal",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "X",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Z",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Deadline",
+          "type": {
+            "kind": "u64"
+          }
+        },
+        {
+          "name": "Finished",
+          "type": {
+            "kind": "u64"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Drive",
+      "typeId": 1154068929,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Drive"
+      },
+      "fields": [
+        {
+          "name": "Round",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "First",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Steps",
+          "type": {
+            "kind": "slice",
+            "elem": {
+              "kind": "struct",
+              "name": "Steering"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Finish",
+      "typeId": 882288596,
+      "kind": "event",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Finish"
+      },
+      "fields": [
+        {
+          "name": "Win",
+          "type": {
+            "kind": "bool"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Helm",
+      "typeId": 2961187295,
+      "kind": "sync_player",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Helm"
+      },
+      "fields": [
+        {
+          "name": "Cursor",
+          "type": {
+            "kind": "struct",
+            "name": "InputCursor"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Join",
+      "typeId": 74322155,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Join"
+      }
+    },
+    {
+      "name": "game.Lagoon",
+      "typeId": 3861195539,
+      "kind": "sync_var",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Lagoon"
+      },
+      "fields": [
+        {
+          "name": "HalfWidth",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "HalfDepth",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Cruise",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Boost",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Islands",
+          "type": {
+            "kind": "array",
+            "elem": {
+              "kind": "struct",
+              "name": "Island"
+            },
+            "length": 4
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Pickup",
+      "typeId": 1793819603,
+      "kind": "event",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Pickup"
+      },
+      "fields": [
+        {
+          "name": "Seat",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Gate",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "X",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Z",
+          "type": {
+            "kind": "i32"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Skiff",
+      "typeId": 958182956,
+      "kind": "sync_map",
+      "keyType": {
+        "kind": "id"
+      },
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Skiff"
+      },
+      "fields": [
+        {
+          "name": "Seat",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "X",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Z",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "VX",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "VZ",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Charge",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Boosting",
+          "type": {
+            "kind": "bool"
+          }
+        },
+        {
+          "name": "Score",
+          "type": {
+            "kind": "u32"
+          }
+        }
+      ]
+    }
+  ],
+  "nested": [
+    {
+      "name": "InputCursor",
+      "fields": [
+        {
+          "name": "Through",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Available",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Refilled",
+          "type": {
+            "kind": "u64"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Island",
+      "fields": [
+        {
+          "name": "X",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Z",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Radius",
+          "type": {
+            "kind": "i32"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Steering",
+      "fields": [
+        {
+          "name": "X",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Z",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Boost",
+          "type": {
+            "kind": "bool"
+          }
+        }
+      ]
+    }
+  ]
+}

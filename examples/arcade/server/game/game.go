@@ -27,8 +27,8 @@ type Tap struct{ Cell uint32 }
 // Game holds the stores, commands, events, and player roster of the arcade shard.
 type Game struct {
 	Roster  *session.Roster
-	Flights world.Table[Flight]
-	Gardens world.Table[Garden]
+	Flights world.SyncPlayer[Flight]
+	Gardens world.SyncPlayer[Garden]
 	Play    session.PlayerCommand[Play]
 	Steer   session.PlayerCommand[Steer]
 	Tap     session.PlayerCommand[Tap]
@@ -36,20 +36,25 @@ type Game struct {
 }
 
 // New registers the arcade shard's stores, commands, events, and session roster.
-//
-//world:game
 func New(reg *world.Registry) *Game {
 	roster := session.NewRoster(reg, session.WithGrace(5*time.Second))
 
-	return &Game{
+	g := &Game{
 		Roster:  roster,
-		Flights: world.NewTable[Flight](reg, "game.Flight", world.Owner),
-		Gardens: world.NewTable[Garden](reg, "game.Garden", world.Owner),
+		Flights: world.NewSyncPlayer[Flight](reg, "game.Flight"),
+		Gardens: world.NewSyncPlayer[Garden](reg, "game.Garden"),
 		Play:    session.NewPlayerCommand[Play](reg, roster, "game.Play"),
 		Steer:   session.NewPlayerCommand[Steer](reg, roster, "game.Steer"),
 		Tap:     session.NewPlayerCommand[Tap](reg, roster, "game.Tap"),
 		Gates:   world.NewEvent[Gate](reg, "game.Gate"),
 	}
+
+	roster.OnLeave(func(_ *world.Context, _ world.ID, player world.Identity) {
+		g.Flights.Delete(player)
+		g.Gardens.Delete(player)
+	})
+
+	return g
 }
 
 // Update advances both arcade games by one tick.
@@ -61,19 +66,19 @@ func (g *Game) Update(ctx *world.Context) {
 }
 
 func (g *Game) lobby(ctx *world.Context) {
-	for e, cmd := range g.Play.All(ctx) {
+	for _, cmd := range g.Play.All(ctx) {
 		if cmd.Body.Puzzle {
-			g.Flights.Delete(e)
-			g.Gardens.Set(e, newGarden())
+			g.Flights.Delete(cmd.Sender)
+			g.Gardens.Set(cmd.Sender, newGarden())
 		} else {
-			g.Gardens.Delete(e)
-			g.Flights.Set(e, Flight{Target: -1})
+			g.Gardens.Delete(cmd.Sender)
+			g.Flights.Set(cmd.Sender, Flight{Target: -1})
 		}
 	}
 }
 
 func (g *Game) fly(ctx *world.Context) {
-	for e, cmd := range g.Steer.All(ctx) {
+	for _, cmd := range g.Steer.All(ctx) {
 		d := cmd.Body.Direction
 		if d != 1 && d != -1 {
 			cmd.Reject("steer left or right")
@@ -81,7 +86,7 @@ func (g *Game) fly(ctx *world.Context) {
 			continue
 		}
 
-		f, ok := g.Flights.Get(e)
+		f, ok := g.Flights.Get(cmd.Sender)
 		if !ok || f.Done {
 			cmd.Reject("start a flight first")
 
@@ -89,12 +94,12 @@ func (g *Game) fly(ctx *world.Context) {
 		}
 
 		f.Lane = max(-1, min(1, f.Lane+d))
-		g.Flights.Set(e, f)
+		g.Flights.Set(cmd.Sender, f)
 	}
 
 	course := [...]int32{-1, 1, 0, 1, -1, 0, -1, 1, 0, 1}
 
-	for e, f := range g.Flights.All() {
+	for player, f := range g.Flights.All() {
 		if f.Done {
 			continue
 		}
@@ -110,13 +115,13 @@ func (g *Game) fly(ctx *world.Context) {
 				f.Misses++
 			}
 
-			g.Gates.To(ctx, ctx.Entities.Owner(e), Gate{Caught: caught})
+			g.Gates.To(ctx, player, Gate{Caught: caught})
 
 			f.Done = f.Misses == 3 || f.Score == 8
 			f.Target = course[(f.Score+f.Misses)%uint32(len(course))]
 		}
 
-		g.Flights.Set(e, f)
+		g.Flights.Set(player, f)
 	}
 }
 
@@ -142,14 +147,14 @@ func cross(cell uint32) uint32 {
 }
 
 func (g *Game) grow(ctx *world.Context) {
-	for e, cmd := range g.Tap.All(ctx) {
+	for _, cmd := range g.Tap.All(ctx) {
 		if cmd.Body.Cell >= 9 {
 			cmd.Reject("pick a flower on the board")
 
 			continue
 		}
 
-		board, ok := g.Gardens.Get(e)
+		board, ok := g.Gardens.Get(cmd.Sender)
 		if !ok || board.Bloom == full {
 			cmd.Reject("start a garden first")
 
@@ -158,6 +163,6 @@ func (g *Game) grow(ctx *world.Context) {
 
 		board.Bloom ^= cross(cmd.Body.Cell)
 		board.Moves++
-		g.Gardens.Set(e, board)
+		g.Gardens.Set(cmd.Sender, board)
 	}
 }

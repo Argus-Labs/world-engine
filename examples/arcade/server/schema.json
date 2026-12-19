@@ -1,0 +1,146 @@
+{
+  "protocolVersion": 4,
+  "schemaHash": "4550c01881875e71fd0589b4b56af041",
+  "schemaRevision": 1,
+  "acceptedHashes": [],
+  "types": [
+    {
+      "name": "game.Flight",
+      "typeId": 3004967825,
+      "kind": "sync_player",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Flight"
+      },
+      "fields": [
+        {
+          "name": "Lane",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Target",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "Progress",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Score",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Misses",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Done",
+          "type": {
+            "kind": "bool"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Garden",
+      "typeId": 2601747678,
+      "kind": "sync_player",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Garden"
+      },
+      "fields": [
+        {
+          "name": "Bloom",
+          "type": {
+            "kind": "u32"
+          }
+        },
+        {
+          "name": "Moves",
+          "type": {
+            "kind": "u32"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Gate",
+      "typeId": 3982436348,
+      "kind": "event",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Gate"
+      },
+      "fields": [
+        {
+          "name": "Caught",
+          "type": {
+            "kind": "bool"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Play",
+      "typeId": 1093070241,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Play"
+      },
+      "fields": [
+        {
+          "name": "Puzzle",
+          "type": {
+            "kind": "bool"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Steer",
+      "typeId": 981278752,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Steer"
+      },
+      "fields": [
+        {
+          "name": "Direction",
+          "type": {
+            "kind": "i32"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Tap",
+      "typeId": 2357547676,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Tap"
+      },
+      "fields": [
+        {
+          "name": "Cell",
+          "type": {
+            "kind": "u32"
+          }
+        }
+      ]
+    }
+  ]
+}

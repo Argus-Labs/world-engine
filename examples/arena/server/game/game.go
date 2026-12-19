@@ -16,41 +16,48 @@ type Move struct{ Direction int32 }
 
 type Game struct {
 	Roster *session.Roster
-	Racers world.Table[Racer]
-	Local  world.Table[Local]
-	Prize  world.Var[Prize]
+	Racers world.SyncMap[world.ID, Racer]
+	Local  world.SyncPlayer[Local]
+	Prize  world.SyncVar[Prize]
 	Joins  session.PlayerCommand[Join]
 	Moves  session.PlayerCommand[Move]
 }
 
-//world:game
+// New registers the arena stores, messages, and player roster on reg.
 func New(reg *world.Registry) *Game {
 	roster := session.NewRoster(reg, session.WithGrace(5*time.Second))
 
-	return &Game{
+	g := &Game{
 		Roster: roster,
-		Racers: world.NewTable[Racer](reg, "game.Racer", world.Public),
-		Local:  world.NewTable[Local](reg, "game.Local", world.Owner),
-		Prize:  world.NewVar[Prize](reg, "game.Prize", world.Public),
+		Racers: world.NewSyncMap[world.ID, Racer](reg, "game.Racer"),
+		Local:  world.NewSyncPlayer[Local](reg, "game.Local"),
+		Prize:  world.NewSyncVar[Prize](reg, "game.Prize"),
 		Joins:  session.NewPlayerCommand[Join](reg, roster, "game.Join"),
 		Moves:  session.NewPlayerCommand[Move](reg, roster, "game.Move"),
 	}
+
+	roster.OnLeave(func(_ *world.Context, id world.ID, player world.Identity) {
+		g.Racers.Delete(id)
+		g.Local.Delete(player)
+	})
+
+	return g
 }
 
 func (g *Game) Update(ctx *world.Context) {
 	g.Roster.Process(ctx)
 
-	for e, cmd := range g.Joins.All(ctx) {
-		g.join(e, cmd)
+	for id, cmd := range g.Joins.All(ctx) {
+		g.join(id, cmd)
 	}
 
-	for e, cmd := range g.Moves.All(ctx) {
-		g.move(e, cmd)
+	for id, cmd := range g.Moves.All(ctx) {
+		g.move(id, cmd)
 	}
 }
 
-func (g *Game) join(e world.Entity, cmd world.Cmd[Join]) {
-	if g.Racers.Has(e) {
+func (g *Game) join(id world.ID, cmd world.Cmd[Join]) {
+	if g.Racers.Has(id) {
 		return
 	}
 
@@ -75,12 +82,12 @@ func (g *Game) join(e world.Entity, cmd world.Cmd[Join]) {
 		x = side * 4
 	}
 
-	g.Racers.Set(e, Racer{Side: side, X: x})
-	g.Local.Set(e, Local{Side: side})
+	g.Racers.Set(id, Racer{Side: side, X: x})
+	g.Local.Set(cmd.Sender, Local{Side: side})
 }
 
-func (g *Game) move(e world.Entity, cmd world.Cmd[Move]) {
-	racer, ok := g.Racers.Get(e)
+func (g *Game) move(id world.ID, cmd world.Cmd[Move]) {
+	racer, ok := g.Racers.Get(id)
 	if !ok {
 		cmd.Reject("join first")
 
@@ -101,7 +108,7 @@ func (g *Game) move(e world.Entity, cmd world.Cmd[Move]) {
 		return
 	}
 
-	g.Racers.Set(e, racer)
+	g.Racers.Set(id, racer)
 
 	if racer.X == 0 && g.Prize.Get().Winner == 0 {
 		g.Prize.Set(Prize{Winner: racer.Side})

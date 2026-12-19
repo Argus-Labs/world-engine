@@ -2,9 +2,13 @@
 package game
 
 import (
+	"bytes"
+	"io"
 	"time"
+	"unsafe"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/msgpack"
 	"github.com/argus-labs/world-engine/world/physics"
 	"github.com/argus-labs/world-engine/world/session"
 )
@@ -59,44 +63,118 @@ type Finish struct {
 // Game holds the stores, commands, events, and session roster of Wake Relay.
 type Game struct {
 	Roster   *session.Roster
-	Boats    world.Table[Skiff]
-	Helms    world.Table[Helm]
-	Lagoon   world.Var[Lagoon]
-	Route    world.Var[Course]
-	History  world.Var[physics.CircleHistory]
+	Boats    world.SyncMap[world.ID, Skiff]
+	Helms    world.SyncPlayer[Helm]
+	Lagoon   world.SyncVar[Lagoon]
+	Route    world.SyncVar[Course]
 	Joins    session.PlayerCommand[Join]
 	Drives   session.PlayerCommand[Drive]
 	Claims   session.PlayerCommand[Collect]
 	Restarts session.PlayerCommand[Again]
 	Pickups  world.Event[Pickup]
 	Finishes world.Event[Finish]
+
+	history      physics.CircleHistory
+	historyCoder *msgpack.Coder
 }
 
 // New registers the Wake Relay stores, messages, and player roster on reg.
-//
-//world:game
 func New(reg *world.Registry) *Game {
 	roster := session.NewRoster(reg, session.WithGrace(10*time.Second), session.WithGraceOnRestore())
 
-	return &Game{
-		Roster:   roster,
-		Boats:    world.NewTable[Skiff](reg, "game.Skiff", world.Public),
-		Helms:    world.NewTable[Helm](reg, "game.Helm", world.Owner),
-		Lagoon:   world.NewVar[Lagoon](reg, "game.Lagoon", world.Public),
-		Route:    world.NewVar[Course](reg, "game.Course", world.Public),
-		History:  world.NewVar[physics.CircleHistory](reg, "game.CircleHistory"),
-		Joins:    session.NewPlayerCommand[Join](reg, roster, "game.Join"),
-		Drives:   session.NewPlayerCommand[Drive](reg, roster, "game.Drive"),
-		Claims:   session.NewPlayerCommand[Collect](reg, roster, "game.Collect"),
-		Restarts: session.NewPlayerCommand[Again](reg, roster, "game.Again"),
-		Pickups:  world.NewEvent[Pickup](reg, "game.Pickup"),
-		Finishes: world.NewEvent[Finish](reg, "game.Finish"),
+	coder, err := msgpack.CompileTyped[physics.CircleHistory]()
+	if err != nil {
+		panic(err)
 	}
+
+	g := &Game{
+		Roster:       roster,
+		Boats:        world.NewSyncMap[world.ID, Skiff](reg, "game.Skiff"),
+		Helms:        world.NewSyncPlayer[Helm](reg, "game.Helm"),
+		Lagoon:       world.NewSyncVar[Lagoon](reg, "game.Lagoon"),
+		Route:        world.NewSyncVar[Course](reg, "game.Course"),
+		Joins:        session.NewPlayerCommand[Join](reg, roster, "game.Join"),
+		Drives:       session.NewPlayerCommand[Drive](reg, roster, "game.Drive"),
+		Claims:       session.NewPlayerCommand[Collect](reg, roster, "game.Collect"),
+		Restarts:     session.NewPlayerCommand[Again](reg, roster, "game.Again"),
+		Pickups:      world.NewEvent[Pickup](reg, "game.Pickup"),
+		Finishes:     world.NewEvent[Finish](reg, "game.Finish"),
+		historyCoder: coder,
+	}
+
+	roster.OnLeave(func(_ *world.Context, id world.ID, player world.Identity) {
+		g.Boats.Delete(id)
+		g.Helms.Delete(player)
+	})
+
+	return g
 }
 
 // Init writes the shared lagoon chart on a fresh run.
 func (g *Game) Init(*world.Context) {
 	g.Lagoon.Set(defaultLagoon())
+}
+
+// Snapshot persists private roster memberships and the beacon lag-compensation history.
+func (g *Game) Snapshot(w io.Writer) error {
+	var rBuf bytes.Buffer
+	if err := g.Roster.Encode(&rBuf); err != nil {
+		return err
+	}
+
+	hBytes := g.historyCoder.Append(nil, unsafe.Pointer(&g.history))
+
+	var out []byte
+
+	out = msgpack.AppendArrayHeader(out, 2)
+	out = msgpack.AppendBytes(out, rBuf.Bytes())
+	out = msgpack.AppendBytes(out, hBytes)
+
+	_, err := w.Write(out)
+
+	return err
+}
+
+// Restore restores private roster memberships and beacon history from a snapshot.
+func (g *Game) Restore(r io.Reader) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+
+	dec := msgpack.NewReader(raw)
+
+	n, err := dec.ReadArrayLen()
+	if err != nil {
+		return err
+	}
+
+	if n != 2 {
+		return msgpack.ErrBadType
+	}
+
+	rBytes, err := dec.ReadBytes()
+	if err != nil {
+		return err
+	}
+
+	hBytes, err := dec.ReadBytes()
+	if err != nil {
+		return err
+	}
+
+	if err := g.Roster.Decode(bytes.NewReader(rBytes)); err != nil {
+		return err
+	}
+
+	var restored physics.CircleHistory
+	if err := g.historyCoder.Decode(hBytes, unsafe.Pointer(&restored)); err != nil {
+		return err
+	}
+
+	g.history = restored
+
+	return nil
 }
 
 func launch(seat uint32) Skiff {
@@ -105,15 +183,15 @@ func launch(seat uint32) Skiff {
 
 func (g *Game) start(ctx *world.Context) {
 	g.Route.Set(Course{Round: g.Route.Get().Round + 1, Goal: goals, Deadline: ctx.Plus(90 * time.Second)})
-	g.History.Set(physics.CircleHistory{})
+	g.history = physics.CircleHistory{}
 
-	for e, boat := range g.Boats.All() {
-		g.Boats.Set(e, launch(boat.Seat))
+	for id, boat := range g.Boats.All() {
+		g.Boats.Set(id, launch(boat.Seat))
 	}
 }
 
-func (g *Game) join(e world.Entity, cmd world.Cmd[Join]) {
-	if g.Boats.Has(e) {
+func (g *Game) join(id world.ID, cmd world.Cmd[Join]) {
+	if g.Boats.Has(id) {
 		return
 	}
 
@@ -124,8 +202,8 @@ func (g *Game) join(e world.Entity, cmd world.Cmd[Join]) {
 
 	for i, busy := range taken {
 		if !busy {
-			g.Boats.Set(e, launch(uint32(i)))
-			g.Helms.Set(e, Helm{})
+			g.Boats.Set(id, launch(uint32(i)))
+			g.Helms.Set(cmd.Sender, Helm{})
 
 			return
 		}
@@ -139,17 +217,17 @@ func (g *Game) Update(ctx *world.Context) {
 	g.Roster.Process(ctx)
 
 	empty := g.Boats.Len() == 0
-	for e, cmd := range g.Joins.All(ctx) {
-		g.join(e, cmd)
+	for id, cmd := range g.Joins.All(ctx) {
+		g.join(id, cmd)
 	}
 
 	if empty && g.Boats.Len() > 0 {
 		g.start(ctx)
 	}
 
-	for e, cmd := range g.Restarts.All(ctx) {
+	for id, cmd := range g.Restarts.All(ctx) {
 		course := g.Route.Get()
-		if !g.Boats.Has(e) || course.Finished == 0 || cmd.Body.Round != course.Round {
+		if !g.Boats.Has(id) || course.Finished == 0 || cmd.Body.Round != course.Round {
 			cmd.Reject("round in progress")
 
 			continue
@@ -158,12 +236,12 @@ func (g *Game) Update(ctx *world.Context) {
 		g.start(ctx)
 	}
 
-	for e, cmd := range g.Drives.All(ctx) {
-		g.drive(ctx, e, cmd)
+	for id, cmd := range g.Drives.All(ctx) {
+		g.drive(ctx, id, cmd)
 	}
 
-	for e, cmd := range g.Claims.All(ctx) {
-		g.collect(ctx, e, cmd)
+	for id, cmd := range g.Claims.All(ctx) {
+		g.collect(ctx, id, cmd)
 	}
 
 	if g.Boats.Len() == 0 {
@@ -183,20 +261,20 @@ func (g *Game) Update(ctx *world.Context) {
 	}
 
 	course.X, course.Z = beacon(course.Reached, ctx.Tick)
-	g.History.Mut().Record(ctx.Tick, point(course.X, course.Z), 1.35)
+	g.history.Record(ctx.Tick, point(course.X, course.Z), 1.35)
 }
 
-func (g *Game) drive(ctx *world.Context, e world.Entity, cmd world.Cmd[Drive]) {
+func (g *Game) drive(ctx *world.Context, id world.ID, cmd world.Cmd[Drive]) {
 	course := g.Route.Get()
 
-	boat, ok := g.Boats.Get(e)
+	boat, ok := g.Boats.Get(id)
 	if !ok || cmd.Body.Round != course.Round {
 		cmd.Reject("join the current round first")
 
 		return
 	}
 
-	helm, _ := g.Helms.Get(e)
+	helm, _ := g.Helms.Get(cmd.Sender)
 	lagoon := g.Lagoon.Get()
 
 	if err := session.ApplyInputs(ctx.Tick, &helm.Cursor, 12, cmd.Body.First, cmd.Body.Steps, func(input Steering) {
@@ -209,25 +287,25 @@ func (g *Game) drive(ctx *world.Context, e world.Entity, cmd world.Cmd[Drive]) {
 		return
 	}
 
-	g.Boats.Set(e, boat)
-	g.Helms.Set(e, helm)
+	g.Boats.Set(id, boat)
+	g.Helms.Set(cmd.Sender, helm)
 }
 
 func point(x, z int32) physics.Vec2 {
 	return physics.Vec2{X: float64(x) / 100, Y: float64(z) / 100}
 }
 
-func (g *Game) collect(ctx *world.Context, e world.Entity, cmd world.Cmd[Collect]) {
+func (g *Game) collect(ctx *world.Context, id world.ID, cmd world.Cmd[Collect]) {
 	c := g.Route.Get()
 
-	boat, ok := g.Boats.Get(e)
+	boat, ok := g.Boats.Get(id)
 	if !ok || c.Round != cmd.Body.Round || c.Reached != cmd.Body.Gate || c.Finished != 0 || ctx.Tick >= c.Deadline {
 		cmd.Reject("gate closed")
 
 		return
 	}
 
-	past, ok := g.History.Mut().At(ctx.Tick, ctx.Interval(), cmd.Body.Viewed, 400*time.Millisecond)
+	past, ok := g.history.At(ctx.Tick, ctx.Interval(), cmd.Body.Viewed, 400*time.Millisecond)
 	if !ok || !past.Overlaps(point(boat.X, boat.Z), .45) {
 		cmd.Reject("out of reach")
 
@@ -236,11 +314,11 @@ func (g *Game) collect(ctx *world.Context, e world.Entity, cmd world.Cmd[Collect
 
 	boat.Score++
 	boat.Charge = 100
-	g.Boats.Set(e, boat)
+	g.Boats.Set(id, boat)
 
 	c.Reached++
 	g.Pickups.Broadcast(ctx, Pickup{Seat: boat.Seat, Gate: c.Reached, X: c.X, Z: c.Z})
-	g.History.Set(physics.CircleHistory{})
+	g.history = physics.CircleHistory{}
 
 	if c.Reached == goals {
 		c.Finished = ctx.Tick
