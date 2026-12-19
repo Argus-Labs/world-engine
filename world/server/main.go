@@ -1,192 +1,184 @@
 package server
 
 import (
-	"errors"
+	"context"
+	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
 
-	"github.com/goccy/go-json"
+	"github.com/rs/zerolog"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/wire"
+	"github.com/argus-labs/world-engine/world/session"
 )
 
-// Exit codes of Main.
-const (
-	// ExitOK: the mode did what it was asked, and found nothing wrong.
-	ExitOK = 0
-	// ExitFailed: the shard started and halted on its own (e.g. panic or snapshot write failure).
-	ExitFailed = 1
-	// ExitUsage: the shard could not start as configured (bad args/env, invalid lock, crash-loop
-	// refusal, or snapshot directory in use).
-	ExitUsage = 2
-)
-
-const usage = `usage: <game> [--json | mode]
-
-With no mode the game serves its shard, configured from the environment, until it is told to stop.
-
-With --json it prints one ready event after the first tick and writes logs to stderr.
-
-Modes:
-  version
-        Print the protocol epoch and the schema hash of this build.
-`
-
-// Main runs the game binary with the supplied options and game factory. With no arguments it calls
-// [Run]. Main reads the command line and exits the process with one of the Exit codes.
-func Main(opts Options, factory world.Factory) {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, opts, factory))
-}
-
-// run is Main with explicit arguments and streams, returning the exit code.
-func run(args []string, stdout, stderr io.Writer, opts Options, factory world.Factory) int {
-	if len(args) == 0 || (len(args) == 1 && (args[0] == "--json" || args[0] == "-json")) {
-		var out serveOutput
-
-		switch {
-		case len(args) > 0:
-			out = serveOutput{ready: stdout, logs: stderr}
-		case os.Getenv("WORLD_CLI_DEV") == "1":
-			// world dev requests a terminal summary without passing arguments
-			// to games that parse their own command line.
-			out = serveOutput{ready: stderr, logs: stderr, dev: true}
-		}
-
-		if err := runServer(opts, factory, out); err != nil {
-			fmt.Fprintln(stderr, err)
-
-			if isUsage(err) {
-				return ExitUsage
-			}
-
-			return ExitFailed
-		}
-
-		return ExitOK
-	}
-
-	switch mode, rest := args[0], args[1:]; mode {
-	case "version":
-		if err := versionMode(rest, stdout, opts, factory); err != nil {
-			fmt.Fprintln(stderr, err)
-
-			return ExitUsage
-		}
-
-		return ExitOK
-	case "help", "-h", "-help", "--help":
-		fmt.Fprint(stdout, usage)
-
-		return ExitOK
-	default:
-		fmt.Fprintf(stderr, "unknown mode %q\n\n%s", mode, usage)
-
-		return ExitUsage
+// Main is the batteries-included entry point for a Slim v4 shard binary.
+//
+// It parses flags/environment variables, supports --dump-schema (printing canonical schema.json
+// to stdout and exiting 0 without starting listeners), boots [Server], and handles SIGINT/SIGTERM
+// gracefully. Mid-tick panics exit non-zero for supervisor/pod restart.
+func Main[G world.Game](factory func(reg *world.Registry) G, opts ...Option) {
+	if err := RunArgs(world.MakeFactory(factory), os.Args[1:], opts...); err != nil {
+		fmt.Fprintf(os.Stderr, "world: %v\n", err)
+		os.Exit(1)
 	}
 }
 
-// A zero serveOutput uses the normal logging destination. In JSON mode
-// stdout belongs to the launcher, independently of logging format or level.
-type serveOutput struct {
-	ready, logs io.Writer
-	dev         bool
-}
+// RunArgs runs a shard with explicit CLI arguments (testable entry point behind [Main]).
+func RunArgs(factory world.Factory, args []string, opts ...Option) error {
+	var cfg cliFlags
 
-type readyEvent struct {
-	Event      string `json:"event"`
-	Project    string `json:"project,omitempty"`
-	Shard      string `json:"shard,omitempty"`
-	Address    string `json:"address"`
-	Management string `json:"management_address,omitempty"`
-	TickRate   int    `json:"tick_rate"`
-	Snapshots  string `json:"snapshots"`
-}
+	fs := flag.NewFlagSet("world", flag.ContinueOnError)
+	cfg.bind(fs)
 
-func (h *Server) reportReady(out serveOutput) error {
-	report := readyEvent{
-		Event: "ready", Project: h.opts.Project, Shard: h.opts.ShardID,
-		Address: h.Addr().String(), TickRate: h.opts.TickRate, Snapshots: h.opts.SnapshotDir,
-	}
-	if management := h.ManagementAddr(); management != nil {
-		report.Management = management.String()
-	}
-
-	if out.dev {
-		return report.print(out.ready, h.opts.Debug)
-	}
-
-	if err := json.NewEncoder(out.ready).Encode(report); err != nil {
-		return fmt.Errorf("host: report shard readiness: %w", err)
-	}
-
-	return nil
-}
-
-func (e readyEvent) print(w io.Writer, debug bool) error {
-	if _, err := fmt.Fprintf(w, "\nReady  %s  http://%s  (%d ticks/s)\n", e.Shard, e.Address, e.TickRate); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	if !debug || e.Management == "" {
-		return nil
+	if cfg.dumpSchema {
+		return DumpSchema(factory, os.Stdout)
 	}
 
-	command := "world inspect"
-	if e.Management != DefaultManagementListen {
-		command += " --url http://" + e.Management
+	log := zerolog.New(os.Stderr).With().Timestamp().Logger()
+
+	merged, err := cfg.toOptions(opts, log)
+	if err != nil {
+		return err
 	}
 
-	_, err := fmt.Fprintln(w, "Debug ", command)
+	srv, err := New(factory, merged...)
+	if err != nil {
+		return err
+	}
+
+	log.Info().
+		Str("addr", srv.Addr()).
+		Str("admin_addr", srv.AdminAddr()).
+		Str("schema_hash", srv.SchemaHash()).
+		Msg("shard serving")
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	return srv.Serve(ctx)
+}
+
+type cliFlags struct {
+	dumpSchema   bool
+	addr         string
+	adminAddr    string
+	devMode      bool
+	authURL      string
+	gameID       string
+	snapDir      string
+	snapInterval time.Duration
+	tickRate     int
+	buildStamp   string
+	schemaFile   string
+}
+
+func (f *cliFlags) bind(fs *flag.FlagSet) {
+	fs.BoolVar(&f.dumpSchema, "dump-schema", false, "print canonical schema.json to stdout and exit")
+	fs.StringVar(&f.addr, "addr", os.Getenv("WORLD_ADDR"), "public listener (/ws, /livez, /readyz)")
+	fs.StringVar(&f.adminAddr, "admin-addr", os.Getenv("WORLD_ADMIN_ADDR"), "admin listener (/debug/*, /schema)")
+	fs.BoolVar(&f.devMode, "dev", os.Getenv("WORLD_AUTH_MODE") == "DEV", "dev mode (DevAuthenticator, localhost admin)")
+	fs.StringVar(&f.authURL, "auth-url", os.Getenv("WORLD_ARGUS_AUTH_URL"), "Argus Auth base URL")
+	fs.StringVar(&f.gameID, "game-id", os.Getenv("WORLD_GAME_ID"), "Argus Auth game ID (<owner>/<name>)")
+	fs.StringVar(&f.snapDir, "snapshots", os.Getenv("WORLD_SNAPSHOT_DIR"), "snapshot directory (opt-in)")
+	fs.DurationVar(&f.snapInterval, "snapshot-interval", 0, "snapshot interval")
+	fs.IntVar(&f.tickRate, "tick-rate", envInt("WORLD_TICK_RATE", 0), "tick rate in Hz")
+	fs.StringVar(&f.buildStamp, "build-stamp", os.Getenv("WORLD_BUILD_STAMP"), "build stamp for snapshot validation")
+	fs.StringVar(&f.schemaFile, "schema", os.Getenv("WORLD_SCHEMA_FILE"), "checked-in schema.json path")
+}
+
+func (f *cliFlags) toOptions(base []Option, log zerolog.Logger) ([]Option, error) {
+	merged := make([]Option, 0, len(base)+10)
+	merged = append(merged, base...)
+	merged = append(merged, WithLogger(log))
+
+	if f.addr != "" {
+		merged = append(merged, WithAddr(f.addr))
+	}
+
+	if f.adminAddr != "" {
+		merged = append(merged, WithAdminAddr(f.adminAddr))
+	}
+
+	if f.devMode {
+		merged = append(merged, WithDevMode(true))
+	}
+
+	if f.snapDir != "" {
+		merged = append(merged, WithSnapshotDir(f.snapDir))
+	}
+
+	if f.snapInterval > 0 {
+		merged = append(merged, WithSnapshotInterval(f.snapInterval))
+	}
+
+	if f.tickRate > 0 {
+		merged = append(merged, WithTickRate(f.tickRate))
+	}
+
+	if f.buildStamp != "" {
+		merged = append(merged, WithBuildStamp(f.buildStamp))
+	}
+
+	if f.schemaFile != "" {
+		raw, err := os.ReadFile(f.schemaFile)
+		if err != nil {
+			return nil, fmt.Errorf("read schema %s: %w", f.schemaFile, err)
+		}
+
+		merged = append(merged, WithSchemaJSON(raw))
+	}
+
+	if !f.devMode && f.authURL != "" && f.gameID != "" {
+		auth, err := session.NewArgusAuthenticator(f.authURL, f.gameID, log)
+		if err != nil {
+			return nil, fmt.Errorf("init argus auth: %w", err)
+		}
+
+		merged = append(merged, WithAuth(auth))
+	}
+
+	return merged, nil
+}
+
+// DumpSchema builds a temporary [world.World] in memory and writes its canonical schema.json to out.
+func DumpSchema(factory world.Factory, out io.Writer) error {
+	w, err := world.New(factory)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = w.Close() }()
+
+	raw, err := w.Schema().MarshalJSONIndent()
+	if err != nil {
+		return err
+	}
+
+	_, err = out.Write(raw)
 
 	return err
 }
 
-// errUsage marks an error of configuration or startup, as opposed to a shard that started and
-// halted during execution.
-var errUsage = errors.New("host: the shard cannot start as configured")
-
-func isUsage(err error) bool {
-	return errors.Is(err, errUsage)
-}
-
-// build creates an in-memory world and binds its schema for version mode.
-func build(opts *Options, factory world.Factory) (*world.World, *wire.Catalog, error) {
-	if opts.err != nil {
-		return nil, nil, opts.err
+func envInt(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
 	}
 
-	if opts.Catalog == nil && opts.Lock == "" {
-		return nil, nil, errMissingLock
-	}
-
-	if err := opts.checkTickRate(); err != nil {
-		return nil, nil, err
-	}
-
-	if err := opts.checkOutbox(); err != nil {
-		return nil, nil, err
-	}
-
-	return buildWorld(opts.worldOptions(opts.Genesis), opts, factory)
-}
-
-func versionMode(args []string, stdout io.Writer, opts Options, factory world.Factory) error {
-	if len(args) > 0 {
-		return fmt.Errorf("version: unexpected argument %q", args[0])
-	}
-
-	sim, catalog, err := build(&opts, factory)
+	n, err := strconv.Atoi(v)
 	if err != nil {
-		return err
+		return fallback
 	}
-	defer func() { _ = sim.Close() }()
 
-	hash := catalog.SchemaHash()
-
-	fmt.Fprintf(stdout, "protocol_epoch=%d\n", catalog.Epoch())
-	fmt.Fprintf(stdout, "schema_hash=%x\n", hash)
-
-	return nil
+	return n
 }

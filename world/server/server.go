@@ -4,523 +4,795 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"os/signal"
-	"sync"
+	"runtime/debug"
+	"slices"
 	"sync/atomic"
-	"syscall"
 	"time"
 
-	"github.com/rs/zerolog"
-	"go.opentelemetry.io/otel/metric"
+	json "github.com/goccy/go-json"
 
-	"github.com/argus-labs/world-engine/internal/telemetry"
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/msgpack"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/snapshot"
 	worldsync "github.com/argus-labs/world-engine/world/sync"
-	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// Only the caller that claims a freshly booted server may release it.
 const (
-	serverBooted uint32 = iota
-	serverServing
-	serverClosed
+	defaultAddr             = ":8080"
+	defaultDevAdminAddr     = "127.0.0.1:8081"
+	defaultProdAdminAddr    = ":8081"
+	defaultSnapshotInterval = 30 * time.Second
+	defaultShutdownBudget   = 5 * time.Second
+	maxDebugBodyBytes       = 1 << 20
 )
 
-// Server runs one shard. It owns the world, snapshot writer, session service and tick loop.
-// [New] builds the server and [Server.Serve] runs it.
+// Server hosts one Slim v4 shard with public WebSocket + health probes and a private admin API.
 type Server struct {
-	opts Options
-	log  zerolog.Logger
+	opts       Options
+	w          *world.World
+	schema     *msgpack.Schema
+	schemaJSON []byte
+	builder    *worldsync.Builder
+	sessions   *session.Server
+	hostLink   HostLink
+	snapWriter *snapshot.Writer
+	startedAt  time.Time
 
-	dirLock   *dirLock
-	meta      meta
-	world     *world.World
-	catalog   *wire.Catalog
-	writer    snapshotWriter
-	snapshots *snapshotTracker
-	builder   *worldsync.Builder
+	publicLn   net.Listener
+	adminLn    net.Listener
+	publicSrv  *http.Server
+	adminSrv   *http.Server
+	ready      atomic.Bool
+	ticksTotal atomic.Uint64
+	lastTickNs atomic.Int64
 
-	// recovery is what boot found in the snapshot directory.
-	recovery Recovery
-	// poisoned holds link message IDs from halt.json to hand to links on Recovered.
-	poisoned []string
-
-	// durableTick is updated monotonically by the snapshot writer goroutine.
-	durableTick atomic.Uint64
-	writerErrMu sync.Mutex
-	writerErr   error
-
-	// memory is what the session service remembers of its clients' commands. Restored from the
-	// snapshot at boot, and mutated only on the tick loop goroutine while serving.
-	memory *session.Memory
-	// nextSpace is the lowest sequence space number not reserved yet: host.json's next_space.
-	spaceMu   sync.Mutex
-	nextSpace uint64 // Guarded by spaceMu.
-
-	sessions *session.Server
-	auth     *session.ArgusAuthenticator
-	listener net.Listener
-	addr     net.Addr
-	server   *http.Server
-
-	// managementServer and managementListener serve the operators' services (debug and link
-	// services) on a listener of their own. managementDone closes when managementServer stops.
-	managementServer   *http.Server
-	managementListener net.Listener
-	managementAddr     net.Addr
-	managementDone     chan struct{}
-
-	metrics  *metrics
-	observer *observer
-
-	lifecycle atomic.Uint32
-	health    health
-
-	loop loop
+	debugStateReq chan chan map[string]any
+	debugCmdReq   chan debugCmdCall
 }
 
-// Run boots a shard from opts and factory, serves it until SIGINT or SIGTERM, and shuts it down
-// cleanly: sessions drain their final frames, the final snapshot is fsynced, and links are flushed
-// and closed. It returns nil after a clean stop, and an error when the shard could not start or
-// halted (e.g. a mid-tick panic or snapshot write failure).
-func Run(opts Options, factory world.Factory) error {
-	return runServer(opts, factory, serveOutput{})
+type debugCmdCall struct {
+	item  world.InputItem
+	reply chan world.Reply
 }
 
-func runServer(opts Options, factory world.Factory, out serveOutput) error {
-	tel, err := telemetry.New(telemetry.Options{
-		ServiceName: serviceName(opts),
-		LogOutput:   out.logs,
-		SentryTags:  map[string]string{"project": opts.Project, "shard_id": opts.ShardID},
+// New boots a Slim v4 [Server] from factory and opts. Call [Server.Serve] to run the tick loop
+// and HTTP listeners, or [Server.Close] to release listeners without serving.
+func New(factory world.Factory, opts ...Option) (*Server, error) {
+	cfg := applyDefaults(opts)
+
+	w, err := world.New(factory, world.Options{
+		TickRate: cfg.TickRate,
+		Logger:   slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
-		return fmt.Errorf("host: start telemetry: %w", err)
+		return nil, fmt.Errorf("server: create world: %w", err)
 	}
 
-	var finalMetrics metric.Registration
-
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		_ = tel.Shutdown(ctx)
-
-		if finalMetrics != nil {
-			_ = finalMetrics.Unregister()
-		}
-	}()
-
-	opts.Log = tel.GetLogger("host")
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	h, err := New(opts, factory)
+	schema, schemaJSON, err := resolveSchema(w.Schema(), cfg.SchemaJSON)
 	if err != nil {
-		opts.Log.Error().Err(err).Msg("the shard did not start")
-		tel.CaptureException(ctx, err)
-
-		return fmt.Errorf("%w: %w", errUsage, err)
-	}
-
-	// The process owns the final OTLP collection. Keep observers registered through that flush.
-	// Embedded servers and caller-provided meters still unregister when Serve returns.
-	if opts.MeterProvider == nil {
-		finalMetrics, h.metrics.registration = h.metrics.registration, nil
-	}
-
-	if err := h.serve(ctx, out); err != nil {
-		opts.Log.Error().Err(err).Msg("the shard stopped")
-		tel.CaptureException(context.Background(), err)
-
-		return err
-	}
-
-	return nil
-}
-
-func serviceName(opts Options) string {
-	if opts.Project == "" && opts.ShardID == "" {
-		return "world"
-	}
-
-	return "world." + opts.Project + "." + opts.ShardID
-}
-
-// New boots a shard: it locks the snapshot directory, constructs the world from factory, binds the
-// wire schema strictly against Lock and Codecs, restores the latest valid snapshot and checks
-// halt.json, starts the async snapshot writer, and binds the listeners. Nothing ticks and nothing
-// is served until Serve.
-//
-// Close a host that is never served.
-func New(opts Options, factory world.Factory) (*Server, error) {
-	if err := opts.normalize(); err != nil {
+		_ = w.Close()
 		return nil, err
 	}
 
-	h := &Server{opts: opts, log: opts.Log}
-	h.loop.requests = make(chan func())
-	h.loop.stopped = make(chan struct{})
-	h.loop.wake = make(chan struct{}, 1)
+	restoreIfEnabled(w, cfg)
 
-	if err := h.boot(factory); err != nil {
-		return nil, errors.Join(err, h.release())
-	}
-
-	return h, nil
-}
-
-// Addr returns the address the shard listens on, which is how a caller that asked for port 0
-// learns the port.
-func (h *Server) Addr() net.Addr {
-	return h.addr
-}
-
-// Catalog returns the shard's bound wire catalog. It is immutable.
-func (h *Server) Catalog() *wire.Catalog {
-	return h.catalog
-}
-
-// SessionStats returns the session service's counters since this start.
-func (h *Server) SessionStats() session.Stats {
-	return h.sessions.Stats()
-}
-
-// Goodbyes returns what became of the goodbyes the session service said since this start.
-func (h *Server) Goodbyes() session.GoodbyeStats {
-	return h.sessions.Goodbyes()
-}
-
-// StreamEpoch returns the stream epoch of this start.
-func (h *Server) StreamEpoch() uint64 {
-	return h.meta.StreamEpoch
-}
-
-// History returns the name of this snapshot directory's durable history.
-func (h *Server) History() uint64 {
-	return h.meta.History
-}
-
-// Recovery returns what boot found in the snapshot directory.
-func (h *Server) Recovery() Recovery {
-	return h.recovery
-}
-
-// Serve serves the shard and ticks it until ctx ends, then shuts it down cleanly. It returns nil
-// after a clean stop, or the error that halted the shard (such as *world.PanicError,
-// snapshot.ErrWriterFailed, or a link recovery error). A host is served once.
-func (h *Server) Serve(ctx context.Context) error {
-	return h.serve(ctx, serveOutput{})
-}
-
-func (h *Server) serve(ctx context.Context, out serveOutput) error {
-	if !h.lifecycle.CompareAndSwap(serverBooted, serverServing) {
-		if h.lifecycle.Load() == serverClosed {
-			return errors.New("host: the shard is closed")
-		}
-
-		return errors.New("host: the shard is already served")
-	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	h.health.start, h.health.done = time.Now(), ctx.Done()
-
-	httpSrv, httpLn := h.server, h.listener
-	serverDone := make(chan error, 1)
-
-	go func() { serverDone <- httpSrv.Serve(httpLn) }()
-
-	h.serveManagement()
-
-	loopDone := make(chan error, 1)
-
-	first := make(chan struct{})
-	go func() { loopDone <- h.run(ctx, first) }()
-
-	waitServer := serverDone
-
-	var err error
-
-	for {
-		select {
-		case <-first:
-			// Output belongs to the serving goroutine so a slow pipe never blocks ticks.
-			first = nil
-
-			if ctx.Err() != nil {
-				continue
+	var hostLink HostLink
+	if cfg.hostLinkFn != nil {
+		hostLink = cfg.hostLinkFn(w.Game())
+		if hostLink != nil {
+			if err := hostLink.Recovered(w.TickNum()); err != nil {
+				_ = w.Close()
+				return nil, fmt.Errorf("server: hostLink.Recovered: %w", err)
 			}
+		}
+	}
 
-			if err = h.announce(out); err == nil {
-				continue
-			}
+	builder := worldsync.NewBuilder(w)
+	sessOpts := cfg.SessionOptions
+	sessOpts.Auth = cfg.Auth
+	sessOpts.Schema = schema
+	sessOpts.TickRateHz = uint32(w.TickRate()) //nolint:gosec // G115: positive tick rate fits uint32
+	sessOpts.Log = cfg.Log
 
-			cancel()
+	if cfg.CheckOrigin != nil {
+		sessOpts.CheckOrigin = cfg.CheckOrigin
+	}
 
-			err = errors.Join(err, <-loopDone)
-		case err = <-loopDone:
-		case serverErr := <-serverDone:
-			waitServer = nil
+	sessSrv := session.NewServer(w, builder, sessOpts)
 
-			cancel()
+	s := &Server{
+		opts:          cfg,
+		w:             w,
+		schema:        schema,
+		schemaJSON:    schemaJSON,
+		builder:       builder,
+		sessions:      sessSrv,
+		hostLink:      hostLink,
+		startedAt:     time.Now(),
+		debugStateReq: make(chan chan map[string]any, 4),
+		debugCmdReq:   make(chan debugCmdCall, 16),
+	}
 
-			err = errors.Join(fmt.Errorf("host: the HTTP server stopped: %w", serverErr), <-loopDone)
+	if w.HasSnapshotter() && cfg.SnapshotDir != "" {
+		var onDurable func(world.TickNum)
+		if dl, ok := hostLink.(DurableHostLink); ok {
+			onDurable = dl.Durable
 		}
 
-		break
+		s.snapWriter = snapshot.NewWriter(cfg.SnapshotDir, onDurable)
 	}
 
-	if err != nil {
-		h.log.Error().Err(err).Msg("the tick loop stopped")
+	if err := s.bindListeners(); err != nil {
+		_ = s.Close()
+		return nil, err
 	}
 
-	halted := err != nil || h.loop.failed != nil || h.world.Halted() != nil
-
-	return errors.Join(err, h.shutdown(halted, waitServer))
+	return s, nil
 }
 
-func (h *Server) announce(out serveOutput) error {
-	if out.ready != nil {
-		if err := h.reportReady(out); err != nil {
-			return err
+func applyDefaults(opts []Option) Options {
+	var cfg Options
+
+	for _, fn := range opts {
+		if fn != nil {
+			fn(&cfg)
 		}
 	}
 
-	line := h.log.Info().Str("address", h.Addr().String())
-	if management := h.ManagementAddr(); management != nil {
-		line.Str("management_address", management.String())
+	if cfg.Addr == "" {
+		cfg.Addr = defaultAddr
 	}
 
-	line.Int("tick_rate", h.opts.TickRate).Uint64("tick", uint64(h.recovery.Tick)).Msg("the shard is serving")
-
-	return nil
-}
-
-// shutdown executes the graceful shutdown order once the tick loop goroutine has exited:
-//  1. Stop session intake, drain final client frames, send GOODBYE_REASON_STOPPING, close HTTP
-//     and management servers.
-//  2. On clean shutdown (not halted): synchronously encode the final snapshot (including latest
-//     session.Memory) and submit + Close the snapshot writer to fsync it to disk. On a halt, do
-//     NOT write a shutdown snapshot.
-//  3. On clean shutdown: notify links Durable(finalTick) and Flush them within the shutdown budget.
-//  4. Close all recovered links, call sim.Close(), and release listeners/lock/telemetry.
-func (h *Server) shutdown(halted bool, serverDone <-chan error) error {
-	budget := h.opts.shutdownBudget()
-
-	drain, cancelDrain := context.WithTimeout(context.Background(), budget.drain)
-	defer cancelDrain()
-
-	sessionsCtx, cancelSessions := context.WithTimeout(drain, budget.drain-budget.teardown)
-	defer cancelSessions()
-
-	var errs []error
-
-	// Step 1: stop management server and sessions (stops intake, drains final frames, sends
-	// GOODBYE_REASON_STOPPING). Keep h.server serving /livez (200) and /readyz (503) while the
-	// final snapshot and link teardown complete.
-	managementStopped := h.stopManagement(budget.teardown)
-
-	if err := h.sessions.ShutdownWithGrace(sessionsCtx, budget.teardownGrace); err != nil {
-		errs = append(errs, err)
-	}
-
-	finalTick := h.world.TickNum()
-	recoveredLinks := h.opts.Links[:h.loop.recovered]
-
-	// Steps 2 & 3: on clean shutdown, flush the final snapshot, report durability, and flush links.
-	// On a halt, stop any writer without writing a shutdown snapshot.
-	if halted {
-		h.stopHaltedWriter()
-	} else {
-		flushBudget := min(budget.persist/2, 2*time.Second)
-
-		flushCtx, cancelFlush := context.WithTimeout(context.Background(), flushBudget)
-		errs = append(errs, h.persistCleanShutdown(flushCtx, finalTick, recoveredLinks)...)
-
-		cancelFlush()
-	}
-
-	// Step 4: close recovered links with their own budget (independent of any flush timeout),
-	// shut down the HTTP server, then close world & release resources.
-	closeCtx, cancelClose := context.WithTimeout(context.Background(), budget.persist)
-	defer cancelClose()
-
-	for i, link := range recoveredLinks {
-		if err := link.Close(closeCtx); err != nil {
-			errs = append(errs, fmt.Errorf("host: close link %d: %w", i, err))
-		}
-	}
-
-	serverCtx, cancelServer := context.WithTimeout(context.Background(), min(budget.teardown, time.Second))
-	defer cancelServer()
-
-	if err := h.server.Shutdown(serverCtx); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			// Sessions, snapshots, and links are already drained and closed. Go's net/http
-			// keeps freshly accepted StateNew connections open for 5s before treating them
-			// as idle, so force-closing them after the brief probe grace is clean.
-			if closeErr := h.server.Close(); closeErr != nil {
-				errs = append(errs, fmt.Errorf("host: close the HTTP server: %w", closeErr))
-			}
+	if cfg.AdminAddr == "" {
+		if cfg.DevMode {
+			cfg.AdminAddr = defaultDevAdminAddr
 		} else {
-			errs = append(errs, fmt.Errorf("host: shut the HTTP server down: %w", err), h.server.Close())
+			cfg.AdminAddr = defaultProdAdminAddr
 		}
 	}
 
-	if serverDone != nil {
-		if err := <-serverDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errs = append(errs, fmt.Errorf("host: the HTTP server stopped: %w", err))
-		}
+	if cfg.SnapshotInterval <= 0 {
+		cfg.SnapshotInterval = defaultSnapshotInterval
 	}
 
-	managementStopped()
-
-	errs = append(errs, h.release())
-
-	if err := errors.Join(errs...); err != nil {
-		return err
+	if cfg.Auth == nil {
+		cfg.Auth = session.DevAuthenticator{}
 	}
 
-	if !halted {
-		h.log.Info().Uint64("tick", uint64(finalTick)).Msg("the shard stopped cleanly")
-	}
-
-	return nil
+	return cfg
 }
 
-func (h *Server) persistCleanShutdown(
-	ctx context.Context, finalTick world.TickNum, recoveredLinks []Link,
-) []error {
-	var errs []error
+func resolveSchema(runtimeSchema *msgpack.Schema, checkedIn []byte) (*msgpack.Schema, []byte, error) {
+	schema := runtimeSchema
 
-	if finalTick > 0 && finalTick > h.loop.lastSubmitted {
-		if err := h.submitSnapshot(context.Background(), finalTick); err != nil {
-			errs = append(errs, err)
-		}
-	}
-
-	if h.writer != nil {
-		if err := h.writer.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("host: flush final snapshot: %w", err))
+	if len(checkedIn) > 0 {
+		prev, err := msgpack.ParseSchema(checkedIn)
+		if err != nil {
+			return nil, nil, fmt.Errorf("server: parse schema.json: %w", err)
 		}
 
-		h.writer = nil
-	}
-
-	if durable := world.TickNum(h.durableTick.Load()); durable > h.loop.durable {
-		h.loop.durable = durable
-		for _, link := range recoveredLinks {
-			link.Durable(durable)
+		merged, err := msgpack.CheckCompatibility(prev, runtimeSchema, false)
+		if err != nil {
+			return nil, nil, fmt.Errorf("server: schema incompatible with checked-in schema.json: %w", err)
 		}
+
+		schema = merged
 	}
 
-	if finalTick >= h.loop.durable {
-		h.metrics.lagTicks.Store(int64(finalTick - h.loop.durable)) //nolint:gosec // a small difference
+	raw, err := schema.MarshalJSONIndent()
+	if err != nil {
+		return nil, nil, err
 	}
 
-	for i, link := range recoveredLinks {
-		if err := link.Flush(ctx); err != nil {
-			// The final snapshot is already durable on disk, so a flush timeout (for example when
-			// the broker or a peer stream is unreachable) loses nothing: unsent durable posts stay
-			// in the snapshot's outbox and unacked arrivals are redelivered and deduplicated on
-			// next boot.
-			if errors.Is(err, context.DeadlineExceeded) {
-				h.log.Warn().Err(err).Int("link", i).
-					Msg("link flush timed out during shutdown; durable outbox messages remain in the snapshot")
-
-				continue
-			}
-
-			errs = append(errs, fmt.Errorf("host: flush link %d: %w", i, err))
-		}
-	}
-
-	return errs
+	return schema, raw, nil
 }
 
-func (h *Server) stopHaltedWriter() {
-	if h.writer == nil {
+func restoreIfEnabled(w *world.World, cfg Options) {
+	if !w.HasSnapshotter() || cfg.SnapshotDir == "" {
 		return
 	}
 
-	_ = h.writer.Close()
-	h.writer = nil
-}
+	restored, err := snapshot.LoadLatest(cfg.SnapshotDir, w, cfg.BuildStamp)
+	if err != nil {
+		cfg.Log.Warn().Err(err).Msg("corrupt snapshot found; booting fresh")
+		_ = snapshot.Quarantine(cfg.SnapshotDir)
 
-// Close releases what a host that was booted and never served holds. Serve does the same when it
-// returns.
-func (h *Server) Close() error {
-	if !h.lifecycle.CompareAndSwap(serverBooted, serverClosed) {
-		if h.lifecycle.Load() == serverClosed {
-			return nil
-		}
-
-		return errors.New("host: the shard is served: end Serve's context instead")
+		return
 	}
 
-	return h.release()
+	if restored {
+		cfg.Log.Info().Uint64("tick", uint64(w.TickNum())).Msg("restored snapshot")
+	} else {
+		cfg.Log.Info().Msg("no matching snapshot found; starting fresh")
+	}
 }
 
-// release gives up everything boot acquired and shutdown has not already closed.
-func (h *Server) release() error {
-	h.lifecycle.Store(serverClosed)
+// World returns the underlying [*world.World].
+func (s *Server) World() *world.World { return s.w }
 
+// Schema returns the server's active [*msgpack.Schema].
+func (s *Server) Schema() *msgpack.Schema { return s.schema }
+
+// SchemaHash returns the server's current public wire schema hash.
+func (s *Server) SchemaHash() string { return s.schema.SchemaHash }
+
+// AcceptedHashes returns all schema hashes this shard accepts (current hash plus ancestors)
+// for advertising in platform heartbeats (e.g. Rampage FleetHeartbeat).
+func (s *Server) AcceptedHashes() []string {
+	out := make([]string, 0, 1+len(s.schema.AcceptedHashes))
+	out = append(out, s.schema.SchemaHash)
+	out = append(out, s.schema.AcceptedHashes...)
+
+	return out
+}
+
+// Addr returns the bound public listener address (e.g. "127.0.0.1:41234").
+func (s *Server) Addr() string {
+	if s.publicLn == nil {
+		return ""
+	}
+
+	return s.publicLn.Addr().String()
+}
+
+// AdminAddr returns the bound private admin listener address.
+func (s *Server) AdminAddr() string {
+	if s.adminLn == nil {
+		return ""
+	}
+
+	return s.adminLn.Addr().String()
+}
+
+func (s *Server) bindListeners() error {
+	lc := net.ListenConfig{}
+
+	pubLn, err := lc.Listen(context.Background(), "tcp", s.opts.Addr)
+	if err != nil {
+		return fmt.Errorf("server: listen %s: %w", s.opts.Addr, err)
+	}
+
+	s.publicLn = pubLn
+
+	admLn, err := lc.Listen(context.Background(), "tcp", s.opts.AdminAddr)
+	if err != nil {
+		return fmt.Errorf("server: listen admin %s: %w", s.opts.AdminAddr, err)
+	}
+
+	s.adminLn = admLn
+
+	pubMux := http.NewServeMux()
+	pubMux.Handle("/ws", s.sessions)
+	pubMux.HandleFunc("/livez", s.handleLivez)
+	pubMux.HandleFunc("/readyz", s.handleReadyz)
+
+	admMux := http.NewServeMux()
+	admMux.HandleFunc("/debug/info", s.handleDebugInfo)
+	admMux.HandleFunc("/debug/state", s.handleDebugState)
+	admMux.HandleFunc("/debug/command", s.handleDebugCommand)
+	admMux.HandleFunc("/schema", s.handleSchema)
+	admMux.HandleFunc("/metrics", s.handleMetrics)
+	admMux.HandleFunc("/livez", s.handleLivez)
+	admMux.HandleFunc("/readyz", s.handleReadyz)
+
+	s.publicSrv = &http.Server{Handler: pubMux, ReadHeaderTimeout: 10 * time.Second}
+	s.adminSrv = &http.Server{Handler: admMux, ReadHeaderTimeout: 10 * time.Second}
+
+	return nil
+}
+
+// Serve runs the HTTP listeners and simulation tick loop until ctx is cancelled or a tick panics.
+func (s *Server) Serve(ctx context.Context) error {
+	pubDone := make(chan error, 1)
+	admDone := make(chan error, 1)
+
+	go func() { pubDone <- s.publicSrv.Serve(s.publicLn) }()
+	go func() { admDone <- s.adminSrv.Serve(s.adminLn) }()
+
+	s.ready.Store(true)
+
+	halted, panicVal := s.runLoop(ctx)
+
+	s.ready.Store(false)
+
+	shutdownErr := s.shutdown(halted, pubDone, admDone)
+	if halted {
+		return fmt.Errorf("%w: %v", ErrHalted, panicVal)
+	}
+
+	return shutdownErr
+}
+
+// Close releases listeners and resources on a server that was booted but never served.
+func (s *Server) Close() error {
 	var errs []error
 
-	if h.listener != nil {
-		if err := h.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+	if s.publicLn != nil {
+		if err := s.publicLn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
 		}
 
-		h.listener = nil
+		s.publicLn = nil
 	}
 
-	if h.managementListener != nil {
-		if err := h.managementListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+	if s.adminLn != nil {
+		if err := s.adminLn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
 		}
 
-		h.managementListener = nil
+		s.adminLn = nil
 	}
 
-	if h.auth != nil {
-		h.auth.Close()
-		h.auth = nil
+	if closer, ok := s.opts.Auth.(interface{ Close() }); ok {
+		closer.Close()
 	}
 
-	if h.metrics != nil {
-		h.metrics.close()
+	if s.snapWriter != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = s.snapWriter.Close(ctx)
+
+		cancel()
+
+		s.snapWriter = nil
 	}
 
-	if h.writer != nil {
-		if err := h.writer.Close(); err != nil {
-			errs = append(errs, err)
-		}
-
-		h.writer = nil
-	}
-
-	if h.world != nil {
-		if err := h.world.Close(); err != nil {
-			errs = append(errs, err)
-		}
-
-		h.world = nil
-	}
-
-	if h.dirLock != nil {
-		if err := h.dirLock.Close(); err != nil {
-			errs = append(errs, err)
-		}
-
-		h.dirLock = nil
+	if s.w != nil {
+		errs = append(errs, s.w.Close())
+		s.w = nil
 	}
 
 	return errors.Join(errs...)
+}
+
+func (s *Server) runLoop(ctx context.Context) (bool, any) {
+	ticker := time.NewTicker(s.w.Interval())
+	defer ticker.Stop()
+
+	var (
+		snapTicker *time.Ticker
+		snapCh     <-chan time.Time
+	)
+
+	if s.snapWriter != nil {
+		snapTicker = time.NewTicker(s.opts.SnapshotInterval)
+		defer snapTicker.Stop()
+
+		snapCh = snapTicker.C
+	}
+
+	var inputs []world.InputItem
+
+	for {
+		select {
+		case <-ctx.Done():
+			return false, nil
+		case req := <-s.debugStateReq:
+			req <- s.captureDebugState()
+		case <-snapCh:
+			if err := s.submitSnapshot(); err != nil {
+				return true, err
+			}
+		case <-ticker.C:
+			halted, val := s.stepOne(&inputs)
+			if halted {
+				return true, val
+			}
+		}
+	}
+}
+
+func (s *Server) stepOne(inputs *[]world.InputItem) (bool, any) {
+	start := time.Now()
+	in := (*inputs)[:0]
+	in = append(in, s.sessions.Poll()...)
+	in = s.sessions.Inputs(in)
+
+	debugWaiters := s.drainDebugCommands(&in)
+
+	if s.hostLink != nil {
+		in = s.hostLink.Admit(in)
+	}
+
+	*inputs = in
+
+	var (
+		res      world.TickResult
+		tickErr  error
+		panicked bool
+		panicVal any
+	)
+
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				panicked = true
+				panicVal = r
+				s.opts.Log.Error().
+					Interface("panic", r).
+					Bytes("stack", debug.Stack()).
+					Uint64("tick", uint64(s.w.TickNum())).
+					Msg("mid-tick panic; halting shard")
+			}
+		}()
+
+		res, tickErr = s.w.Tick(in...)
+	}()
+
+	if panicked {
+		if s.snapWriter != nil {
+			_ = snapshot.Quarantine(s.opts.SnapshotDir)
+		}
+
+		return true, panicVal
+	}
+
+	if tickErr != nil {
+		return true, tickErr
+	}
+
+	s.ticksTotal.Add(1)
+	s.lastTickNs.Store(time.Since(start).Nanoseconds())
+
+	s.resolveDebugCommands(debugWaiters, res.Replies)
+
+	if s.hostLink != nil {
+		s.hostLink.Committed(&res)
+	}
+
+	frames := s.builder.BuildTick(res)
+	s.sessions.Publish(frames)
+
+	// Drain any waiting /debug/state queries between ticks.
+	for {
+		select {
+		case req := <-s.debugStateReq:
+			req <- s.captureDebugState()
+		default:
+			return false, nil
+		}
+	}
+}
+
+func (s *Server) drainDebugCommands(in *[]world.InputItem) []debugCmdCall {
+	var waiters []debugCmdCall
+
+	for {
+		select {
+		case call := <-s.debugCmdReq:
+			*in = append(*in, call.item)
+			waiters = append(waiters, call)
+		default:
+			return waiters
+		}
+	}
+}
+
+func (s *Server) resolveDebugCommands(waiters []debugCmdCall, replies []world.Reply) {
+	if len(waiters) == 0 {
+		return
+	}
+
+	for _, w := range waiters {
+		var matched world.Reply
+
+		for _, r := range replies {
+			if r.Sender == w.item.Sender && r.Seq == w.item.Seq {
+				matched = r
+				break
+			}
+		}
+
+		select {
+		case w.reply <- matched:
+		default:
+		}
+	}
+}
+
+func (s *Server) submitSnapshot() error {
+	if s.snapWriter == nil {
+		return nil
+	}
+
+	data, err := snapshot.Encode(s.w, s.opts.BuildStamp)
+	if err != nil {
+		return err
+	}
+
+	return s.snapWriter.Submit(s.w.TickNum(), data)
+}
+
+func (s *Server) closeSnapshots(ctx context.Context, halted bool) error {
+	if s.snapWriter == nil {
+		return nil
+	}
+
+	writer := s.snapWriter
+	s.snapWriter = nil
+
+	if halted {
+		_ = writer.Close(ctx)
+		return nil
+	}
+
+	var errs []error
+	if err := s.submitSnapshotWith(writer); err != nil {
+		errs = append(errs, fmt.Errorf("server: final snapshot encode: %w", err))
+	}
+
+	if err := writer.Close(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("server: final snapshot write: %w", err))
+	}
+
+	return errors.Join(errs...)
+}
+
+func (s *Server) submitSnapshotWith(writer *snapshot.Writer) error {
+	data, err := snapshot.Encode(s.w, s.opts.BuildStamp)
+	if err != nil {
+		return err
+	}
+
+	return writer.Submit(s.w.TickNum(), data)
+}
+
+// Guaranteed clean shutdown order:
+// 1. Stop session intake, send Goodbye(STOPPING) + drain sessions.
+// 2. Final snapshot + Durable notification (skipped on halt).
+// 3. HostLink.Close.
+// 4. Close HTTP listeners & world.
+func (s *Server) shutdown(halted bool, pubDone, admDone <-chan error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultShutdownBudget)
+	defer cancel()
+
+	var errs []error
+
+	if err := s.sessions.Shutdown(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("server: shutdown sessions: %w", err))
+	}
+
+	if err := s.closeSnapshots(ctx, halted); err != nil {
+		errs = append(errs, err)
+	}
+
+	if s.hostLink != nil {
+		if err := s.hostLink.Close(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("server: close host link: %w", err))
+		}
+	}
+
+	errs = append(errs, shutdownHTTP(s.publicSrv, pubDone))
+	errs = append(errs, shutdownHTTP(s.adminSrv, admDone))
+
+	s.publicLn = nil
+	s.adminLn = nil
+
+	if closer, ok := s.opts.Auth.(interface{ Close() }); ok {
+		closer.Close()
+	}
+
+	if s.w != nil {
+		errs = append(errs, s.w.Close())
+		s.w = nil
+	}
+
+	return errors.Join(errs...)
+}
+
+func shutdownHTTP(srv *http.Server, done <-chan error) error {
+	if srv == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	var err error
+
+	if sErr := srv.Shutdown(ctx); sErr != nil {
+		if errors.Is(sErr, context.DeadlineExceeded) {
+			err = srv.Close()
+		} else {
+			err = errors.Join(sErr, srv.Close())
+		}
+	}
+
+	if done != nil {
+		if serveErr := <-done; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			err = errors.Join(err, serveErr)
+		}
+	}
+
+	return err
+}
+
+// -------------------------------------------------------------------------------------------------
+// HTTP handlers (probes, /debug/*, /schema, /metrics)
+// -------------------------------------------------------------------------------------------------
+
+func (s *Server) handleLivez(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
+	if !s.ready.Load() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("not ready\n"))
+
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ready\n"))
+}
+
+func (s *Server) handleSchema(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(s.schemaJSON)
+}
+
+func (s *Server) handleDebugInfo(w http.ResponseWriter, _ *http.Request) {
+	info := map[string]any{
+		"tick":           s.ticksTotal.Load(),
+		"uptimeSec":      time.Since(s.startedAt).Seconds(),
+		"schemaHash":     s.schema.SchemaHash,
+		"schemaRevision": s.schema.SchemaRevision,
+		"acceptedHashes": slices.Clone(s.AcceptedHashes()),
+		"sessions":       s.sessions.ConnectedCount(),
+		"buildStamp":     s.opts.BuildStamp,
+		"tickRateHz":     s.w.TickRate(),
+	}
+
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleDebugState(w http.ResponseWriter, r *http.Request) {
+	respCh := make(chan map[string]any, 1)
+
+	select {
+	case s.debugStateReq <- respCh:
+	case <-r.Context().Done():
+		http.Error(w, "request cancelled", http.StatusRequestTimeout)
+		return
+	case <-time.After(2 * time.Second):
+		http.Error(w, "tick loop busy", http.StatusServiceUnavailable)
+		return
+	}
+
+	select {
+	case state := <-respCh:
+		writeJSON(w, http.StatusOK, state)
+	case <-r.Context().Done():
+		http.Error(w, "request cancelled", http.StatusRequestTimeout)
+	case <-time.After(2 * time.Second):
+		http.Error(w, "state timeout", http.StatusServiceUnavailable)
+	}
+}
+
+func (s *Server) handleDebugCommand(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxDebugBodyBytes))
+	if err != nil {
+		http.Error(w, "read body failed", http.StatusBadRequest)
+		return
+	}
+
+	var req struct {
+		Name   string          `json:"name"`
+		Sender string          `json:"sender"`
+		Body   json.RawMessage `json:"body"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	tid, decoded, err := s.w.DecodeCommandJSON(req.Name, req.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	sender := world.Identity(req.Sender)
+	if sender == "" {
+		sender = "debug"
+	}
+
+	seq := uint64(time.Now().UnixNano())
+	replyCh := make(chan world.Reply, 1)
+
+	call := debugCmdCall{
+		item: world.InputItem{
+			Sender: sender,
+			Seq:    seq,
+			TypeID: tid,
+			Body:   decoded,
+		},
+		reply: replyCh,
+	}
+
+	select {
+	case s.debugCmdReq <- call:
+	case <-r.Context().Done():
+		http.Error(w, "cancelled", http.StatusRequestTimeout)
+		return
+	case <-time.After(2 * time.Second):
+		http.Error(w, "queue full", http.StatusServiceUnavailable)
+		return
+	}
+
+	select {
+	case rep := <-replyCh:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      rep.OK(),
+			"code":    rep.Code,
+			"message": rep.Message,
+		})
+	case <-r.Context().Done():
+		http.Error(w, "cancelled", http.StatusRequestTimeout)
+	case <-time.After(5 * time.Second):
+		http.Error(w, "reply timeout", http.StatusGatewayTimeout)
+	}
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+
+	_, _ = fmt.Fprintf(w,
+		"# TYPE world_ticks_total counter\nworld_ticks_total %d\n"+
+			"# TYPE world_sessions_connected gauge\nworld_sessions_connected %d\n"+
+			"# TYPE world_last_tick_duration_seconds gauge\nworld_last_tick_duration_seconds %.9f\n",
+		s.ticksTotal.Load(),
+		s.sessions.ConnectedCount(),
+		float64(s.lastTickNs.Load())/float64(time.Second),
+	)
+}
+
+func (s *Server) captureDebugState() map[string]any {
+	maps := make(map[string][]world.DebugEntry)
+	for _, m := range s.w.SyncMaps() {
+		maps[m.Name()] = m.DebugEntries()
+	}
+
+	vars := make(map[string]any)
+	for _, v := range s.w.SyncVars() {
+		vars[v.Name()] = v.DebugValue()
+	}
+
+	players := make(map[string][]world.DebugEntry)
+	for _, p := range s.w.SyncPlayers() {
+		players[p.Name()] = p.DebugEntries()
+	}
+
+	return map[string]any{
+		"tick":        s.w.TickNum(),
+		"syncMaps":    maps,
+		"syncVars":    vars,
+		"syncPlayers": players,
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, "marshal failed", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+	_, _ = w.Write([]byte("\n"))
 }

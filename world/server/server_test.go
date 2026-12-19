@@ -1,500 +1,409 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	json "github.com/goccy/go-json"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/msgpack"
 	"github.com/argus-labs/world-engine/world/server"
-	"github.com/argus-labs/world-engine/world/wire"
+	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/snapshot"
 )
 
-// -------------------------------------------------------------------------------------------------
-// The Link seam
-// -------------------------------------------------------------------------------------------------
+type scoreRow struct{ Points int32 }
 
-type linkCall struct {
-	kind string
-	tick world.TickNum
+type addCmd struct{ Delta int32 }
+
+type hostPing struct{ Tag string }
+
+type panicCmd struct{}
+
+type srvGame struct {
+	Scores   world.SyncMap[world.ID, scoreRow]
+	Add      world.Command[addCmd]
+	Panic    world.Command[panicCmd]
+	HostPing world.Input[hostPing]
+	hostLog  []string
+	pending  []string
 }
 
-// recordingLink is a Link that writes down every call it gets and admits a fixed number of inputs
-// per tick.
-type recordingLink struct {
-	// admits is how many inputs the link puts in every tick.
-	admits int
-	// failRecovery, when set, is what Recovered returns.
-	failRecovery error
-	// onCommitted, when set, is called from Committed, on the tick loop's goroutine.
-	onCommitted func(shard *world.World, res *world.TickResult)
-	// onFlush, when set, is called from Flush.
-	onFlush func()
-	// onClose, when set, is called from Close.
-	onClose func(shard *world.World)
-
-	// busy counts the calls in progress: the host never makes two at once.
-	busy       atomic.Int32
-	concurrent atomic.Bool
-
-	mu       sync.Mutex
-	calls    []linkCall
-	shard    *world.World
-	history  uint64
-	durable  world.TickNum
-	poisoned []string
-	// replies counts the replies handed to Committed, and wrong the ticks that brought another
-	// number of them than the link admitted.
-	replies int
-	wrong   int
-	codes   map[world.ReplyCode]int
-	seq     int
+func newSrvGame(reg *world.Registry) *srvGame {
+	return &srvGame{
+		Scores:   world.NewSyncMap[world.ID, scoreRow](reg, "game.Score"),
+		Add:      world.NewCommand[addCmd](reg, "game.Add"),
+		Panic:    world.NewCommand[panicCmd](reg, "game.Panic"),
+		HostPing: world.NewInput[hostPing](reg, "host.Ping"),
+	}
 }
 
-var _ server.Link = (*recordingLink)(nil)
-
-func (l *recordingLink) enter(kind string, tick world.TickNum) func() {
-	if l.busy.Add(1) != 1 {
-		l.concurrent.Store(true)
+func (g *srvGame) Update(ctx *world.Context) {
+	for in := range g.HostPing.All(ctx) {
+		g.hostLog = append(g.hostLog, in.Tag)
+		g.pending = append(g.pending, "ack:"+in.Tag)
 	}
 
-	l.mu.Lock()
-	l.calls = append(l.calls, linkCall{kind: kind, tick: tick})
-	l.mu.Unlock()
+	for cmd := range g.Add.All(ctx) {
+		id := ctx.NextID()
+		g.Scores.Set(id, scoreRow{Points: cmd.Body.Delta})
+	}
 
-	return func() { l.busy.Add(-1) }
+	for range g.Panic.All(ctx) {
+		panic("boom mid-tick")
+	}
 }
 
-func (l *recordingLink) Recovered(shard *world.World, history uint64, durable world.TickNum, poisoned []string) error {
-	defer l.enter("recovered", shard.TickNum())()
+func (g *srvGame) Snapshot(w io.Writer) error {
+	var b []byte
 
-	l.mu.Lock()
-	l.shard, l.history, l.durable = shard, history, durable
-	l.poisoned = slices.Clone(poisoned)
-	l.mu.Unlock()
+	b = msgpack.AppendArrayHeader(b, len(g.hostLog))
+	for _, s := range g.hostLog {
+		b = msgpack.AppendString(b, s)
+	}
 
-	return l.failRecovery
+	_, err := w.Write(b)
+
+	return err
 }
 
-func (l *recordingLink) Admit(dst []world.InputItem) ([]world.InputItem, []string) {
-	defer l.enter("admit", 0)()
-
-	for range l.admits {
-		l.seq++
-		dst = append(dst, world.InputItem{
-			Sender: world.HostIdentity,
-			Body:   Pulse{Value: l.seq},
-		})
+func (g *srvGame) Restore(r io.Reader) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
 	}
 
-	return dst, nil
-}
+	rd := msgpack.NewReader(raw)
 
-func (l *recordingLink) Committed(res *world.TickResult, replies []world.Reply) []world.OutboxID {
-	defer l.enter("committed", res.Tick)()
-
-	l.mu.Lock()
-	l.replies += len(replies)
-
-	if len(replies) != l.admits {
-		l.wrong++
+	n, err := rd.ReadArrayLen()
+	if err != nil {
+		return err
 	}
 
-	if l.codes == nil {
-		l.codes = make(map[world.ReplyCode]int)
-	}
+	g.hostLog = make([]string, 0, n)
+	for range n {
+		s, err := rd.ReadString()
+		if err != nil {
+			return err
+		}
 
-	for i := range replies {
-		l.codes[replies[i].Code]++
-	}
-
-	shard := l.shard
-	l.mu.Unlock()
-
-	if l.onCommitted != nil {
-		l.onCommitted(shard, res)
+		g.hostLog = append(g.hostLog, s)
 	}
 
 	return nil
 }
 
-func (l *recordingLink) Durable(through world.TickNum) {
-	defer l.enter("durable", through)()
+type fakeHostLink struct {
+	g         *srvGame
+	mu        sync.Mutex
+	events    []string
+	sentPing  bool
+	committed []string
+	durable   world.TickNum
 }
 
-func (l *recordingLink) Flush(context.Context) error {
-	defer l.enter("flush", 0)()
+func (l *fakeHostLink) Recovered(restoredTick world.TickNum) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 
-	if l.onFlush != nil {
-		l.onFlush()
-	}
+	l.events = append(l.events, "recovered")
+	_ = restoredTick
 
 	return nil
 }
 
-func (l *recordingLink) Close(context.Context) error {
-	defer l.enter("close", 0)()
+func (l *fakeHostLink) Admit(dst []world.InputItem) []world.InputItem {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 
-	if l.onClose != nil {
-		l.mu.Lock()
-		shard := l.shard
-		l.mu.Unlock()
+	if !l.sentPing {
+		l.sentPing = true
 
-		l.onClose(shard)
+		dst = append(dst, world.InputItem{Sender: world.HostIdentity, Body: hostPing{Tag: "boot-ok"}, Host: true})
 	}
+
+	return dst
+}
+
+func (l *fakeHostLink) Committed(*world.TickResult) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if len(l.g.pending) > 0 {
+		l.committed = append(l.committed, l.g.pending...)
+		l.g.pending = l.g.pending[:0]
+	}
+}
+
+func (l *fakeHostLink) Durable(through world.TickNum) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.durable = through
+	l.events = append(l.events, "durable")
+}
+
+func (l *fakeHostLink) Close(context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.events = append(l.events, "close")
 
 	return nil
 }
 
-func (l *recordingLink) snapshot() []linkCall {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	return append([]linkCall(nil), l.calls...)
-}
-
-// committed returns the last tick the link was told committed.
-func (l *recordingLink) committed() world.TickNum {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	for _, v := range slices.Backward(l.calls) {
-		if v.kind == "committed" {
-			return v.tick
-		}
-	}
-
-	return 0
-}
-
-// toldDurable returns the last watermark the link was told was durable.
-func (l *recordingLink) toldDurable() world.TickNum {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	for _, v := range slices.Backward(l.calls) {
-		if v.kind == "durable" {
-			return v.tick
-		}
-	}
-
-	return 0
-}
-
-// TestLinkCalls: a link is recovered once before anything else, then asked for inputs and told
-// the result around every tick, told of durability as it moves and at the end for everything,
-// flushed once before close, and closed once, last. Its own inputs' replies come back to it, and
-// to no other link.
-func TestLinkCalls(t *testing.T) {
+func TestServerProbesAdminDebugHostLinkAndShutdownOrder(t *testing.T) {
 	t.Parallel()
 
-	factory := game(2)
-	first, second := &recordingLink{admits: 2}, &recordingLink{admits: 0}
+	snapDir := t.TempDir()
 
-	opts := options(t, t.TempDir(), factory)
-	opts.SnapshotRate = 20
-	opts.Links = []server.Link{first, second}
+	var link *fakeHostLink
 
-	r := serve(t, opts, factory)
-
-	require.Eventually(t, func() bool { return first.committed() >= 60 }, 30*time.Second, time.Millisecond)
-	require.NoError(t, r.stop())
-
-	for name, link := range map[string]*recordingLink{"first": first, "second": second} {
-		calls := link.snapshot()
-		require.NotEmpty(t, calls, name)
-
-		assert.False(t, link.concurrent.Load(), "%s: two calls ran at once", name)
-		assert.Equal(t, "recovered", calls[0].kind, name)
-		assert.Equal(t, "flush", calls[len(calls)-2].kind, name)
-		assert.Equal(t, "close", calls[len(calls)-1].kind, name)
-		assert.Equal(t, r.host.History(), link.history, name)
-		assert.Zero(t, link.durable, "%s: a fresh snapshot directory has nothing durable yet", name)
-
-		var (
-			lastTick, lastDurable world.TickNum
-			admitted              bool
-			counts                = map[string]int{}
-		)
-
-		for i, call := range calls {
-			counts[call.kind]++
-
-			switch call.kind {
-			case "admit":
-				require.False(t, admitted, "%s: call %d: two Admits with no tick between", name, i)
-
-				admitted = true
-			case "committed":
-				require.True(t, admitted, "%s: call %d: Committed with no Admit before it", name, i)
-				require.Equal(t, lastTick+1, call.tick, "%s: call %d: ticks out of order", name, i)
-
-				admitted, lastTick = false, call.tick
-			case "durable":
-				require.Greater(t, call.tick, lastDurable, "%s: call %d: durability went back", name, i)
-				require.LessOrEqual(t, call.tick, lastTick, "%s: call %d: durable beyond what ran", name, i)
-
-				lastDurable = call.tick
-			}
-		}
-
-		assert.Equal(t, 1, counts["recovered"], name)
-		assert.Equal(t, 1, counts["flush"], name)
-		assert.Equal(t, 1, counts["close"], name)
-		assert.False(t, admitted, "%s: an Admit was never followed by its tick", name)
-		assert.GreaterOrEqual(t, lastTick, world.TickNum(60), name)
-		assert.Equal(t, lastTick, lastDurable, "%s: the last Durable must cover the last tick", name)
-		assert.Zero(t, link.wrong, "%s: a tick brought the wrong number of replies", name)
-		assert.Equal(t, link.admits*int(lastTick), link.replies, name)
-	}
-
-	assert.Equal(t, first.replies, first.codes[world.CodeOK], "an input is accepted: %v", first.codes)
-}
-
-// TestLinkThatCannotRecoverStopsTheShard: the shard does not tick when a link fails to recover,
-// and the links that did recover are closed (without Flush).
-func TestLinkThatCannotRecoverStopsTheShard(t *testing.T) {
-	t.Parallel()
-
-	factory := game(1)
-	boom := errors.New("no peers")
-	first, second, third := &recordingLink{}, &recordingLink{failRecovery: boom}, &recordingLink{}
-
-	opts := options(t, t.TempDir(), factory)
-	opts.Links = []server.Link{first, second, third}
-
-	h, err := server.New(opts, factory)
+	srv, err := server.New(
+		world.MakeFactory(newSrvGame),
+		server.WithAddr("127.0.0.1:0"),
+		server.WithAdminAddr("127.0.0.1:0"),
+		server.WithTickRate(50),
+		server.WithDevMode(true),
+		server.WithSnapshotDir(snapDir),
+		server.WithBuildStamp("test-build-1"),
+		server.WithHostLink(func(g *srvGame) server.HostLink {
+			link = &fakeHostLink{g: g}
+			return link
+		}),
+	)
 	require.NoError(t, err)
 
-	err = h.Serve(t.Context())
-	require.ErrorIs(t, err, boom)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
 
-	kinds := func(l *recordingLink) []string {
-		var out []string
-		for _, call := range l.snapshot() {
-			out = append(out, call.kind)
+	go func() { done <- srv.Serve(ctx) }()
+
+	pubBase := "http://" + srv.Addr()
+	admBase := "http://" + srv.AdminAddr()
+
+	// Wait until /readyz returns 200 on public listener.
+	require.Eventually(t, func() bool {
+		resp, reqErr := http.Get(pubBase + "/readyz")
+		if reqErr != nil {
+			return false
 		}
 
-		return out
-	}
+		_ = resp.Body.Close()
 
-	assert.Equal(t, []string{"recovered", "close"}, kinds(first))
-	assert.Equal(t, []string{"recovered"}, kinds(second))
-	assert.Empty(t, kinds(third))
-}
+		return resp.StatusCode == http.StatusOK
+	}, 2*time.Second, 10*time.Millisecond)
 
-// -------------------------------------------------------------------------------------------------
-// The snapshot directory
-// -------------------------------------------------------------------------------------------------
-
-// start boots a host on dir, ticks it a little, stops it, and returns it.
-func start(t *testing.T, dir string, edit func(*server.Options)) *server.Server {
-	t.Helper()
-
-	factory := game(2)
-	link := &recordingLink{}
-
-	opts := options(t, dir, factory)
-	opts.Links = []server.Link{link}
-
-	if edit != nil {
-		edit(&opts)
-	}
-
-	r := serve(t, opts, factory)
-
-	require.Eventually(t, func() bool { return link.committed() >= 20 }, 30*time.Second, time.Millisecond)
-	require.NoError(t, r.stop())
-
-	return r.host
-}
-
-// TestHistoryIsTheSnapshots: a snapshot directory keeps its history across starts, and a directory
-// started again from nothing is another history.
-func TestHistoryIsTheSnapshots(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-
-	first := start(t, dir, nil)
-	second := start(t, dir, nil)
-
-	require.NotZero(t, first.History())
-	assert.Equal(t, first.History(), second.History(), "two starts on one snapshot directory are one history")
-	assert.False(t, second.Recovery().Fresh)
-	assert.True(t, second.Recovery().SameSchema)
-	assert.GreaterOrEqual(t, uint64(second.Recovery().Tick), uint64(20))
-
-	// The directory is wiped, and host.json with it.
-	require.NoError(t, os.RemoveAll(dir))
-
-	third := start(t, dir, nil)
-	assert.True(t, third.Recovery().Fresh)
-	assert.NotEqual(t, first.History(), third.History(), "a wiped directory is another history")
-
-	// The snapshots are wiped and host.json is left behind: still another history.
-	entries, err := os.ReadDir(dir)
+	// /livez returns 200 on public listener; /debug/* does NOT exist on public listener.
+	resp, err := http.Get(pubBase + "/livez")
 	require.NoError(t, err)
 
-	for _, entry := range entries {
-		if entry.Name() != "host.json" {
-			require.NoError(t, os.Remove(filepath.Join(dir, entry.Name())))
-		}
-	}
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
-	fourth := start(t, dir, nil)
-	assert.True(t, fourth.Recovery().Fresh)
-	assert.NotEqual(t, third.History(), fourth.History(), "wiped snapshots start another history")
-}
-
-// TestSnapshotDirWithoutHostJSONIsRefused: a snapshot directory that has snapshots and no
-// host.json does not start. A history invented for it would be one its peers never heard of.
-func TestSnapshotDirWithoutHostJSONIsRefused(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	start(t, dir, nil)
-
-	require.NoError(t, os.Remove(filepath.Join(dir, "host.json")))
-
-	factory := game(2)
-	_, err := server.New(options(t, dir, factory), factory)
-	require.ErrorContains(t, err, "host.json")
-	require.ErrorContains(t, err, "has snapshots")
-
-	// Nothing was written for it: the refusal is the same the next time.
-	_, err = server.New(options(t, dir, factory), factory)
-	require.ErrorContains(t, err, "host.json")
-}
-
-// TestStreamEpochGrowsWithEveryStart: every start is a new stream epoch, above the last, across a
-// wipe of snapshots too as long as host.json is there to remember.
-func TestStreamEpochGrowsWithEveryStart(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-
-	first := start(t, dir, nil).StreamEpoch()
-	second := start(t, dir, nil).StreamEpoch()
-	third := start(t, dir, nil).StreamEpoch()
-
-	assert.NotZero(t, first)
-	assert.Greater(t, second, first)
-	assert.Greater(t, third, second)
-}
-
-// TestGenesisIsTheSnapshotHistorys: the genesis chosen at a snapshot directory's first start is
-// kept, a configured one is used, and a directory is not started under another genesis than its own.
-func TestGenesisIsTheSnapshotHistorys(t *testing.T) {
-	t.Parallel()
-
-	genesis := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	dir := t.TempDir()
-
-	start(t, dir, func(o *server.Options) { o.Genesis = genesis })
-	// The same genesis again, and none at all: both are the history's own.
-	start(t, dir, func(o *server.Options) { o.Genesis = genesis })
-	start(t, dir, nil)
-
-	factory := game(2)
-	opts := options(t, dir, factory)
-	opts.Genesis = genesis.Add(time.Hour)
-
-	_, err := server.New(opts, factory)
-	require.ErrorContains(t, err, "one genesis")
-
-	// With no genesis configured, the first start chooses one and the second keeps it.
-	chosen := t.TempDir()
-	start(t, chosen, nil)
-	start(t, chosen, nil)
-}
-
-// TestOneHostPerSnapshotDirectory: a second host on a directory in use does not start, and leaves
-// the first one's snapshots alone.
-func TestOneHostPerSnapshotDirectory(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	factory := game(2)
-
-	first, err := server.New(options(t, dir, factory), factory)
+	resp, err = http.Get(pubBase + "/debug/info")
 	require.NoError(t, err)
 
-	_, err = server.New(options(t, dir, factory), factory)
-	require.ErrorIs(t, err, server.ErrSnapshotDirInUse)
-	require.ErrorContains(t, err, dir)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
-	require.NoError(t, first.Close())
-
-	// Released: the directory can be taken again.
-	second, err := server.New(options(t, dir, factory), factory)
+	// /schema on admin listener returns valid schema.json.
+	resp, err = http.Get(admBase + "/schema")
 	require.NoError(t, err)
-	require.NoError(t, second.Close())
-}
+	schemaRaw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
 
-// TestBootRefusesAStaleLock: a build whose types do not match the lock it was given does not
-// start.
-func TestBootRefusesAStaleLock(t *testing.T) {
-	t.Parallel()
+	require.NoError(t, err)
+	parsedSchema, err := msgpack.ParseSchema(schemaRaw)
+	require.NoError(t, err)
+	assert.Equal(t, srv.SchemaHash(), parsedSchema.SchemaHash)
 
-	base := game(2)
-	opts := options(t, t.TempDir(), base)
+	// POST /debug/command injects Add command and returns OK reply.
+	cmdBody := bytes.NewBufferString(`{"name":"game.Add","sender":"tester","body":{"Delta":42}}`)
+	resp, err = http.Post(admBase+"/debug/command", "application/json", cmdBody)
+	require.NoError(t, err)
 
-	// The lock of a game without trouble types, for a game with them.
-	expanded := game(2, withTrouble)
+	var cmdResp map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&cmdResp))
+	_ = resp.Body.Close()
 
-	_, err := server.New(opts, expanded)
-	require.ErrorContains(t, err, "does not match its wire lock")
-}
+	assert.Equal(t, true, cmdResp["ok"])
 
-// TestBootRefusesMissingCodec: wire.BindText is strict (no reflection fallback); omitting a
-// generated codec fails boot with wire.ErrMissingCodec.
-func TestBootRefusesMissingCodec(t *testing.T) {
-	t.Parallel()
+	// GET /debug/state shows the updated SyncMap.
+	resp, err = http.Get(admBase + "/debug/state")
+	require.NoError(t, err)
 
-	factory := game(2)
-	opts := options(t, t.TempDir(), factory)
-	opts.Codecs = opts.Codecs[1:]
+	var stateResp map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&stateResp))
+	_ = resp.Body.Close()
+	syncMaps := stateResp["syncMaps"].(map[string]any)
+	assert.Len(t, syncMaps["game.Score"], 1)
 
-	_, err := server.New(opts, factory)
-	require.ErrorIs(t, err, wire.ErrMissingCodec)
-}
-
-// TestBootBindsSnapshotters: custom world.Snapshotter sections require no wire codec, bind strictly
-// via wire.WithSnapshotters, and persist across restarts with OnRestore hooks.
-func TestBootBindsSnapshotters(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-
-	var restored atomic.Int32
-
-	factory := game(1, withSnapshotter, func(c *gameConfig) {
-		c.onRestore = func(*world.RestoreContext) { restored.Add(1) }
+	// WebSocket client connects cleanly on /ws.
+	cli, err := session.Dial(t.Context(), "ws://"+srv.Addr()+"/ws", session.ClientOptions{
+		SchemaHash: srv.SchemaHash(), SchemaRevision: 1, DevPlayer: "alice",
 	})
+	require.NoError(t, err)
 
-	link := &recordingLink{}
-	opts := options(t, dir, factory)
-	opts.Links = []server.Link{link}
+	defer func() { _ = cli.Close() }()
 
-	r := serve(t, opts, factory)
-	require.Eventually(t, func() bool { return link.committed() >= 10 }, 30*time.Second, time.Millisecond)
-	require.NoError(t, r.stop())
-	assert.Zero(t, restored.Load(), "fresh boot does not run OnRestore")
+	// Clean shutdown: Durable fires BEFORE Close!
+	cancel()
+	require.NoError(t, <-done)
 
-	next := boot(t, options(t, dir, factory), factory)
-	rec := next.host.Recovery()
-	require.NoError(t, next.host.Close())
+	link.mu.Lock()
+	assert.Equal(t, []string{"ack:boot-ok"}, link.committed)
+	assert.Positive(t, link.durable)
+	assert.Equal(t, []string{"recovered", "durable", "close"}, link.events)
+	link.mu.Unlock()
 
-	assert.False(t, rec.Fresh)
-	assert.Equal(t, int32(1), restored.Load(), "restart runs OnRestore after snapshot load")
+	// Latest snapshot file exists on disk.
+	_, statErr := os.Stat(filepath.Join(snapDir, snapshot.LatestFilename))
+	require.NoError(t, statErr)
+}
+
+func TestServerMidTickPanicHaltsAndQuarantinesSnapshot(t *testing.T) {
+	t.Parallel()
+
+	snapDir := t.TempDir()
+
+	// Seed a snapshot on disk first so we can verify Quarantine renames it aside on panic.
+	wSeed, err := world.New(world.MakeFactory(newSrvGame))
+	require.NoError(t, err)
+	_, err = wSeed.Tick()
+	require.NoError(t, err)
+	seedBytes, err := snapshot.Encode(wSeed, "panic-build")
+	require.NoError(t, err)
+	require.NoError(t, snapshot.WriteAtomic(snapDir, seedBytes))
+
+	_ = wSeed.Close()
+
+	srv, err := server.New(
+		world.MakeFactory(newSrvGame),
+		server.WithAddr("127.0.0.1:0"),
+		server.WithAdminAddr("127.0.0.1:0"),
+		server.WithTickRate(50),
+		server.WithDevMode(true),
+		server.WithSnapshotDir(snapDir),
+		server.WithBuildStamp("panic-build"),
+	)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	admBase := "http://" + srv.AdminAddr()
+
+	require.Eventually(t, func() bool {
+		resp, reqErr := http.Get("http://" + srv.Addr() + "/readyz")
+		if reqErr != nil {
+			return false
+		}
+
+		_ = resp.Body.Close()
+
+		return resp.StatusCode == http.StatusOK
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Trigger panic mid-tick via /debug/command.
+	_, _ = http.Post(admBase+"/debug/command", "application/json",
+		bytes.NewBufferString(`{"name":"game.Panic","sender":"tester","body":{}}`))
+
+	serveErr := <-done
+	require.ErrorIs(t, serveErr, server.ErrHalted)
+
+	// Active snapshot was quarantined aside so restart cannot CrashLoopBackOff.
+	_, statErr := os.Stat(filepath.Join(snapDir, snapshot.LatestFilename))
+	assert.ErrorIs(t, statErr, os.ErrNotExist)
+}
+
+func TestDumpSchemaAndSnapshotRestoreRestart(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	require.NoError(t, server.DumpSchema(world.MakeFactory(newSrvGame), &buf))
+
+	parsed, err := msgpack.ParseSchema(buf.Bytes())
+	require.NoError(t, err)
+	assert.NotEmpty(t, parsed.SchemaHash)
+	assert.Len(t, parsed.Types, 3)
+
+	snapDir := t.TempDir()
+
+	// Boot 1: write state + clean shutdown persists snapshot.
+	srv1, err := server.New(
+		world.MakeFactory(newSrvGame),
+		server.WithAddr("127.0.0.1:0"),
+		server.WithAdminAddr("127.0.0.1:0"),
+		server.WithTickRate(50),
+		server.WithDevMode(true),
+		server.WithSnapshotDir(snapDir),
+		server.WithBuildStamp("build-v4"),
+	)
+	require.NoError(t, err)
+
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	done1 := make(chan error, 1)
+
+	go func() { done1 <- srv1.Serve(ctx1) }()
+
+	require.Eventually(t, func() bool {
+		resp, reqErr := http.Get("http://" + srv1.Addr() + "/readyz")
+		if reqErr != nil {
+			return false
+		}
+
+		_ = resp.Body.Close()
+
+		return resp.StatusCode == http.StatusOK
+	}, 2*time.Second, 10*time.Millisecond)
+
+	resp, err := http.Post("http://"+srv1.AdminAddr()+"/debug/command", "application/json",
+		bytes.NewBufferString(`{"name":"game.Add","sender":"tester","body":{"Delta":99}}`))
+	require.NoError(t, err)
+
+	_ = resp.Body.Close()
+
+	// Verify /metrics returns Prometheus text format.
+	mResp, err := http.Get("http://" + srv1.AdminAddr() + "/metrics")
+	require.NoError(t, err)
+	mBody, err := io.ReadAll(mResp.Body)
+	_ = mResp.Body.Close()
+
+	require.NoError(t, err)
+	assert.Contains(t, string(mBody), "world_ticks_total")
+
+	cancel1()
+	require.NoError(t, <-done1)
+
+	// Boot 2: matching build stamp restores the score row + tick counter.
+	srv2, err := server.New(
+		world.MakeFactory(newSrvGame),
+		server.WithAddr("127.0.0.1:0"),
+		server.WithAdminAddr("127.0.0.1:0"),
+		server.WithTickRate(50),
+		server.WithDevMode(true),
+		server.WithSnapshotDir(snapDir),
+		server.WithBuildStamp("build-v4"),
+	)
+	require.NoError(t, err)
+
+	defer func() { _ = srv2.World().Close() }()
+
+	g2 := srv2.World().Game().(*srvGame)
+	assert.Equal(t, 1, g2.Scores.Len())
+	assert.Positive(t, srv2.World().TickNum())
 }
