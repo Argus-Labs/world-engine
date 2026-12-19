@@ -98,7 +98,7 @@ func (s *Schema) Resolve(kind wire.Kind, name string) (string, error) {
 
 // ResolveState searches only types that GetState can actually return.
 func (s *Schema) ResolveState(name string) (string, error) {
-	return s.resolve(name, "state type", wire.KindComponent, wire.KindSingleton, wire.KindQueue, wire.KindOutbox)
+	return s.resolve(name, "state type", wire.KindTable, wire.KindVar, wire.KindTimers, wire.KindOutbox)
 }
 
 func (s *Schema) resolve(name, label string, kinds ...wire.Kind) (string, error) {

@@ -55,11 +55,11 @@ const (
 	// Only a shard of the first Cardinal (world-engine up to v0.18) reads it.
 	snapshotStorageType = "JETSTREAM"
 
-	// ShardJournalDir is where a shard on the World host keeps its journal inside the
-	// container. It is a named volume per instance (ShardJournalVolumeName), so the state
+	// ShardSnapshotDir is where a shard on the World host keeps its snapshots inside the
+	// container. It is a named volume per instance (ShardSnapshotVolumeName), so the state
 	// survives the container being recreated and reload --purge has a volume to wipe.
 	// A shard of the first Cardinal leaves it empty.
-	ShardJournalDir = "/journal"
+	ShardSnapshotDir = "/snapshots"
 )
 
 // WorldShards returns one Service per pool-expanded instance, host ports ShardHostPort(i) and
@@ -131,10 +131,10 @@ func WorldShardImageName(project, shardID string) string {
 	return fmt.Sprintf("%s-%s-shard", project, shardID)
 }
 
-// ShardJournalVolumeName is "<project>-<instance>-shard-journal", the named volume that holds
-// one instance's journal; reload --purge and purge remove it.
-func ShardJournalVolumeName(project, instanceID string) string {
-	return WorldShardContainerName(project, instanceID) + "-journal"
+// ShardSnapshotVolumeName is "<project>-<instance>-shard-snapshots", the named volume that holds
+// one instance's snapshots; reload --purge and purge remove it.
+func ShardSnapshotVolumeName(project, instanceID string) string {
+	return WorldShardContainerName(project, instanceID) + "-snapshots"
 }
 
 // WorldFromShard builds the container for the i-th shard instance in world.toml order.
@@ -164,7 +164,7 @@ func WorldFromShard(cfg *Config, shard worldtoml.Shard, i int) Service {
 		Labels:       labels,
 		PortBindings: bindings,
 		NetworkMode:  container.NetworkMode(NetworkName(project)),
-		Binds:        []string{ShardJournalVolumeName(project, shard.InstanceID) + ":" + ShardJournalDir},
+		Binds:        []string{ShardSnapshotVolumeName(project, shard.InstanceID) + ":" + ShardSnapshotDir},
 	}
 	applySourceBuild(&svc, shard.Path)
 
@@ -186,7 +186,7 @@ func applySourceBuild(out *Service, shardPath string) {
 //
 // One environment serves both runtimes, and each ignores the other's keys. A shard on the
 // World host (server.Main) reads the WORLD_* keys: it serves on WORLD_LISTEN, ":5000" unless
-// told, and keeps its state in WORLD_JOURNAL_DIR. A shard of the first Cardinal (world-engine
+// told, and keeps its state in WORLD_SNAPSHOT_DIR. A shard of the first Cardinal (world-engine
 // up to v0.18) reads the CARDINAL_* keys, always serves on WorldPort and snapshots to
 // JetStream. The settings both read are set under both prefixes. The chart does not render
 // the WORLD_* keys yet.
@@ -211,7 +211,7 @@ func buildWorldEnv(cfg *Config, shard worldtoml.Shard) []string {
 	env := []string{
 		"LOG_LEVEL=" + logLevel,
 		"WORLD_LISTEN=:" + strconv.Itoa(WorldPort),
-		"WORLD_JOURNAL_DIR=" + ShardJournalDir,
+		"WORLD_SNAPSHOT_DIR=" + ShardSnapshotDir,
 		"CARDINAL_SNAPSHOT_STORAGE_TYPE=" + snapshotStorageType,
 		"CARDINAL_MODE=" + mode,
 		"NATS_URL=" + cfg.NATSURL,

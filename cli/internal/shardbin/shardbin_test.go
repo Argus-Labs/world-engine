@@ -331,7 +331,7 @@ func TestDevFromGamePackage(t *testing.T) {
 	byID, err := shardbin.ResolveDev(child, "game")
 	require.NoError(t, err)
 	assert.Equal(t, dir, byID.Dir)
-	assert.Equal(t, filepath.Join(dir, "journal", "game"), byID.DevJournal())
+	assert.Equal(t, filepath.Join(dir, "snapshots", "game"), byID.DevSnapshots())
 
 	pkg, err := shardbin.ResolveDev(child, ".")
 	require.NoError(t, err)

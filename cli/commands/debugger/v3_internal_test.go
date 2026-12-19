@@ -89,12 +89,12 @@ func TestConnectionTargets(t *testing.T) {
 	require.ErrorContains(t, err, "world.toml")
 }
 
-// TestDebugCommandsOnAV2Shard verifies that `world pause|step|resume|reset --url` drive a World
+// TestDebugCommandsOnAV3Shard verifies that `world pause|step|resume|reset --url` drive a World
 // shard at its management listener.
-func TestDebugCommandsOnAV2Shard(t *testing.T) {
+func TestDebugCommandsOnAV3Shard(t *testing.T) {
 	t.Parallel()
 
-	shard := shardtest.Start(t, shardtest.Options{Resettable: true})
+	shard := shardtest.Start(t, shardtest.Options{})
 
 	parsed := func(args ...string) *Cmd {
 		cmd, err := parse(t, append(args, "--url", shard.ManagementURL)...)

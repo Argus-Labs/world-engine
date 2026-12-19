@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 )
@@ -22,18 +22,18 @@ import (
 // goodbyeShard plays a shard that takes the command and then ends the session, saying why, and
 // then ends the stream with a status that says the opposite.
 type goodbyeShard struct {
-	worldv2connect.UnimplementedSessionServiceHandler
+	worldv3connect.UnimplementedSessionServiceHandler
 
 	sent chan struct{}
 }
 
 func (s *goodbyeShard) Subscribe(
-	ctx context.Context, _ *connect.Request[worldv2.SubscribeRequest],
-	stream *connect.ServerStream[worldv2.ServerMessage],
+	ctx context.Context, _ *connect.Request[worldv3.SubscribeRequest],
+	stream *connect.ServerStream[worldv3.ServerMessage],
 ) error {
 	if err := stream.Send(
-		&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: &worldv2.ServerHello{
-			Status: worldv2.HelloStatus_HELLO_STATUS_OK,
+		&worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Hello{Hello: &worldv3.ServerHello{
+			Status: worldv3.HelloStatus_HELLO_STATUS_OK,
 		}}},
 	); err != nil {
 		return err
@@ -46,8 +46,8 @@ func (s *goodbyeShard) Subscribe(
 	}
 
 	if err := stream.Send(
-		&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Goodbye{Goodbye: &worldv2.Goodbye{
-			Reason:  worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED,
+		&worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Goodbye{Goodbye: &worldv3.Goodbye{
+			Reason:  worldv3.GoodbyeReason_GOODBYE_REASON_REPLACED,
 			Message: "session superseded by a newer session for this identity",
 		}}},
 	); err != nil {
@@ -58,11 +58,11 @@ func (s *goodbyeShard) Subscribe(
 }
 
 func (s *goodbyeShard) Send(
-	context.Context, *connect.Request[worldv2.SendRequest],
-) (*connect.Response[worldv2.SendResponse], error) {
+	context.Context, *connect.Request[worldv3.SendRequest],
+) (*connect.Response[worldv3.SendResponse], error) {
 	close(s.sent)
 
-	return connect.NewResponse(&worldv2.SendResponse{}), nil
+	return connect.NewResponse(&worldv3.SendResponse{}), nil
 }
 
 // TestSendToASessionTheShardEnds: a goodbye before the reply is why no reply came, whatever status
@@ -72,13 +72,13 @@ func TestSendToASessionTheShardEnds(t *testing.T) {
 
 	shard := &goodbyeShard{sent: make(chan struct{})}
 	mux := http.NewServeMux()
-	mux.Handle(worldv2connect.NewSessionServiceHandler(shard))
+	mux.Handle(worldv3connect.NewSessionServiceHandler(shard))
 
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
 	client := shardclient.New(server.URL, shardclient.Management{}) // The test drives the session service only.
-	desc := &shardclient.Description{IntrospectResponse: &worldv2.IntrospectResponse{}}
+	desc := &shardclient.Description{IntrospectResponse: &worldv3.IntrospectResponse{}}
 
 	_, err := client.Send(t.Context(), desc, "tester", 1, nil, shardclient.AsPlayer("tester"))
 	require.ErrorIs(t, err, shardclient.ErrNoReply)
@@ -90,20 +90,20 @@ func TestSendToASessionTheShardEnds(t *testing.T) {
 // polls GetState (proving Send has returned and the client is awaiting a reply),
 // and holds the stream open until ctx ends.
 type hangingShard struct {
-	worldv2connect.UnimplementedSessionServiceHandler
-	worldv2connect.UnimplementedDebugServiceHandler
+	worldv3connect.UnimplementedSessionServiceHandler
+	worldv3connect.UnimplementedDebugServiceHandler
 
 	awaitOnce sync.Once
 	inAwait   chan struct{}
 }
 
 func (s *hangingShard) Subscribe(
-	ctx context.Context, _ *connect.Request[worldv2.SubscribeRequest],
-	stream *connect.ServerStream[worldv2.ServerMessage],
+	ctx context.Context, _ *connect.Request[worldv3.SubscribeRequest],
+	stream *connect.ServerStream[worldv3.ServerMessage],
 ) error {
 	if err := stream.Send(
-		&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: &worldv2.ServerHello{
-			Status: worldv2.HelloStatus_HELLO_STATUS_OK,
+		&worldv3.ServerMessage{Kind: &worldv3.ServerMessage_Hello{Hello: &worldv3.ServerHello{
+			Status: worldv3.HelloStatus_HELLO_STATUS_OK,
 		}}},
 	); err != nil {
 		return err
@@ -115,19 +115,19 @@ func (s *hangingShard) Subscribe(
 }
 
 func (s *hangingShard) Send(
-	context.Context, *connect.Request[worldv2.SendRequest],
-) (*connect.Response[worldv2.SendResponse], error) {
-	return connect.NewResponse(&worldv2.SendResponse{}), nil
+	context.Context, *connect.Request[worldv3.SendRequest],
+) (*connect.Response[worldv3.SendResponse], error) {
+	return connect.NewResponse(&worldv3.SendResponse{}), nil
 }
 
 func (s *hangingShard) GetState(
-	context.Context, *connect.Request[worldv2.GetStateRequest],
-) (*connect.Response[worldv2.GetStateResponse], error) {
+	context.Context, *connect.Request[worldv3.GetStateRequest],
+) (*connect.Response[worldv3.GetStateResponse], error) {
 	if s.inAwait != nil {
 		s.awaitOnce.Do(func() { close(s.inAwait) })
 	}
 
-	return connect.NewResponse(&worldv2.GetStateResponse{IsPaused: false}), nil
+	return connect.NewResponse(&worldv3.GetStateResponse{IsPaused: false}), nil
 }
 
 // TestSendCanceledWhileAwaitingReply verifies caller cancellation while awaiting
@@ -137,14 +137,14 @@ func TestSendCanceledWhileAwaitingReply(t *testing.T) {
 
 	shard := &hangingShard{inAwait: make(chan struct{})}
 	mux := http.NewServeMux()
-	mux.Handle(worldv2connect.NewSessionServiceHandler(shard))
-	mux.Handle(worldv2connect.NewDebugServiceHandler(shard))
+	mux.Handle(worldv3connect.NewSessionServiceHandler(shard))
+	mux.Handle(worldv3connect.NewDebugServiceHandler(shard))
 
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
 	client := shardclient.New(server.URL, shardclient.Management{URL: server.URL})
-	desc := &shardclient.Description{IntrospectResponse: &worldv2.IntrospectResponse{}}
+	desc := &shardclient.Description{IntrospectResponse: &worldv3.IntrospectResponse{}}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -194,14 +194,14 @@ func TestSendDeadlineExceededHasClearMessage(t *testing.T) {
 
 	shard := &hangingShard{inAwait: make(chan struct{})}
 	mux := http.NewServeMux()
-	mux.Handle(worldv2connect.NewSessionServiceHandler(shard))
-	mux.Handle(worldv2connect.NewDebugServiceHandler(shard))
+	mux.Handle(worldv3connect.NewSessionServiceHandler(shard))
+	mux.Handle(worldv3connect.NewDebugServiceHandler(shard))
 
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
 	client := shardclient.New(server.URL, shardclient.Management{URL: server.URL})
-	desc := &shardclient.Description{IntrospectResponse: &worldv2.IntrospectResponse{}}
+	desc := &shardclient.Description{IntrospectResponse: &worldv3.IntrospectResponse{}}
 
 	ctx := newTriggeredDeadlineContext()
 	testDone := t.Context().Done()

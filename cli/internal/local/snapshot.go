@@ -20,7 +20,7 @@ func snapshotBucket(project, instanceID string) string {
 // purgeSnapshot deletes a legacy JetStream bucket if present. A shard of the first Cardinal
 // (world-engine up to v0.18) snapshots into the bucket "<project>_<instance>_snapshot", named
 // by that release's pkg/cardinal/snapshot/storage_jetstream.go. A shard on the World host
-// keeps a journal on disk instead and has no bucket. Callers stop the shard before wiping.
+// keeps snapshots on disk instead and has no bucket. Callers stop the shard before wiping.
 func purgeSnapshot(ctx context.Context, natsURL, project, instanceID string) error {
 	if project == "" || instanceID == "" {
 		return errors.New("PurgeShard: project and instanceID are required")

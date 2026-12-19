@@ -30,7 +30,7 @@ func TestWatchFiles(t *testing.T) {
 	require.Len(t, before.game, len(inputs))
 
 	for _, file := range []string{
-		".git/main.go", "vendor/io/io.go", "node_modules/go/main.go", "client/game.go", "journal/data.go",
+		".git/main.go", "vendor/io/io.go", "node_modules/go/main.go", "client/game.go", "snapshots/data.go",
 		"server/game/wire.gen.go", "server/game/game.proto", "server/game/types_test.go", "server/.types.go",
 	} {
 		write(file)

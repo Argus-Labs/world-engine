@@ -407,7 +407,7 @@ func TestWriteAgentSkillsWritesBothLocationsAndKeepsExisting(t *testing.T) {
 	}
 
 	// The skill covers both halves of the loop: the game on Docker, and the generated files.
-	for _, want := range []string{"name: world-local-dev", "world start", "world gen", "world replay"} {
+	for _, want := range []string{"name: world-local-dev", "world start", "world gen", "world check"} {
 		if !strings.Contains(string(agents), want) {
 			t.Fatalf("skill content missing: %q", want)
 		}

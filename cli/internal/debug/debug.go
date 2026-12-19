@@ -9,14 +9,14 @@ import (
 
 	"connectrpc.com/connect"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 )
 
 // resetTicks is how many ticks a reset takes on a World shard: the tick that takes the request
-// wipes the run, and the next runs the Init systems.
+// wipes the run, and the next runs Init.
 const resetTicks = 2
 
 // Result includes the exact tick when the operation returned one, including tick zero.
@@ -29,15 +29,15 @@ type Result struct {
 // Action applies one debug operation to an instance.
 type Action func(
 	ctx context.Context,
-	client worldv2connect.DebugServiceClient,
+	client worldv3connect.DebugServiceClient,
 	instanceID string,
 ) (Result, error)
 
 // Pause stops an instance from ticking.
 func Pause(
-	ctx context.Context, client worldv2connect.DebugServiceClient, instanceID string,
+	ctx context.Context, client worldv3connect.DebugServiceClient, instanceID string,
 ) (Result, error) {
-	resp, err := client.Pause(ctx, connect.NewRequest(&worldv2.PauseRequest{}))
+	resp, err := client.Pause(ctx, connect.NewRequest(&worldv3.PauseRequest{}))
 	if err != nil {
 		return Result{}, explainNotServed(err, instanceID)
 	}
@@ -49,9 +49,9 @@ func Pause(
 
 // Resume starts a paused instance ticking again.
 func Resume(
-	ctx context.Context, client worldv2connect.DebugServiceClient, instanceID string,
+	ctx context.Context, client worldv3connect.DebugServiceClient, instanceID string,
 ) (Result, error) {
-	if _, err := client.Resume(ctx, connect.NewRequest(&worldv2.ResumeRequest{})); err != nil {
+	if _, err := client.Resume(ctx, connect.NewRequest(&worldv3.ResumeRequest{})); err != nil {
 		return Result{}, explainNotServed(err, instanceID)
 	}
 
@@ -60,18 +60,18 @@ func Resume(
 
 // Step advances an instance by one tick, pausing it first if necessary.
 func Step(
-	ctx context.Context, client worldv2connect.DebugServiceClient, instanceID string,
+	ctx context.Context, client worldv3connect.DebugServiceClient, instanceID string,
 ) (Result, error) {
 	return StepTicks(1)(ctx, client, instanceID)
 }
 
 // StepTicks advances a paused shard, pausing it first if necessary.
 func StepTicks(ticks uint32) Action {
-	return func(ctx context.Context, client worldv2connect.DebugServiceClient, instanceID string) (Result, error) {
+	return func(ctx context.Context, client worldv3connect.DebugServiceClient, instanceID string) (Result, error) {
 		var tick uint64
 
 		paused, err := runWithAutoPause(ctx, client, instanceID, func() error {
-			res, err := client.Step(ctx, connect.NewRequest(&worldv2.StepRequest{Ticks: max(ticks, 1)}))
+			res, err := client.Step(ctx, connect.NewRequest(&worldv3.StepRequest{Ticks: max(ticks, 1)}))
 			if err != nil {
 				return explainNotServed(err, instanceID)
 			}
@@ -110,12 +110,10 @@ func StepTicks(ticks uint32) Action {
 
 // Reset clears an instance, pausing it first if necessary.
 //
-// A World shard takes a reset as an input of its next tick, whether it is paused or not: that tick
-// wipes the run and the one after it runs the Init systems. So the shard must be paused and is
-// stepped through both ticks. The game's manifest must include the host's debug module; without it
-// the shard answers "unimplemented".
+// A World shard requests a reset for its next tick: that tick wipes the run and the one after it
+// runs the game's Init. So the shard must be paused and is stepped through both ticks.
 func Reset(
-	ctx context.Context, client worldv2connect.DebugServiceClient, instanceID string,
+	ctx context.Context, client worldv3connect.DebugServiceClient, instanceID string,
 ) (Result, error) {
 	autoPaused, err := runWithAutoPause(ctx, client, instanceID, func() error {
 		return resetPaused(ctx, client, instanceID)
@@ -137,7 +135,7 @@ func Reset(
 	return Result{Message: fmt.Sprintf("Reset instance %q", instanceID)}, nil
 }
 
-func resetPaused(ctx context.Context, client worldv2connect.DebugServiceClient, instanceID string) error {
+func resetPaused(ctx context.Context, client worldv3connect.DebugServiceClient, instanceID string) error {
 	_, paused, err := shardclient.DebugStatus(ctx, client)
 	if err != nil {
 		return explainNotServed(err, instanceID)
@@ -147,17 +145,11 @@ func resetPaused(ctx context.Context, client worldv2connect.DebugServiceClient, 
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("the shard is not paused"))
 	}
 
-	if _, err := client.Reset(ctx, connect.NewRequest(&worldv2.ResetRequest{})); err != nil {
-		if connect.CodeOf(err) == connect.CodeUnimplemented {
-			return connect.NewError(connect.CodeUnimplemented, fmt.Errorf(
-				"a reset needs server.DebugModule() among the game's modules, and an entry for it in "+
-					"world.lock (world gen): %w", err))
-		}
-
+	if _, err := client.Reset(ctx, connect.NewRequest(&worldv3.ResetRequest{})); err != nil {
 		return err
 	}
 
-	if _, err := client.Step(ctx, connect.NewRequest(&worldv2.StepRequest{Ticks: resetTicks})); err != nil {
+	if _, err := client.Step(ctx, connect.NewRequest(&worldv3.StepRequest{Ticks: resetTicks})); err != nil {
 		return connect.NewError(connect.CodeOf(err),
 			fmt.Errorf("the reset was requested, but the ticks that carry it out did not run: %w", err))
 	}
@@ -169,7 +161,7 @@ func resetPaused(ctx context.Context, client worldv2connect.DebugServiceClient, 
 // pausing the instance first.
 func runWithAutoPause(
 	ctx context.Context,
-	client worldv2connect.DebugServiceClient,
+	client worldv3connect.DebugServiceClient,
 	instanceID string,
 	action func() error,
 ) (bool, error) {
@@ -182,7 +174,7 @@ func runWithAutoPause(
 		return false, err
 	}
 
-	if _, err := client.Pause(ctx, connect.NewRequest(&worldv2.PauseRequest{})); err != nil {
+	if _, err := client.Pause(ctx, connect.NewRequest(&worldv3.PauseRequest{})); err != nil {
 		return false, fmt.Errorf("pause instance %q first: %w", instanceID, err)
 	}
 

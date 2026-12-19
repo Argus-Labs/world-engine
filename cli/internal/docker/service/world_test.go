@@ -200,13 +200,13 @@ func TestWorldFromShardUsesLogicalIDForImageAndInstanceIDForContainer(t *testing
 	if !slices.Contains(svc.Env, "WORLD_SHARD_ID=game-2") {
 		t.Fatalf("expected WORLD_SHARD_ID to use instance ID, got %#v", svc.Env)
 	}
-	// Every instance of a pool keeps a journal of its own, where the env says it is.
-	if !slices.Equal(svc.Binds, []string{"world-game-2-shard-journal:/journal"}) {
-		t.Fatalf("expected the instance's journal volume at /journal, got %#v", svc.Binds)
+	// Every instance of a pool keeps snapshots of its own, where the env says they are.
+	if !slices.Equal(svc.Binds, []string{"world-game-2-shard-snapshots:/snapshots"}) {
+		t.Fatalf("expected the instance's snapshots volume at /snapshots, got %#v", svc.Binds)
 	}
 
-	if !slices.Contains(svc.Env, "WORLD_JOURNAL_DIR=/journal") {
-		t.Fatalf("expected WORLD_JOURNAL_DIR to be the volume's mount point, got %#v", svc.Env)
+	if !slices.Contains(svc.Env, "WORLD_SNAPSHOT_DIR=/snapshots") {
+		t.Fatalf("expected WORLD_SNAPSHOT_DIR to be the volume's mount point, got %#v", svc.Env)
 	}
 	// World shards build from source through the shared applySourceBuild;
 	// lock the build fields so the byte-identity refactor stays honest.
@@ -266,7 +266,7 @@ func TestBuildWorldEnvContract(t *testing.T) {
 	want := map[string]string{
 		"LOG_LEVEL":                      "info",
 		"WORLD_LISTEN":                   ":8080",
-		"WORLD_JOURNAL_DIR":              "/journal",
+		"WORLD_SNAPSHOT_DIR":             "/snapshots",
 		"CARDINAL_SNAPSHOT_STORAGE_TYPE": "JETSTREAM",
 		"CARDINAL_MODE":                  "LEADER",
 		"NATS_URL":                       "nats://example-nats:4222",

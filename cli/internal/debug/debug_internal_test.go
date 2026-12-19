@@ -9,14 +9,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 )
 
 // fakeDebugClient records calls and can fail the first non-pause one with the
 // code a running shard returns.
 type fakeDebugClient struct {
-	worldv2connect.DebugServiceClient
+	worldv3connect.DebugServiceClient
 
 	calls            []string
 	pauseErr         error
@@ -30,8 +30,8 @@ type fakeDebugClient struct {
 }
 
 func (f *fakeDebugClient) Pause(
-	_ context.Context, _ *connect.Request[worldv2.PauseRequest],
-) (*connect.Response[worldv2.PauseResponse], error) {
+	_ context.Context, _ *connect.Request[worldv3.PauseRequest],
+) (*connect.Response[worldv3.PauseResponse], error) {
 	f.calls = append(f.calls, "pause")
 	if f.pauseErr != nil {
 		return nil, f.pauseErr
@@ -39,12 +39,12 @@ func (f *fakeDebugClient) Pause(
 
 	f.paused = true
 
-	return connect.NewResponse(&worldv2.PauseResponse{TickHeight: 7}), nil
+	return connect.NewResponse(&worldv3.PauseResponse{TickHeight: 7}), nil
 }
 
 func (f *fakeDebugClient) Resume(
-	_ context.Context, _ *connect.Request[worldv2.ResumeRequest],
-) (*connect.Response[worldv2.ResumeResponse], error) {
+	_ context.Context, _ *connect.Request[worldv3.ResumeRequest],
+) (*connect.Response[worldv3.ResumeResponse], error) {
 	f.calls = append(f.calls, "resume")
 	if f.resumeErr != nil {
 		return nil, f.resumeErr
@@ -52,12 +52,12 @@ func (f *fakeDebugClient) Resume(
 
 	f.paused = false
 
-	return connect.NewResponse(&worldv2.ResumeResponse{}), nil
+	return connect.NewResponse(&worldv3.ResumeResponse{}), nil
 }
 
 func (f *fakeDebugClient) Step(
-	_ context.Context, req *connect.Request[worldv2.StepRequest],
-) (*connect.Response[worldv2.StepResponse], error) {
+	_ context.Context, req *connect.Request[worldv3.StepRequest],
+) (*connect.Response[worldv3.StepResponse], error) {
 	f.calls = append(f.calls, "step")
 	f.lastStepTicks = req.Msg.GetTicks()
 
@@ -74,28 +74,28 @@ func (f *fakeDebugClient) Step(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("world is not paused"))
 	}
 
-	return connect.NewResponse(&worldv2.StepResponse{TickHeight: 8}), nil
+	return connect.NewResponse(&worldv3.StepResponse{TickHeight: 8}), nil
 }
 
 func (f *fakeDebugClient) Reset(
-	_ context.Context, _ *connect.Request[worldv2.ResetRequest],
-) (*connect.Response[worldv2.ResetResponse], error) {
+	_ context.Context, _ *connect.Request[worldv3.ResetRequest],
+) (*connect.Response[worldv3.ResetResponse], error) {
 	f.calls = append(f.calls, "reset")
 	if f.resetErr != nil {
 		return nil, f.resetErr
 	}
 
-	return connect.NewResponse(&worldv2.ResetResponse{}), nil
+	return connect.NewResponse(&worldv3.ResetResponse{}), nil
 }
 
 func (f *fakeDebugClient) GetState(
-	_ context.Context, _ *connect.Request[worldv2.GetStateRequest],
-) (*connect.Response[worldv2.GetStateResponse], error) {
+	_ context.Context, _ *connect.Request[worldv3.GetStateRequest],
+) (*connect.Response[worldv3.GetStateResponse], error) {
 	if f.getStateErr != nil {
 		return nil, f.getStateErr
 	}
 
-	return connect.NewResponse(&worldv2.GetStateResponse{TickHeight: 7, IsPaused: f.paused}), nil
+	return connect.NewResponse(&worldv3.GetStateResponse{TickHeight: 7, IsPaused: f.paused}), nil
 }
 
 // A running shard is paused and the step retried, and the message says so.

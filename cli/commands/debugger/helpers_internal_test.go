@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
@@ -204,7 +204,7 @@ func TestRunDebugAction(t *testing.T) {
 		)
 
 		action := func(
-			_ context.Context, _ worldv2connect.DebugServiceClient, instanceID string,
+			_ context.Context, _ worldv3connect.DebugServiceClient, instanceID string,
 		) (debug.Result, error) {
 			mu.Lock()
 
@@ -227,7 +227,7 @@ func TestRunDebugAction(t *testing.T) {
 		var calls atomic.Int32
 
 		action := func(
-			_ context.Context, _ worldv2connect.DebugServiceClient, _ string,
+			_ context.Context, _ worldv3connect.DebugServiceClient, _ string,
 		) (debug.Result, error) {
 			calls.Add(1)
 			return debug.Result{}, nil
@@ -250,7 +250,7 @@ func TestRunDebugAction(t *testing.T) {
 		)
 
 		action := func(
-			_ context.Context, _ worldv2connect.DebugServiceClient, instanceID string,
+			_ context.Context, _ worldv3connect.DebugServiceClient, instanceID string,
 		) (debug.Result, error) {
 			mu.Lock()
 
@@ -276,7 +276,7 @@ func TestRunDebugAction(t *testing.T) {
 		var calls atomic.Int32
 
 		action := func(
-			_ context.Context, _ worldv2connect.DebugServiceClient, _ string,
+			_ context.Context, _ worldv3connect.DebugServiceClient, _ string,
 		) (debug.Result, error) {
 			calls.Add(1)
 			return debug.Result{Message: "OK"}, nil

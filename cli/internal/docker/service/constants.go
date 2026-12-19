@@ -17,9 +17,6 @@ const (
 	RoleNATS    = "nats"
 	RoleDB      = "db"
 	RoleService = "service"
-	// RoleReplay marks the short-lived container in which `world replay` runs a shard's image on
-	// its journal. It serves nothing, and is removed when the replay ends.
-	RoleReplay = "replay"
 
 	// WorldImageLabel marks images built by `world`; purge --image prunes by it.
 	WorldImageLabel = "world-cli"

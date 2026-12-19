@@ -22,7 +22,7 @@ func GetAvailableTemplates() []GameTemplate {
 		{
 			Name:        "Basic Example",
 			ShortName:   "basic",
-			Description: "One shard: typed systems, commands and events, a wire lock, a journal you can replay",
+			Description: "One shard: typed tables, commands, events, a wire lock and on-disk snapshots",
 			URL:         exampleImportPrefix,
 			Subdir:      "templates/basic",
 		},
@@ -36,7 +36,7 @@ func GetAvailableTemplates() []GameTemplate {
 		{
 			Name:        "Bare Bones",
 			ShortName:   "bare",
-			Description: "One shard with an empty module: the smallest project that builds and runs",
+			Description: "One shard with a minimal game: the smallest project that builds and runs",
 			URL:         exampleImportPrefix,
 			Subdir:      "templates/bare-bone",
 		},

@@ -5,11 +5,9 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"net/http"
 	"os"
@@ -29,9 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/mod/modfile"
 
-	"github.com/argus-labs/world-engine/cli/commands/replay"
-	"github.com/argus-labs/world-engine/cli/commands/schedule"
-	"github.com/argus-labs/world-engine/cli/commands/vet"
+	"github.com/argus-labs/world-engine/world/snapshot"
+
 	"github.com/argus-labs/world-engine/cli/internal/scaffold"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
@@ -54,20 +51,19 @@ const (
 	// devLoopRelease is the World Engine release the template is scaffolded at: the tag
 	// `world create` clones, and the version the project's go.mod requires.
 	devLoopRelease = "v0.0.0"
-	// devLoopTickRate is the tick rate of the project's shard, for the run and for its replays.
+	// devLoopTickRate is the tick rate of the project's shard.
 	devLoopTickRate = 200
 	// devLoopCommandTimeout bounds one command of the dev loop. A command may build the shard,
 	// and the machine is shared.
 	devLoopCommandTimeout = 5 * time.Minute
-	// attacked is the player the logged command hits, and corrupted the player the corrupted
-	// command hits: names of one length, so the frame keeps its size.
-	attacked, corrupted = "default-3", "default-4"
+	// attacked is the player the test command hits.
+	attacked = "default-3"
 )
 
 // TestDevLoopOnAScaffoldedBasicProject walks the developer's loop on a project scaffolded
-// from the basic template: scaffold, `world gen --check`, `world vet`, `world schedule`,
-// run the shard with a file journal, drive it with `world debug` and a command, stop it,
-// `world replay` its journal, and then again after one logged input was changed.
+// from the basic template: scaffold, `world gen --check`, `world check`, run the shard with
+// on-disk snapshots, drive it with `world debug` and a command, stop it, and confirm snapshots
+// were persisted.
 //
 // It needs no network and no service: the project's go.mod replaces World Engine with this
 // repository, the Go modules come from the module cache that built this test, and the shard
@@ -84,7 +80,7 @@ func TestDevLoopOnAScaffoldedBasicProject(t *testing.T) {
 	original := readFile(t, types)
 
 	edited := strings.Replace(original, "type Health struct {\n", "type Health struct {\n\tShield int\n", 1)
-	require.NotEqual(t, original, edited, "the template's Health component was not found")
+	require.NotEqual(t, original, edited, "the template's Health table was not found")
 	require.NoError(t, os.WriteFile(types, []byte(edited), 0o600))
 
 	out, status = p.world(t, "check", "--json")
@@ -103,80 +99,22 @@ func TestDevLoopOnAScaffoldedBasicProject(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(types, []byte(original), 0o600))
 
-	// --- world vet: the template is clean, with findings set to fail the run.
-	var vetted vet.Report
+	// --- The shard runs a few hundred ticks, takes one command, and stops with snapshots on disk.
+	snapshots := filepath.Join(t.TempDir(), "snapshots")
+	commandTick, lastTick := p.runShard(t, snapshots)
 
-	out, status = p.world(t, "vet", "--enforce", "--json")
-	require.Equal(t, 0, status, "world vet --enforce:\n%s", out)
-	decodeOnly(t, out, &vetted)
-	assert.Contains(t, vetted.Packages, "mygame/server/game")
-	assert.Zero(t, vetted.Total, "findings: %v", vetted.Findings)
-
-	// --- world schedule --json: one JSON document, the schedule of the project's shard.
-	var sched schedule.Schedule
-
-	out, status = p.world(t, "schedule", "--json")
-	require.Equal(t, 0, status, "world schedule --json:\n%s", out)
-	decodeOnly(t, out, &sched)
-	assert.Equal(t, devLoopTickRate, sched.TickRate)
-	assert.Contains(t, systemNames(sched.Init), "game.SpawnDefaultPlayers")
-	assert.Contains(t, systemNames(sched.Systems), "game.AttackPlayerSystem")
-
-	// --- The shard runs a few hundred ticks, takes one command, and stops.
-	journal := filepath.Join(t.TempDir(), "journal")
-	commandTick, lastTick := p.runShard(t, journal)
-
-	// --- world replay: the journal reproduces, and the binary that wrote it verifies every tick.
-	var clean replay.Result
-
-	out, status = p.world(t, "replay", "--journal", journal, "--json")
-	require.Equal(t, 0, status, "world replay of the journal as written:\n%s", out)
-	decodeOnly(t, out, &clean)
-	require.Equal(t, replay.OutcomeOK, clean.Outcome, "the replay: %+v", clean)
-	assert.Equal(t, clean.Ticks, clean.Verified, "a tick of the shard's own binary was not verified")
-	assert.Nil(t, clean.OpenTail, "a clean stop leaves no open tail")
-	assert.Equal(t, uint64(1), clean.From, "the replay did not start at the first tick")
-	assert.GreaterOrEqual(t, clean.To, lastTick, "the replay stopped before the last tick the shard was seen at")
-	assert.Equal(t, clean.To-clean.From+1, clean.Ticks)
-	assert.GreaterOrEqual(t, clean.Ticks, uint64(300))
-	assert.Len(t, clean.Digest, 16)
-	require.True(t, clean.From <= commandTick && commandTick <= clean.To,
-		"the command ran in tick %d, outside the replayed ticks %d to %d", commandTick, clean.From, clean.To)
-
-	// A replay that could not run is not a divergence: its status is 2, and it prints no result.
-	out, status = p.world(t, "replay", "no-such-shard", "--journal", journal, "--json")
-	require.Equal(t, 2, status, "world replay of a shard the project does not have:\n%s", out)
-	assert.Empty(t, strings.TrimSpace(out))
-
-	// --- One logged input is changed: the replay names the tick it ran in.
-	corruptTheLoggedAttack(t, journal)
-
-	var broken replay.Result
-
-	out, status = p.world(t, "replay", "--journal", journal, "--json")
-	require.Equal(t, 1, status, "world replay of the journal with a changed input:\n%s", out)
-	decodeOnly(t, out, &broken)
-	require.Equal(t, replay.OutcomeDiverged, broken.Outcome)
-	require.NotNil(t, broken.Divergence)
-	assert.Equal(t, commandTick, broken.Divergence.Tick)
-	assert.NotEqual(t, broken.Divergence.Want, broken.Divergence.Got)
-	assert.Equal(t, commandTick-clean.From, broken.Ticks, "every tick before the changed input reproduces")
-
-	out, status = p.world(t, "replay", "--journal", journal)
-	require.Equal(t, 1, status, "world replay of the journal with a changed input:\n%s", out)
-	assert.Contains(t, out, fmt.Sprintf("Replay diverged at tick %d", commandTick))
-
-	t.Logf("the shard ran to tick %d and took the attack in tick %d; the replay reproduced %d ticks (%d to %d, "+
-		"digest %s); with the attack changed it diverged at tick %d after %d ticks (journal %s, replay %s)",
-		lastTick, commandTick, clean.Ticks, clean.From, clean.To, clean.Digest,
-		broken.Divergence.Tick, broken.Ticks, broken.Divergence.Want, broken.Divergence.Got)
+	ticks, err := snapshot.Ticks(snapshots)
+	require.NoError(t, err)
+	require.NotEmpty(t, ticks)
+	assert.GreaterOrEqual(t, uint64(ticks[0]), lastTick)
+	t.Logf("the shard ran to tick %d and took the attack in tick %d; latest snapshot at tick %d",
+		lastTick, commandTick, ticks[0])
 }
 
 // TestDevLoopOnAScaffoldedMultiShardProject scaffolds the multi-shard template and checks what
 // a project with two shards adds to the loop: the generated files of both shards are current
-// under the project's module name, `world vet` is clean, a shard must be named and each has its
-// schedule, the project's own tests pass, and a journal replays under the names `world start`
-// serves a shard with.
+// under the project's module name, the project's own tests pass, and a shard runs under the
+// names `world start` serves it with and writes snapshots on stop.
 //
 // The project is called "arena". The name sorts before the engine's import path, and a generated
 // file imports both and is compared byte for byte by `world gen --check`. It is also the name of
@@ -196,30 +134,6 @@ func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 	require.Equal(t, 0, code)
 	assert.JSONEq(t, `{"files":6,"changed":[]}`, generated)
 
-	// --- world vet: both shards, and the packages they share.
-	var vetted vet.Report
-
-	out, status := p.world(t, "vet", "--enforce", "--json")
-	require.Equal(t, 0, status, "world vet --enforce:\n%s", out)
-	decodeOnly(t, out, &vetted)
-	assert.Contains(t, vetted.Packages, "arena/server/game/game")
-	assert.Contains(t, vetted.Packages, "arena/server/chat/chat")
-	assert.Zero(t, vetted.Total, "findings: %v", vetted.Findings)
-
-	// --- world schedule: with two shards one must be named, and each shard takes the other's
-	// messages in a system of its own.
-	out, status = p.world(t, "schedule", "--json")
-	require.Equal(t, 2, status, "world schedule with no shard named:\n%s", out)
-
-	for shard, system := range map[string]string{"game": "game.HearChatSystem", "chat": "chat.HearGameSystem"} {
-		var sched schedule.Schedule
-
-		out, status = p.world(t, "schedule", shard, "--json")
-		require.Equal(t, 0, status, "world schedule %s --json:\n%s", shard, out)
-		decodeOnly(t, out, &sched)
-		assert.Contains(t, systemNames(sched.Systems), system)
-	}
-
 	// --- The project's own tests, which run both shards as hosts with a NATS server in the
 	// test's process.
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
@@ -231,37 +145,18 @@ func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 	tested, err := tests.CombinedOutput()
 	require.NoError(t, err, "go test ./... in the project:\n%s", tested)
 
-	// --- The game shard runs under the names `world start` gives it (by its ID, as `world replay
-	// game` builds it), with no broker to reach.
-	journal := filepath.Join(t.TempDir(), "journal")
+	// --- The game shard runs under the names `world start` gives it, with no broker to reach.
+	snapshots := filepath.Join(t.TempDir(), "snapshots")
 
 	shard := p.startShard(ctx, t,
-		"NATS_URL=nats://127.0.0.1:1", "WORLD_JOURNAL_DIR="+journal, "WORLD_DEBUG=true")
+		"NATS_URL=nats://127.0.0.1:1", "WORLD_SNAPSHOT_DIR="+snapshots, "WORLD_DEBUG=true")
 	last := waitForTick(ctx, t, shardclient.New(shard.url, shardclient.Management{URL: shard.management}), 100)
 	shard.stop(ctx, t)
 
-	// --- world replay: by the shard's ID the binary is built under world.toml's project, as it
-	// was served, and the journal reproduces, every tick verified by the binary that wrote it.
-	var clean replay.Result
-
-	out, status = p.world(t, "replay", "game", "--journal", journal, "--json")
-	require.Equal(t, 0, status, "world replay game:\n%s", out)
-	decodeOnly(t, out, &clean)
-	require.Equal(t, replay.OutcomeOK, clean.Outcome, "the replay: %+v", clean)
-	assert.Equal(t, clean.Ticks, clean.Verified, "a tick of the shard's own binary was not verified")
-	assert.GreaterOrEqual(t, clean.To, last)
-
-	// By its package the binary is built as `go run` builds it by hand, under another project:
-	// another configuration than the journal's. Its ticks replay, but none is verified, and the
-	// replay says so with its own exit status.
-	var other replay.Result
-
-	out, status = p.world(t, "replay", "./server/game", "--journal", journal, "--json")
-	require.Equal(t, 3, status, "world replay ./server/game of a journal world.toml's project wrote:\n%s", out)
-	decodeOnly(t, out, &other)
-	assert.Equal(t, replay.OutcomeUnverified, other.Outcome)
-	assert.Zero(t, other.Verified, "a tick of another configuration was verified")
-	assert.Equal(t, other.Ticks, other.Unverified)
+	ticks, err := snapshot.Ticks(snapshots)
+	require.NoError(t, err)
+	require.NotEmpty(t, ticks)
+	assert.GreaterOrEqual(t, uint64(ticks[0]), last)
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -273,7 +168,7 @@ type devProject struct {
 	// dir is the project directory.
 	dir string
 	// env is the environment of everything run in the project: the CLI, the go command and the
-	// shard. A shard's run and its replays must see one configuration.
+	// shard.
 	env []string
 }
 
@@ -412,11 +307,10 @@ func devLoopEnv() []string {
 		"GOPROXY=off",
 		"GOSUMDB=off",
 		"GOWORK=off",
-		// A snapshot every 100 ticks, all of them kept: the replay starts at the first tick and
-		// passes the snapshots, however long the machine takes to stop the shard.
+		// A snapshot every 100 ticks, retaining snapshots across the run.
 		"WORLD_TICK_RATE="+strconv.Itoa(devLoopTickRate),
 		"WORLD_SNAPSHOT_RATE=100",
-		"WORLD_SNAPSHOT_KEEP=-1",
+		"WORLD_SNAPSHOT_KEEP=10",
 		"LOG_FORMAT=json",
 		"LOG_LEVEL=info",
 	)
@@ -469,25 +363,23 @@ func (p *devProject) world(t *testing.T, args ...string) (string, int) {
 // The shard
 // -------------------------------------------------------------------------------------------------
 
-// runShard runs the project's shard with `go run`, as `world replay` builds it, with a file
-// journal in dir, and stops it after a few hundred ticks with SIGINT, as Ctrl-C does. While it
-// runs, `world debug` pauses, steps and resumes it, and a session sends one attack. It returns the
-// tick the attack ran in and the last tick the shard was seen at.
+// runShard runs the project's shard with `world dev`, with snapshots in dir, and stops it after
+// a few hundred ticks with SIGINT, as Ctrl-C does. While it runs, `world debug` pauses, steps
+// and resumes it, and a session sends one attack. It returns the tick the attack ran in and the
+// last tick the shard was seen at.
 func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
-	// The shard `world replay` replays with no shard named: the project's only one, by its ID.
-	shard := p.startShard(ctx, t, "WORLD_JOURNAL_DIR="+dir, "WORLD_DEBUG=true")
+	shard := p.startShard(ctx, t, "WORLD_SNAPSHOT_DIR="+dir, "WORLD_DEBUG=true")
 	url, management := shard.url, shard.management
 
 	require.NotEqual(t, url, management, "the shard serves its debug service where players reach it")
 
 	client := shardclient.New(url, shardclient.Management{URL: management})
 
-	// The first snapshot is behind the command, so the replay crosses one before it reaches it.
 	waitForTick(ctx, t, client, 120)
 
 	// The debugger, through the CLI: paused, the shard runs exactly the ticks it is stepped.
@@ -520,7 +412,7 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	out, status = p.world(t, "debug", "resume", "--url", management)
 	require.Equal(t, 0, status, "world debug resume:\n%s", out)
 
-	// One command of a player, which the journal logs as an input.
+	// One command of a player.
 	desc, err := client.Describe(ctx)
 	require.NoError(t, err)
 
@@ -540,7 +432,7 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 }
 
 // Isolated runs leave the project alone and report readiness even when
-// log formatting changes. Explicit journals must never become disposable.
+// log formatting changes. Explicit snapshot directories must never become disposable.
 func TestEphemeralDev(t *testing.T) {
 	p := scaffoldBasic(t)
 	temp := t.TempDir()
@@ -554,8 +446,8 @@ func TestEphemeralDev(t *testing.T) {
 	require.Equal(t, "game", s.ready.Shard)
 	require.Equal(t, devLoopTickRate, s.ready.TickRate)
 	require.Empty(t, s.ready.Management)
-	require.Equal(t, temp, filepath.Dir(s.ready.Journal))
-	require.FileExists(t, filepath.Join(s.ready.Journal, "host.json"))
+	require.Equal(t, temp, filepath.Dir(s.ready.Snapshots))
+	require.DirExists(t, s.ready.Snapshots)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url+"/readyz", nil)
 	require.NoError(t, err)
@@ -564,15 +456,15 @@ func TestEphemeralDev(t *testing.T) {
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	s.stop(ctx, t)
-	require.NoDirExists(t, s.ready.Journal)
-	require.NoDirExists(t, filepath.Join(p.dir, "journal"))
+	require.NoDirExists(t, s.ready.Snapshots)
+	require.NoDirExists(t, filepath.Join(p.dir, "snapshots"))
 
-	out, code := p.world(t, "dev", "--ephemeral", "--journal", p.dir, "--json")
+	out, code := p.world(t, "dev", "--ephemeral", "--snapshots", p.dir, "--json")
 	require.Equal(t, 2, code)
 	require.Empty(t, out)
 	require.FileExists(t, filepath.Join(p.dir, "world.toml"))
 
-	// A boot error emits no ready event and also removes the temporary journal.
+	// A boot error emits no ready event and also removes the temporary snapshot directory.
 	p.env = p.envWith("WORLD_LISTEN=not-an-address")
 	out, code = p.world(t, "dev", "--ephemeral", "--json")
 	require.NotZero(t, code)
@@ -596,8 +488,7 @@ type shardProcess struct {
 	stopped bool
 }
 
-// startShard launches the actual dev command for the game shard on ephemeral listeners. The replay
-// assertions below require both its configuration and build to match world replay.
+// startShard launches the actual dev command for the game shard on ephemeral listeners.
 func (p *devProject) startShard(ctx context.Context, t *testing.T, env ...string) *shardProcess {
 	t.Helper()
 
@@ -631,7 +522,7 @@ func (p *devProject) launchDev(t *testing.T, line chan<- string, args []string, 
 
 	t.Cleanup(func() {
 		if !s.stopped {
-			// Let world dev stop its separate go run group and release the journal.
+			// Let world dev stop its separate go run group and flush snapshots.
 			_ = s.cmd.Process.Signal(os.Interrupt)
 
 			<-s.exited
@@ -668,8 +559,7 @@ func (p *devProject) startDev(ctx context.Context, t *testing.T, args []string, 
 	return s
 }
 
-// stop stops the shard with SIGINT, as Ctrl-C does, and cleanly: it syncs its journal, takes a
-// last snapshot and frees the journal directory.
+// stop stops the shard with SIGINT, as Ctrl-C does, and cleanly: it writes a final snapshot.
 func (s *shardProcess) stop(ctx context.Context, t *testing.T) {
 	t.Helper()
 
@@ -737,7 +627,7 @@ type servedAt struct {
 	Project    string `json:"project"`
 	Shard      string `json:"shard"`
 	TickRate   int    `json:"tick_rate"`
-	Journal    string `json:"journal"`
+	Snapshots  string `json:"snapshots"`
 }
 
 type shardOutput struct {
@@ -769,76 +659,6 @@ func (o *shardOutput) String() string {
 }
 
 // -------------------------------------------------------------------------------------------------
-// The journal
-// -------------------------------------------------------------------------------------------------
-
-// corruptTheLoggedAttack changes the one attack in the journal's log into an attack on another
-// player. The frame's checksum is recomputed, so the journal reads the frame as whole: only a
-// replay can tell, by the digest of the tick the attack ran in.
-func corruptTheLoggedAttack(t *testing.T, dir string) {
-	t.Helper()
-
-	// A frame is a 4-byte length, a 4-byte CRC-32C of the payload, and the payload.
-	const header = 8
-
-	castagnoli := crc32.MakeTable(crc32.Castagnoli)
-
-	segments, err := filepath.Glob(filepath.Join(dir, "*.seg"))
-	require.NoError(t, err)
-	require.NotEmpty(t, segments, "the journal has no segment")
-
-	// Every place the log names the attacked player: the file, where the frame starts in it, and
-	// where the name starts in the frame's payload.
-	type mention struct {
-		path        string
-		frame, name int
-	}
-
-	var mentions []mention
-
-	for _, path := range segments {
-		data, err := os.ReadFile(path)
-		require.NoError(t, err)
-
-		for at := 0; at+header <= len(data); {
-			n := int(binary.LittleEndian.Uint32(data[at:]))
-			require.LessOrEqual(t, at+header+n, len(data), "a frame runs past the end of %s", path)
-
-			payload := data[at+header : at+header+n]
-			require.Equal(t, binary.LittleEndian.Uint32(data[at+4:]), crc32.Checksum(payload, castagnoli),
-				"the test does not read the journal's frames right")
-
-			for from := 0; ; {
-				i := bytes.Index(payload[from:], []byte(attacked))
-				if i < 0 {
-					break
-				}
-
-				mentions = append(mentions, mention{path: path, frame: at, name: from + i})
-				from += i + len(attacked)
-			}
-
-			at += header + n
-		}
-	}
-
-	// Nothing is written unless the log names the player once: the one input the shard took.
-	require.Len(t, mentions, 1, "the journal's log should name %s once, in the one attack", attacked)
-
-	hit := mentions[0]
-
-	data, err := os.ReadFile(hit.path)
-	require.NoError(t, err)
-
-	n := int(binary.LittleEndian.Uint32(data[hit.frame:]))
-	payload := data[hit.frame+header : hit.frame+header+n]
-
-	copy(payload[hit.name:], corrupted)
-	binary.LittleEndian.PutUint32(data[hit.frame+4:], crc32.Checksum(payload, castagnoli))
-	require.NoError(t, os.WriteFile(hit.path, data, 0o600))
-}
-
-// -------------------------------------------------------------------------------------------------
 // Helpers
 // -------------------------------------------------------------------------------------------------
 
@@ -853,15 +673,6 @@ func decodeOnly(t *testing.T, out string, into any) {
 	var more json.RawMessage
 
 	require.ErrorIs(t, dec.Decode(&more), io.EOF, "output after the JSON document:\n%s", out)
-}
-
-func systemNames(systems []schedule.System) []string {
-	names := make([]string, 0, len(systems))
-	for _, system := range systems {
-		names = append(names, system.Name)
-	}
-
-	return names
 }
 
 func readFile(t *testing.T, path string) string {
@@ -919,7 +730,7 @@ func TestCheckReleased(t *testing.T) {
 		Detail string
 	}
 	decodeOnly(t, out, &checks)
-	require.Len(t, checks, 4)
+	require.Len(t, checks, 3)
 	require.Equal(t, "build", checks[1].Name)
 	require.Equal(t, "gen", checks[0].Name)
 	require.True(t, checks[0].OK)
@@ -973,19 +784,19 @@ func TestCheckAndDevFromAnotherDirectory(t *testing.T) {
 
 	out, status := caller.world(t, "check", "-C", p.dir, "--json")
 	require.Zero(t, status, out)
-	require.Contains(t, out, `"name":"vet","ok":true`)
+	require.Contains(t, out, `"name":"test","ok":true`)
 
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
 	s := caller.startDev(ctx, t, []string{"-C", p.dir})
 	require.Equal(t, "game", s.ready.Shard)
-	require.Equal(t, filepath.Join(p.dir, "journal", "game"), s.ready.Journal)
+	require.Equal(t, filepath.Join(p.dir, "snapshots", "game"), s.ready.Snapshots)
 	s.stop(ctx, t)
-	require.NoDirExists(t, filepath.Join(caller.dir, "journal"))
+	require.NoDirExists(t, filepath.Join(caller.dir, "snapshots"))
 
-	s = caller.startDev(ctx, t, []string{"--dir", p.dir, "--journal", "alternate"})
-	require.Equal(t, filepath.Join(caller.dir, "alternate"), s.ready.Journal)
+	s = caller.startDev(ctx, t, []string{"--dir", p.dir, "--snapshots", "alternate"})
+	require.Equal(t, filepath.Join(caller.dir, "alternate"), s.ready.Snapshots)
 	s.stop(ctx, t)
 	require.NoDirExists(t, filepath.Join(p.dir, "alternate"))
 }
@@ -1016,36 +827,13 @@ func TestNestedProjectLoop(t *testing.T) {
 	require.Zero(t, code, out)
 	require.Contains(t, readFile(t, binding), "organization/mygame")
 
-	out, code = game.world(t, "vet", "--json")
-	require.Zero(t, code, out)
-
-	var report vet.Report
-	decodeOnly(t, out, &report)
-	require.Contains(t, report.Packages, "mygame/server")
-
-	out, code = game.world(t, "vet", ".", "--json")
-	require.Zero(t, code, out)
-	decodeOnly(t, out, &report)
-	require.Equal(t, []string{"mygame/server/game"}, report.Packages)
-
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
 	s := client.startDev(ctx, t, nil)
-	require.Equal(t, filepath.Join(p.dir, "journal", "game"), s.ready.Journal)
+	require.Equal(t, filepath.Join(p.dir, "snapshots", "game"), s.ready.Snapshots)
 	s.stop(ctx, t)
-
-	out, code = game.world(t, "replay", "--local", "--json")
-	require.Zero(t, code, out)
-
-	var result replay.Result
-	decodeOnly(t, out, &result)
-	require.Positive(t, result.Ticks)
-	require.Equal(t, result.Ticks, result.Verified)
-	require.NoDirExists(t, filepath.Join(client.dir, "journal"))
-
-	_, code = game.world(t, "replay", "--local", "--journal", s.ready.Journal)
-	require.Equal(t, 2, code)
+	require.NoDirExists(t, filepath.Join(client.dir, "snapshots"))
 }
 
 func TestDevWatch(t *testing.T) {
@@ -1086,7 +874,7 @@ func TestDevWatch(t *testing.T) {
 	waitFor(func() bool { return strings.Contains(s.output.String(), "Waiting for edits.") })
 	require.Contains(t, s.output.String(), "doesNotExist")
 	alive(s.ready)
-	require.FileExists(t, filepath.Join(s.ready.Journal, "host.json"))
+	require.DirExists(t, s.ready.Snapshots)
 
 	write(types, strings.Replace(source, "HP int", "HP int\n\tBonus int", 1))
 	waitFor(func() bool { return strings.Count(s.stdout.String(), "\n") >= 2 })
@@ -1097,8 +885,8 @@ func TestDevWatch(t *testing.T) {
 	var next servedAt
 	decodeOnly(t, events[1], &next)
 	require.Equal(t, "ready", next.Event)
-	require.NotEqual(t, s.ready.Journal, next.Journal)
-	require.NoDirExists(t, s.ready.Journal)
+	require.NotEqual(t, s.ready.Snapshots, next.Snapshots)
+	require.NoDirExists(t, s.ready.Snapshots)
 	require.Contains(t, readFile(t, filepath.Join(p.dir, "client/web/game.gen.ts")), "Bonus")
 	require.Contains(t, readFile(t, filepath.Join(p.dir, "client/unity/Game.g.cs")), "Bonus")
 
@@ -1122,7 +910,7 @@ func TestDevWatch(t *testing.T) {
 	alive(next)
 	s.interrupt(ctx, t)
 	require.Equal(t, 3, strings.Count(s.stdout.String(), "\n"))
-	require.NoDirExists(t, filepath.Join(p.dir, "journal"))
+	require.NoDirExists(t, filepath.Join(p.dir, "snapshots"))
 	left, err := filepath.Glob(filepath.Join(dir, "world-dev-*"))
 	require.NoError(t, err)
 	require.Empty(t, left)
@@ -1132,13 +920,13 @@ func TestDevWatchRejectsPersistentStorageAndUndeclaredPackages(t *testing.T) {
 	t.Parallel()
 	p := scaffoldBasic(t)
 
-	for _, args := range [][]string{{"--journal", "saved"}, {"./server"}} {
+	for _, args := range [][]string{{"--snapshots", "saved"}, {"./server"}} {
 		out, code := p.world(t, append([]string{"dev", "--watch", "--json"}, args...)...)
 		require.Equal(t, 2, code)
 		require.Empty(t, out)
 	}
 
-	p.env = p.envWith("WORLD_JOURNAL_DIR=saved")
+	p.env = p.envWith("WORLD_SNAPSHOT_DIR=saved")
 	out, code := p.world(t, "dev", "--watch", "--json")
 	require.Equal(t, 2, code)
 	require.Empty(t, out)
@@ -1168,7 +956,7 @@ func TestDevPrintsWorkingDebugCommand(t *testing.T) {
 	out, code := p.world(t, "inspect", "--url", url)
 	require.Zero(t, code)
 	require.Contains(t, out, "game.Health")
-	require.Contains(t, out, "game.CreatePlayerSystem")
+	require.Contains(t, out, "game.CreatePlayer")
 	require.NotContains(t, out, "world.lock")
 	out, code = p.world(t, "state", "Health", "--url", url)
 	require.Zero(t, code)

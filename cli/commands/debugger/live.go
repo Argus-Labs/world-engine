@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
@@ -150,7 +150,7 @@ func (c *StateCmd) Run(ctx context.Context) error {
 
 	state, err := client.Debug.GetState(
 		ctx,
-		connect.NewRequest(&worldv2.GetStateRequest{Types: types, OmitEntities: c.NoEntities}),
+		connect.NewRequest(&worldv3.GetStateRequest{Types: types, OmitEntities: c.NoEntities}),
 	)
 	if err != nil {
 		return fmt.Errorf("read shard state: %w", c.managementError(err))

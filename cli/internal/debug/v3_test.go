@@ -11,19 +11,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/templates/basic/server/game"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
+	"github.com/argus-labs/world-engine/cli/internal/shardtest/testgame"
 )
 
-// nicknames returns the nicknames of the players a v2 shard holds, in table order.
+// nicknames returns the nicknames of the players a v3 shard holds, in table order.
 func nicknames(t *testing.T, shard *shardtest.Shard) []string {
 	t.Helper()
 
-	res, err := shard.Management().Debug().GetState(t.Context(), connect.NewRequest(&worldv2.GetStateRequest{
+	res, err := shard.Management().Debug().GetState(t.Context(), connect.NewRequest(&worldv3.GetStateRequest{
 		Types: []string{"game.PlayerTag"}, OmitEntities: true,
 	}))
 	require.NoError(t, err)
@@ -43,9 +43,9 @@ func nicknames(t *testing.T, shard *shardtest.Shard) []string {
 	return names
 }
 
-// TestActionsOnAV2Shard verifies that the debugger's actions drive a World shard: pause, step by
+// TestActionsOnAV3Shard verifies that the debugger's actions drive a World shard: pause, step by
 // one tick and by many, resume, and auto-pausing before stepping a running shard.
-func TestActionsOnAV2Shard(t *testing.T) {
+func TestActionsOnAV3Shard(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{})
@@ -102,20 +102,20 @@ func TestActionsOnAV2Shard(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestResetOnAV2Shard verifies that a reset leaves the shard paused on the state its Init systems
-// build: what a command had added is gone.
-func TestResetOnAV2Shard(t *testing.T) {
+// TestResetOnAV3Shard verifies that a reset leaves the shard paused on the state Init builds:
+// what a command had added is gone.
+func TestResetOnAV3Shard(t *testing.T) {
 	t.Parallel()
 
-	shard := shardtest.Start(t, shardtest.Options{Resettable: true})
+	shard := shardtest.Start(t, shardtest.Options{})
 	client := shard.Management().Debug()
 
-	v2 := shard.Client()
+	v3 := shard.Client()
 
-	desc, err := v2.Describe(t.Context())
+	desc, err := v3.Describe(t.Context())
 	require.NoError(t, err)
 
-	_, reply, err := v2.SendCommand(t.Context(), desc, "tester", "CreatePlayer", []byte(`{"Nickname": "ada"}`),
+	_, reply, err := v3.SendCommand(t.Context(), desc, "tester", "CreatePlayer", []byte(`{"Nickname": "ada"}`),
 		shardclient.AsPlayer("tester"))
 	require.NoError(t, err)
 	require.True(t, reply.OK(), "%+v", reply)
@@ -128,9 +128,9 @@ func TestResetOnAV2Shard(t *testing.T) {
 	_, paused := shard.Tick()
 	assert.True(t, paused)
 
-	want := make([]string, game.DefaultPlayers)
+	want := make([]string, testgame.DefaultPlayers)
 	for i := range want {
-		want[i] = game.DefaultPlayerName(i)
+		want[i] = testgame.DefaultPlayerName(i)
 	}
 
 	assert.Equal(t, want, nicknames(t, shard))
@@ -140,18 +140,6 @@ func TestResetOnAV2Shard(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `Reset instance "game"`, msg.Message)
 	assert.Equal(t, want, nicknames(t, shard))
-}
-
-// TestResetNeedsTheDebugModule verifies that a game without the host's debug module cannot be
-// reset, and the error says what is missing.
-func TestResetNeedsTheDebugModule(t *testing.T) {
-	t.Parallel()
-
-	shard := shardtest.Start(t, shardtest.Options{})
-
-	_, err := debug.Reset(t.Context(), shard.Management().Debug(), "game")
-	require.ErrorContains(t, err, "server.DebugModule()")
-	assert.Equal(t, connect.CodeUnimplemented, connect.CodeOf(err))
 }
 
 // TestDialOfWhatServesNeitherService verifies that an endpoint serving no debug service returns

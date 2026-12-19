@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"strings"
 
-	worldvet "github.com/argus-labs/world-engine/world/vet"
 	"github.com/argus-labs/world-engine/world/wiregen"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
@@ -52,7 +51,6 @@ func (c *CheckCmd) Run(ctx context.Context) error {
 		{"gen", c.checkGeneration},
 		{"build", c.checkBuild},
 		{"test", c.checkTests},
-		{"vet", c.checkDeterminism},
 	} {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -172,22 +170,4 @@ func (c *CheckCmd) goOutput(ctx context.Context, args ...string) (string, error)
 	}
 
 	return strings.TrimSpace(string(out)), err
-}
-
-func (c *CheckCmd) checkDeterminism(ctx context.Context) (string, error) {
-	result, err := worldvet.Run(ctx, worldvet.Options{Dir: c.Dir, Enforce: true}, "./...")
-	if err != nil {
-		return "", clierr.WithExitCode(err, clierr.ExitUsage)
-	}
-
-	if err := result.Err(); err != nil {
-		var report strings.Builder
-		if writeErr := result.WriteReport(&report); writeErr != nil {
-			return "", writeErr
-		}
-
-		return strings.TrimSpace(report.String()), err
-	}
-
-	return "", nil
 }

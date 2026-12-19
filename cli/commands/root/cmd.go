@@ -9,9 +9,6 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/commands/debugger"
 	"github.com/argus-labs/world-engine/cli/commands/gen"
-	"github.com/argus-labs/world-engine/cli/commands/replay"
-	"github.com/argus-labs/world-engine/cli/commands/schedule"
-	"github.com/argus-labs/world-engine/cli/commands/vet"
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
@@ -35,13 +32,9 @@ type Cmd struct {
 	Setup SetupCmd `cmd:"" group:"Develop" help:"Create a game with optional client bindings"`
 	Dev   DevCmd   `cmd:"" group:"Develop" help:"Run one shard locally, optionally restarting on save with --watch"`
 	Gen   gen.Cmd  `cmd:"" group:"Develop" help:"Update wire locks, Go codecs, protobuf files and client bindings"`
-	Check CheckCmd `cmd:"" group:"Develop" help:"Check generation, build shards, run tests and enforce determinism rules"`
+	Check CheckCmd `cmd:"" group:"Develop" help:"Check generation, build shards and run tests"`
 
 	Live debugger.Cmd `embed:"" group:"Live (world dev by default)"`
-
-	Schedule schedule.Cmd `cmd:"" group:"Analyze" help:"Show system order and data access"`
-	Replay   replay.Cmd   `cmd:"" group:"Analyze" help:"Verify a local journal or a stopped Docker shard"`
-	Vet      vet.Cmd      `cmd:"" group:"Analyze" help:"Analyze simulation code for determinism violations"`
 
 	Start  StartCmd  `cmd:"" group:"Docker" help:"Run the whole project until interrupted"`
 	Status StatusCmd `cmd:"" group:"Docker" help:"Show shard readiness and container state"`

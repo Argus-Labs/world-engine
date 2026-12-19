@@ -146,7 +146,7 @@ func (c *DevCmd) rebuild(ctx context.Context, root string, before sources, live 
 	go func() {
 		defer close(done)
 
-		done <- c.serve(serveCtx, target, filepath.Join(dir, "journal"), binary)
+		done <- c.serve(serveCtx, target, filepath.Join(dir, "snapshots"), binary)
 	}()
 
 	return nil
@@ -257,7 +257,7 @@ func skipWatchDir(root, path, name string) bool {
 	return strings.HasPrefix(name, ".") ||
 		name == "vendor" ||
 		name == "node_modules" ||
-		name == "journal" ||
+		name == "snapshots" ||
 		name == "testdata" ||
 		path == filepath.Join(root, "client")
 }

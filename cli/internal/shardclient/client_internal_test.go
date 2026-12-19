@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 )
 
 // TestAwait_CanceledWithEndedSessionReturnsCanceled deterministically exercises
@@ -35,7 +35,7 @@ func TestAwait_CanceledWithEndedSessionReturnsCanceled(t *testing.T) {
 	close(ended)
 
 	sess := &session{
-		messages: make(chan *worldv2.ServerMessage),
+		messages: make(chan *worldv3.ServerMessage),
 		ended:    ended,
 		err:      streamErr,
 	}
@@ -61,7 +61,7 @@ func TestAwait_DeadlineExceededWrapsMessage(t *testing.T) {
 		t.Parallel()
 
 		sess := &session{
-			messages: make(chan *worldv2.ServerMessage),
+			messages: make(chan *worldv3.ServerMessage),
 			ended:    make(chan struct{}),
 		}
 

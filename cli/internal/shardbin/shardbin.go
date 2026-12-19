@@ -1,7 +1,6 @@
-// Package shardbin runs a shard's own binary from its project. A shard built on the World
-// host (server.Main) has modes beside serving: replay, schedule and version. The CLI does not link
-// the game: it runs `go run <shard package> <mode> ...` in the project and reads what the mode
-// prints, which the server package documents and keeps stable.
+// Package shardbin runs a shard's own binary from its project. The CLI does not link the game:
+// it builds or runs `go run <shard package> ...` in the project under the project's world.toml
+// environment.
 package shardbin
 
 import (
@@ -56,9 +55,9 @@ type Target struct {
 	UnknownKeys []string
 }
 
-// DevJournal is the default on-disk journal shared by dev and replay.
-func (t Target) DevJournal() string {
-	return filepath.Join(t.Dir, "journal", t.Instance)
+// DevSnapshots is the default on-disk snapshot directory for world dev.
+func (t Target) DevSnapshots() string {
+	return filepath.Join(t.Dir, "snapshots", t.Instance)
 }
 
 // Resolve finds the shard binary to run in the project at dir (empty is the current directory).
@@ -68,12 +67,11 @@ func (t Target) DevJournal() string {
 // project's only shard, and is an error in a project with several.
 //
 // `world start` serves a shard of world.toml under the project's name, the shard's instance ID
-// and the tick_rate world.toml gives it, and a game may build its modules from them (the address
+// and the tick_rate world.toml gives it, and a game may configure itself from them (the address
 // of another shard of the project, say). The target carries the three in its environment, each
-// unless the process's environment sets it already: a mode that builds the shard, replay above
-// all, must build it the way it was served. A pool named by its shard ID is its first instance.
-// A shard named as a Go package gets none of the three: it is built the way `go run` builds it
-// by hand, which is how to replay a journal that a shard run by hand wrote.
+// unless the process's environment sets it already. A pool named by its shard ID is its first
+// instance. A shard named as a Go package gets none of the three: it is built the way `go run`
+// builds it by hand.
 func Resolve(dir, shard string) (Target, error) {
 	return resolve(dir, shard, false)
 }
@@ -206,7 +204,6 @@ func PackageOf(shard worldtoml.Shard) string {
 }
 
 // BuildDev compiles a disposable playtest before stopping the previous one.
-// A persistent journal needs the exact go run build that replay uses.
 func BuildDev(ctx context.Context, t Target, dir string, stderr io.Writer) (string, error) {
 	binary := filepath.Join(dir, "game")
 	if runtime.GOOS == "windows" {
@@ -269,8 +266,7 @@ func Run(ctx context.Context, t Target, stdout, stderr io.Writer, mode string, a
 	return run(ctx, t, stdout, stderr, false, append([]string{mode}, args...)...)
 }
 
-// Persistent serving, schedule and replay must use exactly the same build. The journal
-// verifies the executable hash, including the Go command's link options.
+// run executes `go run <package> ...` in the project directory.
 func run(ctx context.Context, t Target, stdout, stderr io.Writer, serving bool, args ...string) error {
 	// #nosec G204 -- the package and arguments are selected by this project and its user.
 	cmd := exec.CommandContext(ctx, "go", append([]string{"run", t.Package}, args...)...)

@@ -217,7 +217,7 @@ func TestLocalReplacementBuildContext(t *testing.T) {
 	const mod = "module example.test/game\n\ngo 1.27.4\n\nrequire example.test/engine v0.0.0\n\nreplace example.test/engine => ../engine\n"
 	write("game/go.mod", mod)
 	write("game/main.go", "package main\nimport _ \"example.test/engine\"\nfunc main() {}\n")
-	write("game/journal/game/host.json", "local state")
+	write("game/snapshots/game/snapshot-00000000000000000001.wsnap", "local state")
 	write("engine/go.mod", "module example.test/engine\n\ngo 1.27.4\n")
 	write("engine/game.go", "package engine\n")
 	write("engine/unused/other.go", "package unused\n")
@@ -240,7 +240,7 @@ func TestLocalReplacementBuildContext(t *testing.T) {
 	assert.Contains(t, first, "vendor/modules.txt")
 	assert.Contains(t, first, "vendor/example.test/engine/game.go")
 	assert.NotContains(t, first, "vendor/example.test/engine/unused/other.go")
-	assert.NotContains(t, first, "journal/game/host.json")
+	assert.NotContains(t, first, "snapshots/game/snapshot-00000000000000000001.wsnap")
 	write("engine/change.go", "package engine\n")
 	assert.Contains(t, pack(), "vendor/example.test/engine/change.go")
 	require.NoDirExists(t, filepath.Join(game, "vendor"))

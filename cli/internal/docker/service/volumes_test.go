@@ -18,7 +18,9 @@ func TestVolumeNames(t *testing.T) {
 	}{
 		{
 			name: "shards only",
-			want: []string{"demo-nats-data", "demo-db-data", "demo-game-shard-journal", "demo-game-2-shard-journal"},
+			want: []string{
+				"demo-nats-data", "demo-db-data", "demo-game-shard-snapshots", "demo-game-2-shard-snapshots",
+			},
 		},
 		{
 			name: "image and path services with volumes, in declaration order",
@@ -27,7 +29,7 @@ func TestVolumeNames(t *testing.T) {
 				{ID: "chat", Path: "services/chat", Volume: "/data"},
 			},
 			want: []string{
-				"demo-nats-data", "demo-db-data", "demo-game-shard-journal", "demo-game-2-shard-journal",
+				"demo-nats-data", "demo-db-data", "demo-game-shard-snapshots", "demo-game-2-shard-snapshots",
 				"demo-meta-service", "demo-chat-service",
 			},
 		},
@@ -38,7 +40,7 @@ func TestVolumeNames(t *testing.T) {
 				{ID: "meta", Image: "postgres:16", Volume: "/data"},
 			},
 			want: []string{
-				"demo-nats-data", "demo-db-data", "demo-game-shard-journal", "demo-game-2-shard-journal",
+				"demo-nats-data", "demo-db-data", "demo-game-shard-snapshots", "demo-game-2-shard-snapshots",
 				"demo-meta-service",
 			},
 		},
@@ -55,7 +57,7 @@ func TestVolumeNames(t *testing.T) {
 				},
 			},
 			want: []string{
-				"demo-nats-data", "demo-db-data", "demo-game-shard-journal", "demo-game-2-shard-journal",
+				"demo-nats-data", "demo-db-data", "demo-game-shard-snapshots", "demo-game-2-shard-snapshots",
 				"demo-postgres-service",
 			},
 		},
@@ -66,7 +68,7 @@ func TestVolumeNames(t *testing.T) {
 
 			cfg := &service.Config{WorldToml: worldtoml.Config{
 				Project: "demo",
-				// A pool of two: every instance has a journal of its own.
+				// A pool of two: every instance has snapshots of its own.
 				Shards: []worldtoml.Shard{
 					{ID: "game", InstanceID: "game", Path: "shards/game"},
 					{ID: "game", InstanceID: "game-2", Path: "shards/game"},

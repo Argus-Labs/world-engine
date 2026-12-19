@@ -1,12 +1,9 @@
 package gen
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,31 +12,26 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/intershard"
-	"github.com/argus-labs/world-engine/world/journal"
 	"github.com/argus-labs/world-engine/world/server"
+	"github.com/argus-labs/world-engine/world/snapshot"
 	"github.com/argus-labs/world-engine/world/wire"
 
 	"github.com/argus-labs/world-engine/cli/commands/gen/testdata/linked"
-	"github.com/argus-labs/world-engine/cli/commands/replay"
 	"github.com/argus-labs/world-engine/cli/internal/generate"
-	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 )
 
-// linkedPkg is a game whose manifest includes session.Module and intershard.Module, with the lock
-// `world gen` wrote for it checked in. linkedMain is its shard binary.
-const (
-	linkedPkg  = "./testdata/linked"
-	linkedMain = "./cmd"
-)
+// linkedPkg is a game whose factory registers session.Signals and intershard.State, with the
+// lock `world gen` wrote for it checked in.
+const linkedPkg = "./testdata/linked"
 
 // TestLinkedLockCoversTheFrameworksModules: the checked-in lock of the linked game is the one
-// `world gen` writes for it, and it pins the types of the framework's modules the manifest
-// includes, although none of them is declared in the game's package.
+// `world gen` writes for it, and it pins the types of the framework's subsystems the factory
+// registers, although none of them is declared in the game's package.
 func TestLinkedLockCoversTheFrameworksModules(t *testing.T) {
 	t.Parallel()
 
@@ -49,31 +41,33 @@ func TestLinkedLockCoversTheFrameworksModules(t *testing.T) {
 	require.NoError(t, err)
 
 	for name, kind := range map[string]wire.Kind{
-		"linked.Beacon":        wire.KindComponent,
-		"linked.Visits":        wire.KindSingleton,
+		"linked.Beacon":        wire.KindTable,
+		"linked.Visits":        wire.KindVar,
 		"linked.Light":         wire.KindCommand,
-		"session.Connected":    wire.KindSignal,
-		"session.Disconnected": wire.KindSignal,
-		"session.Started":      wire.KindSignal,
-		"isc.Inbox":            wire.KindSingleton,
-		"isc.Arrived":          wire.KindSignal,
-		"isc.Mark":             wire.KindStruct,
+		"session.Connected":    wire.KindInput,
+		"session.Disconnected": wire.KindInput,
+		"isc.Inbox":            wire.KindVar,
+		"isc.Outbound":         wire.KindVar,
+		"isc.Arrived":          wire.KindInput,
+		"isc.Buried":           wire.KindInput,
+		"isc.Parking":          wire.KindInput,
+		"isc.Inbox.Marks":      wire.KindStruct,
 	} {
 		typ, ok := lock.Type(name)
 		require.True(t, ok, name)
 		assert.Equal(t, kind, typ.Kind, name)
 	}
 
-	// Nothing was generated into the framework: the game's Go file holds the game's codecs only.
+	// wiregen generates codecs inline for both the game's own types and foreign framework types.
 	code, err := os.ReadFile(filepath.Join(linkedPkg, "wire.gen.go"))
 	require.NoError(t, err)
 	assert.Contains(t, string(code), "// linked.Beacon\n")
-	assert.NotContains(t, string(code), "isc.Inbox")
-	assert.NotContains(t, string(code), "session.Connected")
+	assert.Contains(t, string(code), "// isc.Inbox\n")
+	assert.Contains(t, string(code), "// session.Connected\n")
 }
 
-// tinyGame is a game with one singleton and, where the two markers stand, whatever framework
-// module a test adds to its manifest.
+// tinyGame is a game with one var and, where the markers stand, whatever framework subsystem a
+// test adds to its factory.
 const tinyGame = `// Package tiny is a game a test of package gen writes and removes again.
 package tiny
 
@@ -82,78 +76,82 @@ import (
 //import
 )
 
-// Score is the game's one singleton.
+// Score is the game's one var.
 type Score struct {
 	Points uint32
 }
 
-// Modules returns the shard's manifest.
-func Modules() []world.ModuleDef {
-	return []world.ModuleDef{
-//module
-		world.Module("tiny", world.Singleton[Score](world.Public)),
+// Game holds the game's state.
+type Game struct {
+//field
+	Score world.Var[Score]
+}
+
+// New registers the game's stores.
+//
+//world:game
+func New(reg *world.Registry) *Game {
+	return &Game{
+//init
+		Score: world.NewVar[Score](reg, "tiny.Score", world.Public),
 	}
 }
+
+// Update runs one tick.
+func (g *Game) Update(*world.Context) {}
 `
 
 // TestCheckFailsWhenTheManifestGainsAFrameworkModule: a game whose lock is current stops passing
-// `world gen --check` the moment a framework module is added to its manifest, and passes again
+// `world gen --check` the moment a framework subsystem is added to its factory, and passes again
 // once the lock is generated again, with the types it had keeping their numbers.
 func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 	t.Parallel()
 
 	const (
-		intershardImport = "\t\"github.com/argus-labs/world-engine/world/intershard\"\n"
-		intershardModule = "\t\tintershard.Module(),\n"
+		intershardImport  = "\t\"github.com/argus-labs/world-engine/world/intershard\"\n"
+		intershardField   = "\tISC      *intershard.State\n"
+		intershardInit    = "\t\tISC:      intershard.NewState(reg),\n"
+		intershardProcess = "\tg.ISC.Process(ctx)\n\n"
 	)
 
 	linkedGame, err := os.ReadFile(filepath.Join(linkedPkg, "linked.go"))
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(string(linkedGame), intershardImport))
-	require.Equal(t, 1, strings.Count(string(linkedGame), intershardModule))
+	require.Equal(t, 1, strings.Count(string(linkedGame), intershardField))
+	require.Equal(t, 1, strings.Count(string(linkedGame), intershardInit))
+	require.Equal(t, 1, strings.Count(string(linkedGame), intershardProcess))
 
 	tests := []struct {
 		name string
-		// without is the game before the module joins its manifest, and with after.
+		// without is the game before the subsystem joins its factory, and with after.
 		without, with string
 		// had is in the lock before, and gained in the lock generated after.
 		had, gained []string
 	}{
 		{
-			name: "intershard.Module joins the linked game",
-			without: strings.Replace(
-				strings.Replace(string(linkedGame), intershardImport, "", 1),
-				intershardModule,
-				"",
-				1,
-			),
+			name: "intershard.State joins the linked game",
+			without: strings.NewReplacer(
+				intershardImport, "",
+				intershardField, "",
+				intershardInit, "",
+				intershardProcess, "",
+			).Replace(string(linkedGame)),
 			with:   string(linkedGame),
-			had:    []string{"component linked.Beacon = ", "signal session.Connected = "},
-			gained: []string{"singleton isc.Inbox = ", "signal isc.Arrived = ", "struct isc.Mark {"},
+			had:    []string{"public table linked.Beacon = ", "input session.Connected = "},
+			gained: []string{"var isc.Inbox = ", "input isc.Arrived = ", "struct isc.Inbox.Marks {"},
 		},
 		{
-			name:    "session.Module joins a game with no framework module",
+			name:    "session.Signals joins a game with no framework subsystem",
 			without: tinyGame,
 			with: strings.NewReplacer(
 				"//import\n", "\t\"github.com/argus-labs/world-engine/world/session\"\n",
-				"//module\n", "\t\tsession.Module(),\n",
+				"//field\n", "\tSessions session.Signals\n",
+				"//init\n", "\t\tSessions: session.NewSignals(reg),\n",
 			).Replace(tinyGame),
-			had: []string{"singleton tiny.Score = "},
+			had: []string{"public var tiny.Score = "},
 			gained: []string{
-				"signal session.Connected = ", "signal session.Disconnected = ", "signal session.Started = ",
+				"input session.Connected = ", "input session.Disconnected = ",
 			},
-		},
-		{
-			// The opt-in module that lets the debug service reset a run: its signal is logged as
-			// an input like any other.
-			name:    "server.DebugModule joins a game with no framework module",
-			without: tinyGame,
-			with: strings.NewReplacer(
-				"//import\n", "\t\"github.com/argus-labs/world-engine/world/server\"\n",
-				"//module\n", "\t\tserver.DebugModule(),\n",
-			).Replace(tinyGame),
-			had:    []string{"singleton tiny.Score = "},
-			gained: []string{"signal debug.ResetRequested = "},
 		},
 	}
 
@@ -192,14 +190,14 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 				assert.NotContains(t, before, line)
 			}
 
-			// The module joins the manifest: the lock no longer covers the shard.
+			// The subsystem joins the factory: the lock no longer covers the shard.
 			write(tt.with)
 
 			err = (&Cmd{Packages: []string{pkg}, Check: true}).Run(t.Context())
 			require.ErrorIs(t, err, generate.ErrDrift)
 			assert.Equal(t, before, lock(), "a check writes nothing")
 
-			// Generated again, the lock covers the module.
+			// Generated again, the lock covers the subsystem.
 			require.NoError(t, (&Cmd{Packages: []string{pkg}}).Run(t.Context()))
 			require.NoError(t, (&Cmd{Packages: []string{pkg}, Check: true}).Run(t.Context()))
 
@@ -224,32 +222,34 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 }
 
 // neighbour is a link that feeds the shard what an inter-shard link feeds it for every message
-// it takes from another shard: the intershard.Arrived signal, from the host. It stands in for intershard.Link,
-// which needs a message bus.
+// it takes from another shard: the intershard.Arrived input, from the host. It stands in for
+// intershard.Link, which needs a message bus.
 type neighbour struct {
 	// messages is how many messages arrive, one per tick.
 	messages uint64
 	arrived  uint64
 }
 
-func (n *neighbour) Recovered(*world.World, uint64, world.TickNum) error { return nil }
+func (n *neighbour) Recovered(*world.World, uint64, world.TickNum, []string) error { return nil }
 
-func (n *neighbour) Admit(dst []world.Input) []world.Input {
+func (n *neighbour) Admit(dst []world.InputItem) ([]world.InputItem, []string) {
 	if n.arrived == n.messages {
-		return dst
+		return dst, nil
 	}
 
 	n.arrived++
 
-	return append(dst, world.Input{
-		Sender: world.HostIdentity,
-		Body:   &intershard.Arrived{Sender: "world.lobby", History: 7, Tick: n.arrived, Seq: 1},
-	})
+	return append(dst, world.InputItem{
+		Sender:  world.HostIdentity,
+		Durable: true,
+		Body:    &intershard.Arrived{Sender: "world.lobby", History: 7, Epoch: 1, Tick: n.arrived, Seq: 1},
+	}), nil
 }
 
-func (n *neighbour) Committed(*world.TickResult, []world.Reply) {}
-func (n *neighbour) Durable(world.TickNum)                      {}
-func (n *neighbour) Close(context.Context) error                { return nil }
+func (n *neighbour) Committed(*world.TickResult, []world.Reply) []world.OutboxID { return nil }
+func (n *neighbour) Durable(world.TickNum)                                       {}
+func (n *neighbour) Flush(context.Context) error                                 { return nil }
+func (n *neighbour) Close(context.Context) error                                 { return nil }
 
 // linkedState is what the linked game holds, as the debug service shows it.
 type linkedState struct {
@@ -261,7 +261,7 @@ type linkedState struct {
 func readLinkedState(t *testing.T, shard *shardtest.Shard) linkedState {
 	t.Helper()
 
-	res, err := shard.Management().Debug().GetState(t.Context(), connect.NewRequest(&worldv2.GetStateRequest{}))
+	res, err := shard.Management().Debug().GetState(t.Context(), connect.NewRequest(&worldv3.GetStateRequest{}))
 	require.NoError(t, err)
 
 	var state linkedState
@@ -286,53 +286,51 @@ func readLinkedState(t *testing.T, shard *shardtest.Shard) linkedState {
 	return state
 }
 
-// crashRecovery boots a host on a copy of a journal directory that a running shard is writing,
-// which is what a crash would have left of it, and returns what the recovery found. It copies
-// again until the copy holds ticks past its newest snapshot, so that the recovery replays some.
-func crashRecovery(t *testing.T, dir string, opts func(string, *neighbour) shardtest.Options) journal.Recovery {
+// snapshotRecovery boots a host on a copy of a snapshot directory that a running shard is
+// writing, which is what a crash would have left of it, and returns what recovery found.
+func snapshotRecovery(t *testing.T, dir string, opts func(string, *neighbour) shardtest.Options) server.Recovery {
 	t.Helper()
 
 	for deadline := time.Now().Add(shardtest.Timeout); ; {
 		image := t.TempDir()
 
-		// A file the journal is renaming into place can vanish under the copy: copy again.
+		// A temp file the snapshot writer is renaming into place can vanish under the copy: copy again.
 		if err := os.CopyFS(image, os.DirFS(dir)); err == nil {
 			h, _ := shardtest.Boot(t, opts(image, &neighbour{}))
 
 			rec := h.Recovery()
 			require.NoError(t, h.Close())
 
-			if rec.Replayed > 0 {
+			if !rec.Fresh && rec.Snapshot > 0 {
 				return rec
 			}
 		}
 
-		require.True(t, time.Now().Before(deadline), "no copy of the journal held a tick past its newest snapshot")
+		require.True(t, time.Now().Before(deadline), "no copy of the snapshot directory held a valid snapshot")
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
-// TestLinkedShardOnTheGeneratedLock: a shard whose manifest includes session.Module and
-// intershard.Module boots through the host on the lock `world gen` wrote, runs with sessions and with
-// messages arriving from another shard, snapshots, recovers after a crash and after a clean
-// stop, and replays, every tick reproducing. The framework's types have no generated codec: the
-// lock binds them to the codecs built from reflection.
-//
-// Not parallel: the shard binary that replays reads its tick rate from the environment.
+// TestLinkedShardOnTheGeneratedLock: a shard whose factory registers session.Signals and
+// intershard.State boots through the host on the lock `world gen` wrote, runs with sessions and
+// with messages arriving from another shard, snapshots, and recovers cleanly from both a copied
+// live directory and a clean stop. Both game and framework types use generated codecs.
 func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
-	t.Setenv("WORLD_TICK_RATE", strconv.Itoa(shardtest.TickRate))
+	t.Parallel()
 
 	const messages = 25
 
 	dir := t.TempDir()
-	// The shard logs its ticks as the game's binary, which replays them at the end, so that the
-	// replay checks every tick against the outcome this process logged: logged as this test
-	// binary, another build, they would replay unverified.
-	version := shardtest.SimVersion(t, shardbin.Target{Dir: linkedPkg, Package: linkedMain})
 
 	opts := func(dir string, link *neighbour) shardtest.Options {
 		return shardtest.Options{
-			JournalDir: dir, Modules: linked.Modules(), Lock: linked.WireLock(), Codecs: linked.WireCodecs(),
-			SnapshotEvery: 40, KeepSnapshots: -1, Links: []server.Link{link}, SimVersion: version,
+			SnapshotDir:   dir,
+			Factory:       world.MakeFactory(linked.New),
+			Lock:          linked.WireLock(),
+			Codecs:        linked.WireCodecs(),
+			SnapshotRate:  40,
+			KeepSnapshots: 10,
+			Links:         []server.Link{link},
 		}
 	}
 
@@ -340,15 +338,11 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 	first := shardtest.Start(t, opts(dir, &neighbour{messages: messages}))
 	assert.True(t, first.Host.Recovery().Fresh)
 
-	for _, name := range []string{"session.Connected", "isc.Inbox", "isc.Arrived"} {
+	for _, name := range []string{"session.Connected", "isc.Inbox", "isc.Arrived", "linked.Beacon"} {
 		entry, ok := first.Host.Catalog().ByName(name)
 		require.True(t, ok, name)
-		assert.False(t, entry.Codec.Generated(), "%s is coded by reflection", name)
+		assert.True(t, entry.Codec.Generated(), "%s has a generated codec", name)
 	}
-
-	entry, ok := first.Host.Catalog().ByName("linked.Beacon")
-	require.True(t, ok)
-	assert.True(t, entry.Codec.Generated(), "the game's own types have generated codecs")
 
 	// Runs: a session, whose signals the game counts, a command, and the messages.
 	send := func(shard *shardtest.Shard, payload string) {
@@ -369,70 +363,59 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 
 	want := linkedState{
 		Visits: `{"Sessions":1}`,
-		Inbox:  `{"Marks":[{"key":"world.lobby/7","value":{"Tick":"25","Seq":1}}],"Owed":[]}`,
+		Inbox:  `{"Marks":[{"key":"world.lobby/7","value":{"Epoch":"1","Tick":"25","Seq":1}}],"Owed":[]}`,
 		Beacon: `{"Lit":true,"Switched":1}`,
 	}
 	assert.Equal(t, want, readLinkedState(t, first))
 
-	// Recovers from what a crash would leave: the ticks past the newest snapshot are run again
-	// from the log, and each is checked against the digest the log records.
-	crashed := crashRecovery(t, dir, opts)
+	// Recovers from a copy of the live snapshot directory, as after a crash.
+	crashed := snapshotRecovery(t, dir, opts)
 	assert.False(t, crashed.Fresh)
-	assert.Positive(t, crashed.Replayed)
-	assert.Zero(t, crashed.Unverified)
+	assert.True(t, crashed.SameSchema)
+	assert.Positive(t, crashed.Snapshot)
+	assert.Equal(t, crashed.Tick, crashed.Snapshot)
 	assert.Nil(t, crashed.Halt)
 
-	// A busy writer may replace a queued snapshot with a newer one. Wait for
-	// genesis and three periodic snapshots to reach disk, then advance beyond
-	// the latest one so a clean stop must write a distinct final snapshot.
+	// Wait for multiple snapshots to reach disk, then advance beyond the latest one so a clean
+	// stop writes a newer final snapshot.
+	var beforeStop []world.TickNum
+
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		files, err := filepath.Glob(filepath.Join(dir, "*.snap"))
+		ticks, err := snapshot.Ticks(dir)
 		assert.NoError(c, err)
-		assert.GreaterOrEqual(c, len(files), 4, files)
+		assert.GreaterOrEqual(c, len(ticks), 4, ticks)
+
+		beforeStop = ticks
 	}, shardtest.Timeout, 10*time.Millisecond)
 
 	current, _ := first.Tick()
 	first.WaitForTick(current + 1)
 	first.Stop()
 
-	snapshots, err := filepath.Glob(filepath.Join(dir, "*.snap"))
+	ticks, err := snapshot.Ticks(dir)
 	require.NoError(t, err)
-	assert.GreaterOrEqual(t, len(snapshots), 5, snapshots)
+	require.NotEmpty(t, ticks)
+	assert.Greater(t, ticks[0], beforeStop[0], "clean stop wrote a newer final snapshot")
 
 	// Recovers after the clean stop, from that last snapshot: the state is what it was.
 	second := shardtest.Start(t, opts(dir, &neighbour{}))
 
 	recovered := second.Host.Recovery()
 	assert.False(t, recovered.Fresh)
+	assert.True(t, recovered.SameSchema)
 	assert.GreaterOrEqual(t, uint64(recovered.Tick), at)
 	assert.Equal(t, recovered.Tick, recovered.Snapshot)
-	assert.Zero(t, recovered.Replayed)
+	assert.Nil(t, recovered.Halt)
 	assert.Equal(t, want, readLinkedState(t, second))
 
 	send(second, `{"On": false}`)
 
-	last := second.WaitForTick(uint64(recovered.Tick) + 60)
+	second.WaitForTick(uint64(recovered.Tick) + 60)
 	assert.Equal(t, linkedState{
 		Visits: `{"Sessions":2}`, Inbox: want.Inbox, Beacon: `{"Lit":false,"Switched":2}`,
 	}, readLinkedState(t, second))
 
 	second.Stop()
-
-	// Replays: `world replay` on the game's own binary reproduces and verifies every tick of both
-	// runs.
-	var out bytes.Buffer
-
-	cmd := &replay.Cmd{Dir: linkedPkg, Shard: linkedMain, Journal: dir, JSON: true}
-	require.NoError(t, cmd.Execute(t.Context(), &out), out.String())
-
-	var result replay.Result
-	require.NoError(t, json.Unmarshal(out.Bytes(), &result))
-
-	assert.Equal(t, replay.OutcomeOK, result.Outcome)
-	assert.Equal(t, uint64(1), result.From)
-	assert.GreaterOrEqual(t, result.To, last)
-	assert.Equal(t, result.To, result.Ticks, "every tick from the first reproduced")
-	assert.Equal(t, result.Ticks, result.Verified, "every tick was checked against the journal")
 }
 
 func TestProjectCheckIncludesConfiguredClients(t *testing.T) {

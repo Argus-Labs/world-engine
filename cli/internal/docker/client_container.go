@@ -268,9 +268,8 @@ func (c *Client) startContainer(ctx context.Context, svc service.Service) error 
 
 // stopGraceSeconds is how long a stop waits after SIGINT before Docker kills the container. A
 // shard's clean shutdown takes up to two of its host's shutdown bounds (15 s each by default):
-// the links, then the sessions' last frames and the journal's last snapshot. Docker's own default
-// of 10 s would kill it before the snapshot, and a shard killed that way refuses to start again
-// on a rebuilt image, which cannot recover history another build logged.
+// the links, then the sessions' last frames and the final snapshot. Docker's own default of 10 s
+// would kill it before the snapshot finishes writing.
 const stopGraceSeconds = 35
 
 // stopOptions stops a container the way a shard stops cleanly: SIGINT, then stopGraceSeconds.

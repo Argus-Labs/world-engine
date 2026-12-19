@@ -212,14 +212,14 @@ func orphanedShard(shards []worldtoml.Shard) func(docker.ContainerSummary) bool 
 	}
 }
 
-// PurgeShardState wipes one instance's state, wherever its runtime keeps it: the journal volume
+// PurgeShardState wipes one instance's state, wherever its runtime keeps it: the snapshots volume
 // of a shard on the World host, and the JetStream snapshot bucket of a shard of the first
 // Cardinal (world-engine up to v0.18). An instance has one of the two and the other is missing
 // or empty, which is fine. The instance must be undeployed: a volume in use is not removed.
 func (r *Runtime) PurgeShardState(ctx context.Context, instanceID string) error {
 	return errors.Join(
 		purgeSnapshot(ctx, NatsHostURL, r.project(), instanceID),
-		r.docker.RemoveVolumes(ctx, []string{service.ShardJournalVolumeName(r.project(), instanceID)}),
+		r.docker.RemoveVolumes(ctx, []string{service.ShardSnapshotVolumeName(r.project(), instanceID)}),
 	)
 }
 

@@ -47,8 +47,8 @@ func defaultBuildIgnores() []string {
 	return []string{
 		".git",
 		".git/**",
-		"journal",
-		"journal/**",
+		"snapshots",
+		"snapshots/**",
 		"node_modules",
 		"**/node_modules",
 		"dist",

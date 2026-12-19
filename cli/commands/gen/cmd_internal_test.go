@@ -16,9 +16,9 @@ import (
 
 // The packages the tests run the command on, relative to this directory.
 const (
-	kitchenPkg = "../../../tests/fixtures/kitchen"
-	pantryPkg  = kitchenPkg + "/pantry"
-	combatPkg  = "../../../tests/fixtures/combat"
+	kitchenPkg     = "../../../world/wiregen/testdata/kitchen"
+	pantryPkg      = kitchenPkg + "/pantry"
+	physicsGamePkg = "../../../world/wiregen/testdata/physicsgame"
 	// stalePkg has generated code that is out of date and no lock, and stays that way.
 	stalePkg = "../../../world/wiregen/testdata/stale"
 )
@@ -29,8 +29,8 @@ func TestCheckPassesOnCheckedInOutputs(t *testing.T) {
 	t.Parallel()
 
 	for name, packages := range map[string][]string{
-		"combat":  {combatPkg},
-		"kitchen": {kitchenPkg, pantryPkg},
+		"physicsgame": {physicsGamePkg},
+		"kitchen":     {kitchenPkg, pantryPkg},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -56,15 +56,18 @@ func TestCheckFailsOnDrift(t *testing.T) {
 func TestRunRefusesBadInput(t *testing.T) {
 	t.Parallel()
 
-	require.Error(t, (&Cmd{Packages: []string{combatPkg}, Check: true, Rename: []string{"nonsense"}}).Run(t.Context()))
+	require.Error(
+		t,
+		(&Cmd{Packages: []string{physicsGamePkg}, Check: true, Rename: []string{"nonsense"}}).Run(t.Context()),
+	)
 
 	// A rename note that names nothing in the lock is an error, not a silent no-op.
-	err := (&Cmd{Packages: []string{combatPkg}, Check: true, Rename: []string{"combat.Nope=combat.Other"}}).Run(
-		t.Context(),
-	)
+	err := (&Cmd{
+		Packages: []string{physicsGamePkg}, Check: true, Rename: []string{"physicsgame.Nope=physicsgame.Other"},
+	}).Run(t.Context())
 	require.Error(t, err)
 	require.NotErrorIs(t, err, generate.ErrDrift)
-	assert.ErrorContains(t, err, "combat.Nope")
+	assert.ErrorContains(t, err, "physicsgame.Nope")
 }
 
 // TestRunRefusesTheOldLockName: where a cardinal.lock sits and no world.lock, `world gen` refuses

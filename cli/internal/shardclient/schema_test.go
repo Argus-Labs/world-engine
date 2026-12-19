@@ -8,15 +8,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/templates/basic/server/game"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
+	"github.com/argus-labs/world-engine/cli/internal/shardtest/testgame"
 )
 
 // arenaLock is a lock with every shape of field a schema can hold.
-const arenaLock = `version 1
+const arenaLock = `version 3
 epoch 3
 
 command arena.Build = 1 {
@@ -55,7 +55,7 @@ command lobby.Build = 2 {
 command lobby.Leave = 3 {
 }
 
-component lobby.Seat = 4 {
+table lobby.Seat = 4 {
   Taken bool = 1
 }
 `
@@ -98,7 +98,7 @@ func TestInspectAndStateNames(t *testing.T) {
 	require.ErrorContains(t, err, "no state type")
 	require.ErrorContains(t, err, "lobby.Seat")
 
-	ambiguous, err := shardclient.ParseSchema(arenaLock + "component arena.Seat = 5 {\n}\n")
+	ambiguous, err := shardclient.ParseSchema(arenaLock + "table arena.Seat = 5 {\n}\n")
 	require.NoError(t, err)
 	_, err = ambiguous.ResolveState("Seat")
 	require.ErrorIs(t, err, shardclient.ErrUnknownType)
@@ -112,7 +112,7 @@ func TestSchemaResolve(t *testing.T) {
 	schema := arena(t)
 
 	assert.Equal(t, []string{"arena.Build", "lobby.Build", "lobby.Leave"}, schema.Names(wire.KindCommand))
-	assert.Equal(t, []string{"lobby.Seat"}, schema.Names(wire.KindComponent))
+	assert.Equal(t, []string{"lobby.Seat"}, schema.Names(wire.KindTable))
 	assert.Empty(t, schema.Names(wire.KindEvent))
 
 	name, err := schema.Resolve(wire.KindCommand, "lobby.Build")
@@ -308,37 +308,37 @@ func TestSchemaJSONSchema(t *testing.T) {
 }
 
 // TestSchemaEncodesWhatTheGamesCodecDoes: the payload built from JSON and the lock alone is,
-// byte for byte, the one the template's generated codec writes, and the codec reads it back.
+// byte for byte, the one the game's generated codec writes, and the codec reads it back.
 func TestSchemaEncodesWhatTheGamesCodecDoes(t *testing.T) {
 	t.Parallel()
 
-	schema, err := shardclient.ParseSchema(game.WireLock())
+	schema, err := shardclient.ParseSchema(testgame.WireLock())
 	require.NoError(t, err)
 
-	w, err := world.New(game.Definition())
+	w, err := world.New(world.MakeFactory(testgame.New))
 	require.NoError(t, err)
 
-	catalog, err := game.WireCatalog(w.Schema())
+	catalog, err := testgame.WireCatalog(w.Schema())
 	require.NoError(t, err)
 
-	attacks, err := wire.CodecFor[game.AttackPlayer](catalog)
+	attacks, err := wire.CodecFor[testgame.AttackPlayer](catalog)
 	require.NoError(t, err)
 
-	want := game.AttackPlayer{Target: "default-3", Damage: 30}
+	want := testgame.AttackPlayer{Target: "default-3", Damage: 30}
 
 	payload, err := schema.Encode("game.AttackPlayer", []byte(`{"Target": "default-3", "Damage": 30}`))
 	require.NoError(t, err)
 	assert.Equal(t, attacks.Append(nil, &want), payload)
 
-	var got game.AttackPlayer
+	var got testgame.AttackPlayer
 	require.NoError(t, attacks.Decode(payload, &got))
 	assert.Equal(t, want, got)
 
 	// A 64-bit field, which state shows as a string: Gravestone.DiedAt.
-	graves, err := wire.CodecFor[game.Gravestone](catalog)
+	graves, err := wire.CodecFor[testgame.Gravestone](catalog)
 	require.NoError(t, err)
 
-	stone := game.Gravestone{Nickname: "ada", DiedAt: 1 << 40}
+	stone := testgame.Gravestone{Nickname: "ada", DiedAt: 1 << 40}
 
 	payload, err = schema.Encode("game.Gravestone", []byte(`{"Nickname": "ada", "DiedAt": "1099511627776"}`))
 	require.NoError(t, err)
@@ -349,10 +349,10 @@ func TestSchemaEncodesWhatTheGamesCodecDoes(t *testing.T) {
 	assert.Equal(t, map[string]any{"Nickname": "ada", "DiedAt": uint64(1 << 40)}, decoded)
 
 	// A signed field, which the wire writes zigzag: Health.HP.
-	health, err := wire.CodecFor[game.Health](catalog)
+	health, err := wire.CodecFor[testgame.Health](catalog)
 	require.NoError(t, err)
 
-	hurt := game.Health{HP: -3}
+	hurt := testgame.Health{HP: -3}
 
 	payload, err = schema.Encode("game.Health", []byte(`{"HP": -3}`))
 	require.NoError(t, err)

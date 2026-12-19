@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 	"github.com/argus-labs/world-engine/world/wire"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
@@ -21,7 +21,7 @@ import (
 func nicknames(t *testing.T, client *shardclient.Client) []string {
 	t.Helper()
 
-	res, err := client.Debug.GetState(t.Context(), connect.NewRequest(&worldv2.GetStateRequest{
+	res, err := client.Debug.GetState(t.Context(), connect.NewRequest(&worldv3.GetStateRequest{
 		Types: []string{"game.PlayerTag"}, OmitEntities: true,
 	}))
 	require.NoError(t, err)
@@ -53,7 +53,8 @@ func TestDescribe(t *testing.T) {
 	assert.Equal(t, uint32(shardtest.TickRate), desc.GetTickRate())
 	assert.Equal(t, uint32(1), desc.GetProtocolEpoch())
 	assert.Equal(t, []string{"game.AttackPlayer", "game.CreatePlayer"}, desc.Schema.Names(wire.KindCommand))
-	assert.Len(t, desc.GetSystems(), 5)
+	assert.Len(t, desc.GetTypes(), 6)
+	assert.Positive(t, desc.GetStreamEpoch())
 
 	tick, paused, err := client.Status(t.Context())
 	require.NoError(t, err)
@@ -138,7 +139,7 @@ func TestSendCommandToAPausedShard(t *testing.T) {
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
 
-	paused, err := client.Debug.Pause(t.Context(), connect.NewRequest(&worldv2.PauseRequest{}))
+	paused, err := client.Debug.Pause(t.Context(), connect.NewRequest(&worldv3.PauseRequest{}))
 	require.NoError(t, err)
 
 	_, reply, err := client.SendCommand(t.Context(), desc, "tester", "CreatePlayer",
@@ -150,7 +151,7 @@ func TestSendCommandToAPausedShard(t *testing.T) {
 	assert.Equal(t, paused.Msg.GetTickHeight(), reply.Tick)
 	assert.NotContains(t, nicknames(t, client), "grace", "no tick has run")
 
-	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&worldv2.StepRequest{}))
+	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&worldv3.StepRequest{}))
 	require.NoError(t, err)
 	assert.Contains(t, nicknames(t, client), "grace")
 }
@@ -167,7 +168,7 @@ func TestQueuedCommandsOfAnIdentityAllRun(t *testing.T) {
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
 
-	_, err = client.Debug.Pause(t.Context(), connect.NewRequest(&worldv2.PauseRequest{}))
+	_, err = client.Debug.Pause(t.Context(), connect.NewRequest(&worldv3.PauseRequest{}))
 	require.NoError(t, err)
 
 	sent := []struct {
@@ -188,7 +189,7 @@ func TestQueuedCommandsOfAnIdentityAllRun(t *testing.T) {
 
 	assert.NotContains(t, nicknames(t, client), "ada", "no tick has run")
 
-	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&worldv2.StepRequest{}))
+	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&worldv3.StepRequest{}))
 	require.NoError(t, err)
 
 	ran := nicknames(t, client)

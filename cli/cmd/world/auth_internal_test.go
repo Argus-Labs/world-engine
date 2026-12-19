@@ -13,16 +13,39 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/goccy/go-json"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/templates/basic/server/game"
-	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/session"
-	"github.com/argus-labs/world-engine/world/sync"
-	"github.com/argus-labs/world-engine/world/wire"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 )
+
+// bearerAuth sends an Authorization: Bearer token header on Connect RPC calls.
+type bearerAuth string
+
+func (b bearerAuth) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		req.Header().Set("Authorization", "Bearer "+string(b))
+
+		return next(ctx, req)
+	}
+}
+
+func (b bearerAuth) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
+		conn := next(ctx, spec)
+		conn.RequestHeader().Set("Authorization", "Bearer "+string(b))
+
+		return conn
+	}
+}
+
+func (b bearerAuth) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return next
+}
 
 // A project with Argus enabled must deliver the signed-in player to game code
 // without any auth setup in the game or the shell.
@@ -37,51 +60,49 @@ func TestDevSignsInWithProjectAuth(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
-	shard := p.startShard(ctx, t, "WORLD_JOURNAL_DIR="+t.TempDir())
-	w, err := world.New(game.Definition())
-	require.NoError(t, err)
-	catalog, err := game.WireCatalog(w.Schema())
-	require.NoError(t, err)
+	shard := p.startShard(ctx, t, "WORLD_SNAPSHOT_DIR="+t.TempDir())
+	client := shardclient.New(shard.url, shardclient.Management{URL: shard.management})
 
-	mirror := sync.NewMirror(catalog)
-
-	httpClient, closeIdle := session.NewH2CClient()
-	defer closeIdle()
-
-	streamCtx, end := context.WithTimeout(ctx, 10*time.Second)
-	defer end()
-
-	stream, err := session.NewClient(httpClient, shard.url).Open(streamCtx, mirror.Hello(), session.Bearer(token))
+	desc, err := client.Describe(ctx)
 	require.NoError(t, err)
 
-	receive := func() {
-		t.Helper()
+	_, reply, err := client.SendCommand(
+		ctx, desc, "lee", "CreatePlayer", []byte(`{"Nickname": "lee"}`),
+		connect.WithInterceptors(bearerAuth(token)),
+	)
+	require.NoError(t, err)
+	require.True(t, reply.OK(), "reply: %+v", reply)
 
-		msg, receiveErr := stream.Receive()
-		require.NoError(t, receiveErr)
-		require.NoError(t, mirror.Apply(msg))
-	}
-	for !mirror.Ready() {
-		receive()
+	state, err := client.Debug.GetState(ctx, connect.NewRequest(&worldv3.GetStateRequest{
+		Types: []string{"game.PlayerTag"},
+	}))
+	require.NoError(t, err)
+
+	owners := make(map[uint64]string, len(state.Msg.GetEntities()))
+	for _, entity := range state.Msg.GetEntities() {
+		owners[entity.GetId()] = entity.GetOwner()
 	}
 
-	entry, ok := catalog.ByName("game.AttackPlayer")
-	require.True(t, ok)
+	var leeOwner string
 
-	attack, err := wire.CodecFor[game.AttackPlayer](catalog)
-	require.NoError(t, err)
+	for _, table := range state.Msg.GetTables() {
+		if table.GetName() != "game.PlayerTag" {
+			continue
+		}
 
-	cmd := game.AttackPlayer{Target: game.DefaultPlayerName(0), Damage: game.MaxHP}
-	require.NoError(t, stream.Send(1, entry.ID, attack.Append(nil, &cmd)))
+		for _, row := range table.GetRows() {
+			var tag struct {
+				Nickname string `json:"Nickname"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(row.GetJson()), &tag))
 
-	for len(mirror.Replies()) == 0 {
-		receive()
+			if tag.Nickname == "lee" {
+				leeOwner = owners[row.GetEntity()]
+			}
+		}
 	}
 
-	require.True(t, mirror.Replies()[0].OK())
-	require.Equal(t, []game.PlayerDeath{{Nickname: cmd.Target, Killer: world.PlayerIdentity("lee")}},
-		sync.EventsOf[game.PlayerDeath](mirror))
-	require.NoError(t, stream.Close())
+	require.Equal(t, "p:lee", leeOwner)
 	shard.stop(ctx, t)
 }
 

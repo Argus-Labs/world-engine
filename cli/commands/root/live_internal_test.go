@@ -51,10 +51,6 @@ func TestLiveCommandDefaults(t *testing.T) {
 	cli, err = parseCLI(t, "state", "Score", "--instance", "game")
 	require.NoError(t, err)
 	assert.True(t, cli.Live.State.Docker)
-
-	cli, err = parseCLI(t, "replay")
-	require.NoError(t, err)
-	assert.False(t, cli.Replay.Docker)
 }
 
 func TestLegacyDebugKeepsItsDestination(t *testing.T) {
@@ -91,7 +87,7 @@ func TestInvalidLiveOptionsFailBeforeConnecting(t *testing.T) {
 		{"state", "--docker", "--url", "http://localhost:5001"}, {"pause", "--url="},
 		{"resume", "--instance", "game", "--local"}, {"step", "--instance", "game", "--url", "http://localhost:5001"},
 		{"send", "Collect", "--player="}, {"send", "Collect", "--api="},
-		{"replay", "--local", "--docker"}, {"replay", "--docker", "--journal", "data"},
+		{"replay"}, {"schedule"}, {"vet"},
 	} {
 		_, err := parseCLI(t, args...)
 		require.Error(t, err, "accepted %q", args)

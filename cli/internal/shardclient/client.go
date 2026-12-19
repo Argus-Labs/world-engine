@@ -23,8 +23,8 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/argus-labs/world-engine/internal/playerauth"
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3/worldv3connect"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -53,7 +53,7 @@ type Client struct {
 	URL string
 	// Debug is the shard's debug service, on its management listener. A shard serves it only
 	// when it runs with WORLD_DEBUG=true.
-	Debug worldv2connect.DebugServiceClient
+	Debug worldv3connect.DebugServiceClient
 
 	// streams carries the session streams, which no timeout may cut.
 	streams *http.Client
@@ -104,10 +104,10 @@ type Management struct {
 // Debug returns a client of the debug service on the management listener. It sends the token
 // with every request, and turns the listener's refusal into an error that says which token it
 // wants.
-func (m Management) Debug() worldv2connect.DebugServiceClient {
+func (m Management) Debug() worldv3connect.DebugServiceClient {
 	url := strings.TrimRight(m.URL, "/")
 
-	return worldv2connect.NewDebugServiceClient(&http.Client{Timeout: RPCTimeout}, url,
+	return worldv3connect.NewDebugServiceClient(&http.Client{Timeout: RPCTimeout}, url,
 		connect.WithInterceptors(operator{url: url, token: m.Token}))
 }
 
@@ -164,7 +164,7 @@ func (o operator) explain(err error) error {
 
 // Description is what a shard says about itself, with the schema its lock pins.
 type Description struct {
-	*worldv2.IntrospectResponse
+	*worldv3.IntrospectResponse
 
 	Schema *Schema
 }
@@ -172,7 +172,7 @@ type Description struct {
 // Describe asks the shard to describe itself. The error is the service's own when the shard did
 // not answer: NotServed tells a shard that does not serve the service from one that failed.
 func (c *Client) Describe(ctx context.Context) (*Description, error) {
-	res, err := c.Debug.Introspect(ctx, connect.NewRequest(&worldv2.IntrospectRequest{}))
+	res, err := c.Debug.Introspect(ctx, connect.NewRequest(&worldv3.IntrospectRequest{}))
 	if err != nil {
 		return nil, err
 	}
@@ -196,9 +196,9 @@ func NotServed(err error) bool {
 
 // DebugStatus returns the last tick the shard committed and whether its tick loop is paused.
 // Any RPC error is returned unwrapped so callers can inspect its Connect error code.
-func DebugStatus(ctx context.Context, dbg worldv2connect.DebugServiceClient) (uint64, bool, error) {
+func DebugStatus(ctx context.Context, dbg worldv3connect.DebugServiceClient) (uint64, bool, error) {
 	// A type no shard registers: the answer carries the tick and nothing of the state.
-	res, err := dbg.GetState(ctx, connect.NewRequest(&worldv2.GetStateRequest{
+	res, err := dbg.GetState(ctx, connect.NewRequest(&worldv3.GetStateRequest{
 		Types: []string{"shardclient.none"}, OmitJson: true, OmitEntities: true,
 	}))
 	if err != nil {
@@ -228,13 +228,13 @@ type Reply struct {
 	// Tick is the tick that ran the command, or the tick a paused shard stands at.
 	Tick uint64
 	// Code and Message are the shard's reply.
-	Code    worldv2.ReplyCode
+	Code    worldv3.ReplyCode
 	Message string
 }
 
 // OK reports whether the command ran and its system did not reject it.
 func (r Reply) OK() bool {
-	return !r.Queued && r.Code == worldv2.ReplyCode_REPLY_CODE_OK
+	return !r.Queued && r.Code == worldv3.ReplyCode_REPLY_CODE_OK
 }
 
 // CodeName returns the reply's code as a word: "ok", "rejected", "unknown" and so on.
@@ -302,7 +302,7 @@ func (c *Client) SendCommand(
 // the shard (for AsPlayer(id), id), or "" for the one identity of a caller that names none. The
 // client is one client instance of each identity. Each session presents, in its hello, the
 // reconnect token the shard gave the identity's session before: while the shard holds that
-// sequence space, which outlives a restart of the shard when its journal kept the space, the
+// sequence space, which outlives a restart of the shard when its snapshots kept the space, the
 // command is the space's next number. Otherwise the shard starts a new space, and the command is
 // its number 1. The sends of one identity take turns.
 //
@@ -326,11 +326,11 @@ func (c *Client) Send(
 
 	defer func() { <-id.turn }()
 
-	sessions := worldv2connect.NewSessionServiceClient(c.streams, c.URL, opts...)
+	sessions := worldv3connect.NewSessionServiceClient(c.streams, c.URL, opts...)
 
 	// The session answers a goodbye as a session on Subscribe can: it reads it as why the session
 	// ended, whatever the stream does after it.
-	sess, err := subscribe(ctx, sessions, &worldv2.ClientHello{
+	sess, err := subscribe(ctx, sessions, &worldv3.ClientHello{
 		ProtocolEpoch: desc.GetProtocolEpoch(), SchemaHash: desc.GetSchemaHash(),
 		StreamEpoch: id.epoch, ReconnectToken: id.token,
 	})
@@ -354,8 +354,8 @@ func (c *Client) Send(
 	// Send returns once the shard has taken the command, which it does whether or not it ticks.
 	// The request names the session's sequence space: should another session of the identity have
 	// opened since, the shard refuses the command instead of counting it in that session's space.
-	_, err = sessions.Send(ctx, connect.NewRequest(&worldv2.SendRequest{
-		Commands:       []*worldv2.Command{{Seq: seq, TypeId: typeID, Payload: payload}},
+	_, err = sessions.Send(ctx, connect.NewRequest(&worldv3.SendRequest{
+		Commands:       []*worldv3.Command{{Seq: seq, TypeId: typeID, Payload: payload}},
 		ReconnectToken: sess.token,
 	}))
 	if err != nil {
@@ -385,7 +385,7 @@ type session struct {
 	cancel context.CancelFunc
 	// messages carries what the shard sends, in order. ended is closed after the last, and err
 	// is then why the stream ended, nil for a clean end.
-	messages chan *worldv2.ServerMessage
+	messages chan *worldv3.ServerMessage
 	ended    chan struct{}
 	err      error
 	// token and epoch are the reconnect token and the stream epoch of the shard's hello: the
@@ -396,11 +396,11 @@ type session struct {
 
 // subscribe opens a session and waits for the shard to accept it.
 func subscribe(
-	ctx context.Context, sessions worldv2connect.SessionServiceClient, hello *worldv2.ClientHello,
+	ctx context.Context, sessions worldv3connect.SessionServiceClient, hello *worldv3.ClientHello,
 ) (*session, error) {
 	ctx, cancel := context.WithCancel(ctx)
 
-	stream, err := sessions.Subscribe(ctx, connect.NewRequest(&worldv2.SubscribeRequest{Hello: hello}))
+	stream, err := sessions.Subscribe(ctx, connect.NewRequest(&worldv3.SubscribeRequest{Hello: hello}))
 	if err != nil {
 		cancel()
 
@@ -408,7 +408,7 @@ func subscribe(
 	}
 
 	sess := &session{
-		cancel: cancel, messages: make(chan *worldv2.ServerMessage), ended: make(chan struct{}),
+		cancel: cancel, messages: make(chan *worldv3.ServerMessage), ended: make(chan struct{}),
 	}
 
 	go func() {
@@ -454,7 +454,7 @@ func (s *session) accepted(ctx context.Context) error {
 		switch {
 		case hello == nil:
 			return errors.New("open a session on the shard: its first message is not a hello")
-		case hello.GetStatus() != worldv2.HelloStatus_HELLO_STATUS_OK:
+		case hello.GetStatus() != worldv3.HelloStatus_HELLO_STATUS_OK:
 			return fmt.Errorf("the shard refused the session: %s", hello.GetMessage())
 		}
 
@@ -516,7 +516,7 @@ func (c *Client) queuedIfPaused(ctx context.Context, seq uint64) (Reply, bool) {
 	return Reply{}, false
 }
 
-func handleSessionMessage(msg *worldv2.ServerMessage, seq uint64) (Reply, bool, error) {
+func handleSessionMessage(msg *worldv3.ServerMessage, seq uint64) (Reply, bool, error) {
 	if goodbye := msg.GetGoodbye(); goodbye != nil {
 		return Reply{}, true, fmt.Errorf("%w: %w", ErrNoReply, goodbyeError(goodbye))
 	}
@@ -548,7 +548,7 @@ func sessionEndedError(ctx context.Context, streamErr error) error {
 	return ErrNoReply
 }
 
-func findReply(frame *worldv2.TickFrame, seq uint64) (Reply, bool) {
+func findReply(frame *worldv3.TickFrame, seq uint64) (Reply, bool) {
 	for _, reply := range frame.GetReplies() {
 		if reply.GetSeq() == seq {
 			return Reply{
@@ -566,7 +566,7 @@ func findReply(frame *worldv2.TickFrame, seq uint64) (Reply, bool) {
 var ErrEnded = errors.New("the shard ended the session")
 
 // goodbyeError says why the shard ended the session, in the shard's words.
-func goodbyeError(goodbye *worldv2.Goodbye) error {
+func goodbyeError(goodbye *worldv3.Goodbye) error {
 	reason := strings.ToLower(strings.TrimPrefix(goodbye.GetReason().String(), "GOODBYE_REASON_"))
 
 	return fmt.Errorf("%w (%s): %s", ErrEnded, reason, goodbye.GetMessage())

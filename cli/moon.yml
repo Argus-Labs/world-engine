@@ -25,7 +25,7 @@ tasks:
     description: 'Run World CLI unit tests with coverage'
     command: 'go test -coverprofile coverage.out -covermode atomic ./...'
     # The dev loop scaffolds the templates and follows the quickstart. Gen checks the shared fixtures.
-    inputs: ['**/*.go', '/go.mod', '/go.sum', '/docs/quickstart.mdx', '/templates/**/*', '/tests/fixtures/**/*', 'moon.yml']
+    inputs: ['**/*.go', '/go.mod', '/go.sum', '/docs/quickstart.mdx', '/templates/**/*', '/world/wiregen/testdata/**/*', 'moon.yml']
     outputs: ['coverage.out']
     options:
       runInCI: true

@@ -31,9 +31,16 @@ func TestNonInteractiveCLI(t *testing.T) {
 	assert.NotContains(t, out, "debug (db)")
 	assert.NotContains(t, out, "World CLI Env")
 	assert.NotContains(t, out, "mcp")
-	out, status = p.world(t, "mcp")
-	require.Equal(t, 2, status)
-	assert.Empty(t, out)
+
+	helpOut := out
+
+	for _, removed := range []string{"mcp", "replay", "schedule", "vet"} {
+		assert.NotContains(t, helpOut, "\n  "+removed+" ")
+		out, status = p.world(t, removed)
+		require.Equal(t, 2, status, removed)
+		assert.Empty(t, out, removed)
+	}
+
 	out, status = p.world(t, "docs")
 	require.Zero(t, status)
 	assert.Equal(t, "https://world.dev\n", out)

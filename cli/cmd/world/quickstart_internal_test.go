@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/cli/commands/replay"
 	"github.com/argus-labs/world-engine/cli/internal/scaffold"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
@@ -67,7 +66,7 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 	out, err := p.goTest(t)
 	require.Error(t, err, "go test before world gen:\n%s", out)
 	assert.Contains(t, out, "--- FAIL: TestLockMatchesTheGame")
-	assert.Contains(t, out, "type added: game.Score (component)")
+	assert.Contains(t, out, "type added: game.Score (table)")
 	assert.Contains(t, out, "type added: game.Collect (command)")
 	assert.Contains(t, out, "type added: game.Scored (event)")
 	assert.NotContains(t, out, "--- FAIL: TestCollectCountsPoints")
@@ -83,7 +82,7 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 	require.Zero(t, status, out)
 	assert.JSONEq(
 		t,
-		`[{"name":"gen","ok":true},{"name":"build","ok":true},{"name":"test","ok":true},{"name":"vet","ok":true}]`,
+		`[{"name":"gen","ok":true},{"name":"build","ok":true},{"name":"test","ok":true}]`,
 		out,
 	)
 
@@ -155,21 +154,8 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 	require.Equal(t, at+6, stepped)
 	world("resume")
 
-	last := waitForTick(ctx, t, client, reply.Tick+20)
+	waitForTick(ctx, t, client, reply.Tick+20)
 	shard.stop(ctx, t)
-
-	// --- world replay: every tick reproduces, the Collect's among them, and
-	// the binary that wrote them verifies each.
-	var clean replay.Result
-
-	out, status = p.world(t, "replay", "--json")
-	require.Equal(t, 0, status, "world replay:\n%s", out)
-	decodeOnly(t, out, &clean)
-	require.Equal(t, replay.OutcomeOK, clean.Outcome, "the replay: %+v", clean)
-	assert.Equal(t, clean.Ticks, clean.Verified, "a tick of the shard's own binary was not verified")
-	assert.GreaterOrEqual(t, clean.To, last)
-	assert.True(t, clean.From <= reply.Tick && reply.Tick <= clean.To,
-		"the Collect ran in tick %d, outside the replayed ticks %d to %d", reply.Tick, clean.From, clean.To)
 }
 
 // quickstartFiles returns the project files the page gives, by their slash-separated path in the

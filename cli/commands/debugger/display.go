@@ -7,21 +7,22 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	worldv3 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v3"
 )
 
-// Keep the live names in the order reported by the shard. The full lock and
-// per-system access lists remain available in the machine-readable response.
-func printOverview(out io.Writer, desc *worldv2.IntrospectResponse) error {
+// Keep the live names in the order reported by the shard. The full lock remains
+// available in the machine-readable response.
+func printOverview(out io.Writer, desc *worldv3.IntrospectResponse) error {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(
 		w,
-		"%d ticks/s   protocol %d   schema %.6x\n",
+		"%d ticks/s   protocol %d   stream %d   schema %.6x\n",
 		desc.GetTickRate(),
 		desc.GetProtocolEpoch(),
+		desc.GetStreamEpoch(),
 		desc.GetSchemaHash(),
 	)
-	fmt.Fprintln(w, "\nTYPE\tKIND\tACCESS")
+	fmt.Fprintln(w, "\nTYPE\tKIND\tACCESS\tSCOPE")
 
 	for _, t := range desc.GetTypes() {
 		access := t.GetVisibility()
@@ -29,17 +30,12 @@ func printOverview(out io.Writer, desc *worldv2.IntrospectResponse) error {
 			access = strings.Join(t.GetSenders(), ", ")
 		}
 
-		fmt.Fprintf(w, "%s\t%s\t%s\n", t.GetName(), t.GetKind(), access)
-	}
+		scope := ""
+		if t.GetPerWorld() {
+			scope = "per-world"
+		}
 
-	fmt.Fprintln(w, "\nSYSTEM\tPHASE\tSTAGE")
-
-	for _, system := range desc.GetInitSystems() {
-		fmt.Fprintf(w, "%s\tinit\t%s\n", system.GetName(), system.GetStage())
-	}
-
-	for _, system := range desc.GetSystems() {
-		fmt.Fprintf(w, "%s\ttick\t%s\n", system.GetName(), system.GetStage())
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.GetName(), t.GetKind(), access, scope)
 	}
 
 	return w.Flush()
@@ -47,7 +43,7 @@ func printOverview(out io.Writer, desc *worldv2.IntrospectResponse) error {
 
 // Each value in GetState has both a binary payload and a JSON rendering.
 // Print the rendering directly so numbers, bytes and user strings round-trip.
-func printState(out io.Writer, state *worldv2.GetStateResponse, filtered bool) error {
+func printState(out io.Writer, state *worldv3.GetStateResponse, filtered bool) error {
 	w := bufio.NewWriter(out)
 
 	status := "running"
@@ -55,7 +51,7 @@ func printState(out io.Writer, state *worldv2.GetStateResponse, filtered bool) e
 		status = "paused"
 	}
 
-	fmt.Fprintf(w, "Tick %d   %s   digest %016x\n", state.GetTickHeight(), status, state.GetDigest())
+	fmt.Fprintf(w, "Tick %d   %s\n", state.GetTickHeight(), status)
 
 	entities := indexEntities(state.GetEntities())
 	printStateTables(w, state.GetTables(), entities)
@@ -71,8 +67,8 @@ func printState(out io.Writer, state *worldv2.GetStateResponse, filtered bool) e
 	return w.Flush()
 }
 
-func indexEntities(list []*worldv2.DebugEntity) map[uint64]*worldv2.DebugEntity {
-	entities := make(map[uint64]*worldv2.DebugEntity, len(list))
+func indexEntities(list []*worldv3.DebugEntity) map[uint64]*worldv3.DebugEntity {
+	entities := make(map[uint64]*worldv3.DebugEntity, len(list))
 	for _, e := range list {
 		entities[e.GetId()] = e
 	}
@@ -80,7 +76,7 @@ func indexEntities(list []*worldv2.DebugEntity) map[uint64]*worldv2.DebugEntity 
 	return entities
 }
 
-func printStateTables(w io.Writer, tables []*worldv2.DebugTable, entities map[uint64]*worldv2.DebugEntity) {
+func printStateTables(w io.Writer, tables []*worldv3.DebugTable, entities map[uint64]*worldv3.DebugEntity) {
 	for _, table := range tables {
 		fmt.Fprintf(w, "\n%s   %s   rows %d\n", table.GetName(), table.GetVisibility(), len(table.GetRows()))
 
@@ -91,7 +87,7 @@ func printStateTables(w io.Writer, tables []*worldv2.DebugTable, entities map[ui
 	}
 }
 
-func printOrphanEntities(w io.Writer, state *worldv2.GetStateResponse, entities map[uint64]*worldv2.DebugEntity) {
+func printOrphanEntities(w io.Writer, state *worldv3.GetStateResponse, entities map[uint64]*worldv3.DebugEntity) {
 	for _, table := range state.GetTables() {
 		for _, row := range table.GetRows() {
 			delete(entities, row.GetEntity())
@@ -102,7 +98,7 @@ func printOrphanEntities(w io.Writer, state *worldv2.GetStateResponse, entities 
 		return
 	}
 
-	fmt.Fprintln(w, "\nEntities without components")
+	fmt.Fprintln(w, "\nEntities without rows")
 
 	for _, e := range state.GetEntities() {
 		if entities[e.GetId()] != nil {
@@ -112,16 +108,16 @@ func printOrphanEntities(w io.Writer, state *worldv2.GetStateResponse, entities 
 	}
 }
 
-func printStateCollections(w io.Writer, state *worldv2.GetStateResponse) {
+func printStateCollections(w io.Writer, state *worldv3.GetStateResponse) {
 	for _, s := range state.GetSingletons() {
-		fmt.Fprintf(w, "\n%s   %s   singleton\n  %s\n", s.GetName(), s.GetVisibility(), s.GetJson())
+		fmt.Fprintf(w, "\n%s   %s   var\n  %s\n", s.GetName(), s.GetVisibility(), s.GetJson())
 	}
 
-	for _, q := range state.GetQueues() {
-		fmt.Fprintf(w, "\n%s   queued %d\n", q.GetName(), len(q.GetItems()))
+	for _, timers := range state.GetTimers() {
+		fmt.Fprintf(w, "\n%s   timers %d\n", timers.GetName(), len(timers.GetItems()))
 
-		for _, item := range q.GetItems() {
-			fmt.Fprintln(w, " ", item.GetJson())
+		for _, item := range timers.GetItems() {
+			fmt.Fprintf(w, "  tick %d #%d  %s\n", item.GetFireTick(), item.GetSeq(), item.GetJson())
 		}
 	}
 
@@ -129,12 +125,13 @@ func printStateCollections(w io.Writer, state *worldv2.GetStateResponse) {
 		fmt.Fprintf(w, "\n%s   pending %d\n", box.GetName(), len(box.GetMessages()))
 
 		for _, msg := range box.GetMessages() {
-			fmt.Fprintf(w, "  tick %d #%d to %s  %s\n", msg.GetTick(), msg.GetSeq(), msg.GetTo(), msg.GetJson())
+			fmt.Fprintf(w, "  epoch %d tick %d #%d to %s  %s\n",
+				msg.GetEpoch(), msg.GetTick(), msg.GetSeq(), msg.GetTo(), msg.GetJson())
 		}
 	}
 }
 
-func printEntity(w io.Writer, id uint64, e *worldv2.DebugEntity) {
+func printEntity(w io.Writer, id uint64, e *worldv3.DebugEntity) {
 	fmt.Fprintf(w, "  #%d", id)
 
 	if owner := e.GetOwner(); owner != "" {

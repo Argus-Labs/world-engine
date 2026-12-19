@@ -15,8 +15,7 @@ import (
 
 // The tail view's debug hotkeys drive a shard on the World host: the shard `world start` runs
 // for a project of today's templates, at the management listener its container publishes, with
-// its token. They pause it, step it and resume it, and say that a reset needs the host's debug
-// module when the game has none.
+// its token. They pause it, step it, reset it and resume it.
 func TestDebugHotkeysOnAShardOnTheWorldHost(t *testing.T) {
 	t.Parallel()
 
@@ -55,9 +54,12 @@ func TestDebugHotkeysOnAShardOnTheWorldHost(t *testing.T) {
 	assert.Equal(t, at+1, stepped)
 	assert.True(t, paused, "a step leaves the shard paused")
 
-	// The template's game has no debug module: the reset says what is missing.
-	_, err = run("reset")
-	require.ErrorContains(t, err, "server.DebugModule()")
+	msg, err = run("reset")
+	require.NoError(t, err)
+	assert.Equal(t, `Reset instance "game"`, msg)
+
+	_, paused = shard.Tick()
+	assert.True(t, paused, "a reset leaves the shard paused")
 
 	msg, err = run("resume")
 	require.NoError(t, err)

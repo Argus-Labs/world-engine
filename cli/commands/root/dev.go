@@ -19,16 +19,16 @@ type DevCmd struct {
 	Management string `help:"Debug and management address" default:"127.0.0.1:5001" env:"WORLD_MANAGEMENT_LISTEN"`
 	Debug      bool   `help:"Enable the debug service"     default:"true"           env:"WORLD_DEBUG"             negatable:""`
 
-	Journal   string `help:"Journal directory (default: journal/<instance>)"                            env:"WORLD_JOURNAL_DIR" type:"path" placeholder:"DIR"`
-	Ephemeral bool   `help:"Use a fresh temporary journal and remove it when the server stops"`
-	Watch     bool   `help:"Regenerate bindings and restart on Go edits with a fresh temporary journal"                                                       short:"w"`
-	JSON      bool   `help:"Print a JSON ready event per start on stdout and send logs to stderr"                                                                       name:"json"`
+	Snapshots string `help:"Snapshot directory (default: snapshots/<instance>)"                           env:"WORLD_SNAPSHOT_DIR" type:"path" placeholder:"DIR"`
+	Ephemeral bool   `help:"Use a fresh temporary snapshot directory and remove it when the server stops"`
+	Watch     bool   `help:"Regenerate bindings and restart on Go edits with fresh temporary snapshots"                                                          short:"w"`
+	JSON      bool   `help:"Print a JSON ready event per start on stdout and send logs to stderr"                                                                          name:"json"`
 }
 
 func (c *DevCmd) Run(ctx context.Context) (runErr error) {
-	if (c.Watch || c.Ephemeral) && c.Journal != "" {
+	if (c.Watch || c.Ephemeral) && c.Snapshots != "" {
 		return clierr.WithExitCode(
-			errors.New("--watch and --ephemeral use temporary storage, remove --journal or WORLD_JOURNAL_DIR"),
+			errors.New("--watch and --ephemeral use temporary storage, remove --snapshots or WORLD_SNAPSHOT_DIR"),
 			clierr.ExitUsage,
 		)
 	}
@@ -44,28 +44,28 @@ func (c *DevCmd) Run(ctx context.Context) (runErr error) {
 		return c.watch(ctx, target)
 	}
 
-	journal := c.Journal
+	snapshots := c.Snapshots
 	if c.Ephemeral {
-		journal, err = os.MkdirTemp("", "world-dev-*")
+		snapshots, err = os.MkdirTemp("", "world-dev-*")
 		if err != nil {
-			return fmt.Errorf("create temporary journal: %w", err)
+			return fmt.Errorf("create temporary snapshot directory: %w", err)
 		}
 
 		defer func() {
-			if err := os.RemoveAll(journal); err != nil {
-				runErr = clierr.JoinFailures(runErr, fmt.Errorf("remove temporary journal: %w", err))
+			if err := os.RemoveAll(snapshots); err != nil {
+				runErr = clierr.JoinFailures(runErr, fmt.Errorf("remove temporary snapshot directory: %w", err))
 			}
 		}()
-	} else if journal == "" {
-		journal = target.DevJournal()
+	} else if snapshots == "" {
+		snapshots = target.DevSnapshots()
 	}
 
-	return c.serve(ctx, target, journal, "")
+	return c.serve(ctx, target, snapshots, "")
 }
 
-func (c *DevCmd) serve(ctx context.Context, target shardbin.Target, journal, binary string) error {
+func (c *DevCmd) serve(ctx context.Context, target shardbin.Target, snapshots, binary string) error {
 	target.Env = append(target.Env, "WORLD_LISTEN="+c.Listen, "WORLD_MANAGEMENT_LISTEN="+c.Management,
-		"WORLD_JOURNAL_DIR="+journal, fmt.Sprintf("WORLD_DEBUG=%t", c.Debug))
+		"WORLD_SNAPSHOT_DIR="+snapshots, fmt.Sprintf("WORLD_DEBUG=%t", c.Debug))
 	if c.JSON {
 		return shardbin.Serve(ctx, target, binary, os.Stdout, os.Stderr, true)
 	}
@@ -79,7 +79,7 @@ func (c *DevCmd) serve(ctx context.Context, target shardbin.Target, journal, bin
 	target.Env = append(target.Env, "WORLD_CLI_DEV=1")
 
 	if !c.Watch && !c.Ephemeral {
-		fmt.Fprintln(os.Stderr, "Journal ", journal)
+		fmt.Fprintln(os.Stderr, "Snapshots", snapshots)
 	}
 
 	return shardbin.Serve(ctx, target, binary, os.Stdout, os.Stderr, false)

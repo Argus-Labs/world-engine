@@ -41,7 +41,7 @@ by commands and services.
 - `cmd/world/` - Entry point (`main.go`), module discovery (`module.go`) and hand-off to the CLI a project pins as a Go tool (`delegate*.go`)
 - `commands/` - The commands, one package per group:
   - `root/` - The root command (`cmd.go`) and the project commands: `setup`, `docs`, `doctor`, `start`, `stop`, `purge`, `reload`, `logs`, `status`, `dev`, `check` and `build`
-  - `gen/`, `vet/`, `replay/`, `schedule/` - `world gen`, `world vet`, `world replay` and `world schedule`
+  - `gen/` - `world gen`
   - `debugger/` - Tick controls, state, schema inspection and sending dev commands
 - `internal/` - Code only the CLI uses: the TUI components (`tui/`), terminal output (`printer/`), logging, telemetry, dependency checks, native shard execution (`shardbin/`), and the clients of a running shard (`debug/`, `shardclient/`)
   - `generate/` - Schema selection, validation and writes shared by `world gen` and `world check`

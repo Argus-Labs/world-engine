@@ -59,7 +59,7 @@ func TestReleasedChecksTheLineage(t *testing.T) {
 		require.NoError(t, err, "git %v: %s", args, out)
 	}
 
-	parent, err := wire.ParseLock("version 1\nepoch 1\n\npublic component game.Score = 1 {\n  Points uint32 = 1\n}\n")
+	parent, err := wire.ParseLock("version 3\nepoch 1\n\npublic table game.Score = 1 {\n  Points uint32 = 1\n}\n")
 	require.NoError(t, err)
 
 	grown := func(command string) *wire.Lock {

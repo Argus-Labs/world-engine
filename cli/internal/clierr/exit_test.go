@@ -27,7 +27,7 @@ func TestExitCode(t *testing.T) {
 	assert.True(t, clierr.ShouldPrint(usage))
 
 	// As kong hands a command's error to main: joined, and wrapped on the way.
-	assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(errors.Join(fmt.Errorf("world vet: %w", usage), nil)))
+	assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(errors.Join(fmt.Errorf("world check: %w", usage), nil)))
 
 	// A status and silence combine: the command has printed its answer already.
 	quiet := clierr.WithExitCode(clierr.NewSilent(plain), clierr.ExitFailed)

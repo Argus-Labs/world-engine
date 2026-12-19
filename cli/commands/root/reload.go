@@ -19,7 +19,7 @@ import (
 type ReloadCmd struct {
 	Instances []string `arg:"" optional:"" help:"Instance IDs to reload; a pool reloads as a whole, so naming one instance restarts its siblings too. Defaults to every instance"`
 	Debug     bool     `                   help:"Enable debug mode"                                                                                                               default:"true"  negatable:""`
-	Purge     bool     `                   help:"Wipe instance state (its journal; JetStream snapshots on the first Cardinal) before reload"                                      default:"false" negatable:""`
+	Purge     bool     `                   help:"Wipe instance state (its snapshots; JetStream snapshots on the first Cardinal) before reload"                                    default:"false" negatable:""`
 }
 
 func (c *ReloadCmd) Run(ctx context.Context) error {
