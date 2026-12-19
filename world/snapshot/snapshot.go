@@ -291,12 +291,13 @@ func (w *Writer) Submit(tick world.TickNum, data []byte) error {
 	w.pending = data
 	w.tick = tick
 	w.hasWork = true
-	w.mu.Unlock()
 
+	// Serialize notification with Close and Abort closing notify.
 	select {
 	case w.notify <- struct{}{}:
 	default:
 	}
+	w.mu.Unlock()
 
 	return nil
 }
