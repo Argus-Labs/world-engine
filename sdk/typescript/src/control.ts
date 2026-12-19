@@ -1,11 +1,11 @@
 import { InputStream } from "./input.js";
 import { FixedStepClock } from "./clock.js";
-import type { TableView } from "./mirror.js";
+import type { SyncMapView } from "./session.js";
 
 export interface ControlOptions<State extends object, Marker, Input> {
   /** Public pose and the single owner-only marker on that same entity. */
-  state: TableView<State>;
-  owner: TableView<Marker>;
+  state: SyncMapView<bigint, State>;
+  owner: SyncMapView<bigint, Marker>;
   through: (marker: Marker) => number;
   /** A changed key replaces the pose, for example at the start of another round. */
   resetKey?: () => number | bigint | string;
@@ -16,7 +16,16 @@ export interface ControlOptions<State extends object, Marker, Input> {
   reset?: () => void;
 }
 
-type Link = {
+export interface ControlDriver<State extends object, Input> {
+  advance(seconds: number, input?: Input): State | undefined;
+  readonly entity: bigint | undefined;
+  readonly state: State | undefined;
+  readonly pending: number;
+  readonly confirmed: number;
+  readonly lastSendError: unknown;
+}
+
+export type ControlLink = {
   readonly tickRate: number;
   readonly online: boolean;
   readonly uploading: boolean;
@@ -26,14 +35,16 @@ type Link = {
 
 /** Drive one avatar from the latest complete frame, independently of the render frequency. */
 export function control<State extends object, Marker, Input>(
-  link: Link, options: ControlOptions<State, Marker, Input>,
-) {
-  const createStream = () => new InputStream<State, Input>({
-    simulate: options.simulate,
-    uploading: () => link.uploading,
-    send: batch => options.send(batch[0].sequence, batch.map(f => f.input)),
-    window: options.window,
-  });
+  link: ControlLink,
+  options: ControlOptions<State, Marker, Input>,
+): ControlDriver<State, Input> {
+  const createStream = () =>
+    new InputStream<State, Input>({
+      simulate: options.simulate,
+      uploading: () => link.uploading,
+      send: (batch) => options.send(batch[0].sequence, batch.map((f) => f.input)),
+      window: options.window,
+    });
   let inputs = createStream();
   let current: State | undefined;
   let actor: bigint | undefined;
@@ -43,7 +54,8 @@ export function control<State extends object, Marker, Input>(
   const clock = new FixedStepClock();
 
   function advance(seconds: number, input?: Input): State | undefined {
-    if (!Number.isFinite(seconds) || seconds < 0) throw new RangeError("Expected a non-negative render delta");
+    if (!Number.isFinite(seconds) || seconds < 0)
+      throw new RangeError("Expected a non-negative render delta");
     if (!link.online) return current;
     const next = options.owner.keys().next().value;
     const marker = options.owner.only();
@@ -60,7 +72,13 @@ export function control<State extends object, Marker, Input>(
 
     const nextKey = options.resetKey?.();
     const through = options.through(marker);
-    if (!current || next !== actor || world !== link.worldId || baseline !== link.baselineId || key !== nextKey) {
+    if (
+      !current ||
+      next !== actor ||
+      world !== link.worldId ||
+      baseline !== link.baselineId ||
+      key !== nextKey
+    ) {
       if (world !== link.worldId || actor !== next) inputs = createStream();
       inputs.resume(through);
       actor = next;
@@ -85,10 +103,20 @@ export function control<State extends object, Marker, Input>(
 
   return {
     advance,
-    get entity() { return actor; },
-    get state() { return current; },
-    get pending() { return inputs.pending.length; },
-    get confirmed() { return inputs.confirmed; },
-    get lastSendError() { return inputs.lastSendError; },
+    get entity() {
+      return actor;
+    },
+    get state() {
+      return current;
+    },
+    get pending() {
+      return inputs.pending.length;
+    },
+    get confirmed() {
+      return inputs.confirmed;
+    },
+    get lastSendError() {
+      return inputs.lastSendError;
+    },
   };
 }

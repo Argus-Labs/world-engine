@@ -1,41 +1,41 @@
-import { MotionBuffer } from "./motion.js";
+import { MotionBuffer, type Sample } from "./motion.js";
 import { Vector3, type Object3D } from "three";
-import type { Sample, TableView } from "./mirror.js";
+import type { SyncKey, SyncMapView } from "./session.js";
 
-export type ViewOptions<T, V extends Object3D> = {
+export type ViewOptions<T, V extends Object3D, K extends SyncKey = bigint> = {
   /** Return one distinct object per entity. Shared geometry and materials are fine. */
-  create: (entity: bigint, row: T) => V;
+  create: (entity: K, row: T) => V;
   /** Applied once on creation and whenever a new row is available. */
-  update?: (view: V, row: T, entity: bigint) => void;
-  /** An owner-only table whose keys identify locally controlled entities. */
-  owner?: Pick<TableView<unknown>, "has" | "watch">;
+  update?: (view: V, row: T, entity: K) => void;
+  /** An owner-only map whose keys identify locally controlled entities. */
+  owner?: Pick<SyncMapView<K, unknown>, "has" | "watch">;
   /** Called on initial binding and control changes. Locally controlled objects skip interpolation. */
-  ownership?: (view: V, local: boolean, entity: bigint) => void;
+  ownership?: (view: V, local: boolean, entity: K) => void;
   /** Render a predicted owner using its newest confirmed row instead of an interpolated pose. */
-  renderOwner?: (view: V, row: T, entity: bigint) => void;
+  renderOwner?: (view: V, row: T, entity: K) => void;
   /** Fixed delay in ticks (1–30). By default, follow the source interval and measured jitter. */
   delayTicks?: number;
   /** Called every render, after updates. */
-  interpolate?: (view: V, sample: Sample<T>, entity: bigint) => void;
+  interpolate?: (view: V, sample: Sample<T>, entity: K) => void;
   /** The object has been detached. Recycle it or release its exclusively owned resources. */
-  release?: (view: V, entity: bigint) => void;
+  release?: (view: V, entity: K) => void;
 };
 
 /**
- * Attach the current table to a scene or group. Call render() before drawing
- * each frame, then dispose() on scene exit. No renderer or separate loop is created.
+ * Attach a replicated {@link SyncMapView} to a Three.js scene or group. Call `render()` before
+ * drawing each frame, then `dispose()` on scene exit. No renderer or separate loop is created.
  */
-export function bindTable<T, V extends Object3D>(
-  table: TableView<T>,
+export function bindTable<T, V extends Object3D, K extends SyncKey = bigint>(
+  table: SyncMapView<K, T>,
   parent: Object3D,
-  options: ViewOptions<T, V>,
+  options: ViewOptions<T, V, K>,
 ) {
-  const views = new Map<bigint, V>();
-  const dirty = new Set<bigint>(table.keys());
-  const local = new Set<bigint>();
+  const views = new Map<K, V>();
+  const dirty = new Set<K>(table.keys());
+  const local = new Set<K>();
   const delay = options.delayTicks;
-  const motion = new Map<bigint, MotionBuffer<T>>();
-  function record(id: bigint) {
+  const motion = new Map<K, MotionBuffer<T>>();
+  function record(id: K) {
     if (!options.interpolate) return;
     const row = table.get(id);
     if (row === undefined) {
@@ -73,7 +73,7 @@ export function bindTable<T, V extends Object3D>(
     for (const id of keys ?? table.keys()) dirty.add(id);
   });
 
-  function remove(id: bigint, view: V) {
+  function remove(id: K, view: V) {
     local.delete(id);
     views.delete(id);
     view.removeFromParent();
@@ -152,9 +152,10 @@ export function bindTable<T, V extends Object3D>(
             continue;
           }
           const buffer = motion.get(id);
-          const sample = step && delay === undefined
-            ? buffer?.sampleAt(now, step)
-            : buffer?.sample(table.tick, elapsed, table.jitterTicks);
+          const sample =
+            step && delay === undefined
+              ? buffer?.sampleAt(now, step)
+              : buffer?.sample(table.tick, elapsed, table.jitterTicks);
           if (sample) options.interpolate?.(view, sample, id);
         }
       }
@@ -169,13 +170,13 @@ export function bindTable<T, V extends Object3D>(
     render,
     dispose,
     /** Snap a teleported object to its latest confirmed position. */
-    snap(entity: bigint) {
+    snap(entity: K) {
       if (disposed) return;
       motion.delete(entity);
       record(entity);
     },
-    get: (entity: bigint) => views.get(entity),
-    isOwner: (entity: bigint) => local.has(entity),
+    get: (entity: K) => views.get(entity),
+    isOwner: (entity: K) => local.has(entity),
     get size() {
       return views.size;
     },
@@ -196,5 +197,7 @@ export class PositionCorrection {
     return position.add(this.offset);
   }
 
-  clear() { this.offset.setScalar(0); }
+  clear() {
+    this.offset.setScalar(0);
+  }
 }

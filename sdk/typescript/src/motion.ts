@@ -1,4 +1,5 @@
-import type { Sample } from "./mirror.js";
+/** Interpolated pair of consecutive state snapshots with blend factor `alpha` in `[0, 1]`. */
+export type Sample<T> = { previous: T; current: T; alpha: number };
 
 /** A bounded source-tick timeline for one moving object. Times are monotonic seconds. */
 export class MotionBuffer<T> {
