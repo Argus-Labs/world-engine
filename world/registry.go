@@ -1,107 +1,97 @@
 package world
 
 import (
-	"errors"
+	"fmt"
 	"reflect"
+
+	"github.com/argus-labs/world-engine/world/msgpack"
 )
 
-// Registry is what a [Factory] registers the game's stores, messages and lifecycle hooks with. It
-// is valid only while the factory runs: [New] closes it before it returns, and registering on a
-// closed registry panics.
-//
-// A registration that is invalid (a bad wire name, a duplicate, a type that cannot travel on the
-// wire, an option that does not apply) still returns a usable handle, so the factory can finish;
-// New then fails with every such error joined.
+// Registry collects store, message, and lifecycle hook registrations inside a [Factory].
 type Registry struct {
-	w      *World
-	closed bool
-	errs   []error
+	w               *World
+	regs            []msgpack.Registration
+	nestedOverrides map[reflect.Type]string
+	err             error
 }
 
-// OnRestore registers a hook that runs after [World.Load] has loaded a state, in registration
-// order and before the game's own [Restorer.OnRestore]. Libraries rebuild what they keep outside
-// the world's stores here. A hook may spawn, destroy and write stores; it cannot emit events.
-func (r *Registry) OnRestore(fn func(ctx *RestoreContext)) {
-	r.open("OnRestore")
-
+// OnRestore registers a hook that runs after snapshot restore and before [Restorer.OnRestore].
+func (r *Registry) OnRestore(fn func(ctx *Context)) {
 	if fn != nil {
 		r.w.onRestore = append(r.w.onRestore, fn)
 	}
 }
 
-// OnReset registers a hook that runs when a tick that called [Context.Reset] commits, after the
-// run's stores are wiped and before the next tick runs Init. A hook drops what it keeps outside
-// the world's stores; it must not write to them.
-func (r *Registry) OnReset(fn func()) {
-	r.open("OnReset")
-
+// OnReset registers a hook that runs when a reset commits, before [Resetter.OnReset].
+func (r *Registry) OnReset(fn func(ctx *Context)) {
 	if fn != nil {
 		r.w.onReset = append(r.w.onReset, fn)
 	}
 }
 
-// OnDestroy registers a hook called for every entity [Entities.Destroy] destroys, descendants
-// included, right after they are hidden. It is not called for the entities a reset of the run
-// wipes: [Registry.OnReset] covers those.
-func (r *Registry) OnDestroy(fn func(e Entity)) {
-	r.open("OnDestroy")
-
+// OnCommit registers a hook that runs at the end of every tick (used by [Map] and world/bag for
+// tombstone compaction).
+func (r *Registry) OnCommit(fn func()) {
 	if fn != nil {
-		r.w.onDestroy = append(r.w.onDestroy, fn)
+		r.w.onCommit = append(r.w.onCommit, fn)
 	}
 }
 
-func (r *Registry) open(what string) {
-	if r.closed {
-		panic("world: Registry." + what + " called after the game was built")
+// WithNestedName overrides the generated C#/TS class name for an unregistered nested struct type T,
+// resolving cross-package name collisions.
+func WithNestedName[T any](reg *Registry, name string) {
+	if reg.nestedOverrides == nil {
+		reg.nestedOverrides = make(map[reflect.Type]string)
 	}
+
+	reg.nestedOverrides[reflect.TypeFor[T]()] = name
 }
 
 func (r *Registry) fail(err error) {
-	r.errs = append(r.errs, err)
+	if r.err == nil {
+		r.err = err
+	}
 }
 
-func (r *Registry) err() error {
-	return errors.Join(r.errs...)
-}
-
-// register validates a registration of T under name and adds its schema entry. The entry is
-// returned even when the registration is invalid, so the caller can build a working handle; the
-// error is kept for New.
-func register[T any](r *Registry, name string, kind Kind, opts []Option) *SchemaEntry {
-	r.open("New" + string(kind))
-
-	goType := reflect.TypeFor[T]()
-	entry := &SchemaEntry{Name: name, Kind: kind, Type: goType, fallback: reflectCodec{typ: goType}}
-	w := r.w
-
-	refs, err := checkType(goType)
-	entry.HasRefFields = refs
-
-	switch {
-	case err != nil:
-		r.fail(errorf(err, "%s %s", kind, name))
-	case !validName(name):
-		r.fail(errorf(ErrInvalidName, "%s %q: want dotted identifiers such as \"player.State\"", kind, name))
-	case w.byName[name] != nil || w.customNames[name]:
-		r.fail(errorf(ErrDuplicateName, "%s %s", kind, name))
-	case w.byType[goType] != nil:
-		r.fail(errorf(ErrDuplicateType, "%s %s: %s is already registered as %s", kind, name, goType,
-			w.byType[goType].Name))
-	default:
-		if err := applyOptions(entry, opts); err != nil {
-			r.fail(err)
-		}
-
-		w.byName[name] = entry
-		w.byType[goType] = entry
-		w.schema = append(w.schema, entry)
-
-		return entry
+func (r *Registry) registerType(
+	name string, kind msgpack.Kind, vt reflect.Type,
+) (*msgpack.Coder, uint32) {
+	vc, err := msgpack.Compile(vt)
+	if err != nil {
+		r.fail(fmt.Errorf("world: register %s %q: %w", kind, name, err))
+		return nil, 0
 	}
 
-	// Still fold the options in, so the detached entry behaves as asked.
-	_ = applyOptions(entry, opts)
+	r.regs = append(r.regs, msgpack.Registration{
+		Name:      name,
+		Kind:      kind,
+		ValueType: vt,
+	})
 
-	return entry
+	return vc, msgpack.TypeID(name)
+}
+
+func (r *Registry) registerSyncMap(
+	name string, kt, vt reflect.Type,
+) (*msgpack.Coder, *msgpack.Coder, uint32) {
+	kc, err := msgpack.Compile(kt)
+	if err != nil {
+		r.fail(fmt.Errorf("world: register sync_map %q key: %w", name, err))
+		return nil, nil, 0
+	}
+
+	vc, err := msgpack.Compile(vt)
+	if err != nil {
+		r.fail(fmt.Errorf("world: register sync_map %q value: %w", name, err))
+		return nil, nil, 0
+	}
+
+	r.regs = append(r.regs, msgpack.Registration{
+		Name:      name,
+		Kind:      msgpack.KindSyncMap,
+		KeyType:   kt,
+		ValueType: vt,
+	})
+
+	return kc, vc, msgpack.TypeID(name)
 }
