@@ -614,7 +614,7 @@ func writeCSWriteStmt(
 		writeCSWriteStmt(b, indent+"    ", *ref.Elem, kv+".Value", typeIdents, depth+1)
 		fmt.Fprintf(b, "%s}\n", indent)
 	case refStruct:
-		fmt.Fprintf(b, "%sWrite%s(w, in %s);\n", indent, csType(ref, typeIdents), valExpr)
+		fmt.Fprintf(b, "%sWrite%s(w, %s);\n", indent, csType(ref, typeIdents), valExpr)
 	}
 }
 
