@@ -52,6 +52,14 @@ type World struct {
 	inputByID   map[uint32]inputQueueInternal
 	inputByType map[reflect.Type]inputQueueInternal
 
+	eventByType      map[reflect.Type]*eventEntry
+	broadcastTargets func() []Identity
+	seenTargets      map[Identity]struct{}
+	emitsSuppressed  bool
+
+	onCommand    []func(*Context, Identity, any) string
+	admittedCmds []admittedCmd
+
 	onRestore []func(*Context)
 	onReset   []func(*Context)
 	onCommit  []func()
@@ -105,6 +113,7 @@ func New(factory Factory, opts ...Options) (*World, error) {
 		cmdByType:   make(map[reflect.Type]cmdQueueInternal),
 		inputByID:   make(map[uint32]inputQueueInternal),
 		inputByType: make(map[reflect.Type]inputQueueInternal),
+		eventByType: make(map[reflect.Type]*eventEntry),
 	}
 
 	reg := &Registry{w: w}
@@ -230,7 +239,10 @@ func (w *World) Do(fn func(ctx *Context)) {
 	ctx := Context{Tick: w.tick, Log: w.log, w: w, wallTime: w.now()}
 	w.writable = true
 
-	defer func() { w.writable = false }()
+	defer func() {
+		w.writable = false
+		w.emitsSuppressed = false
+	}()
 
 	fn(&ctx)
 	w.commitAll()
@@ -268,6 +280,10 @@ func (w *World) Tick(inputs ...InputItem) (TickResult, error) {
 		}
 	}
 
+	if len(w.onCommand) > 0 {
+		w.runCommandGates(ctx)
+	}
+
 	w.game.Update(ctx)
 
 	for _, q := range w.cmds {
@@ -281,6 +297,7 @@ func (w *World) Tick(inputs ...InputItem) (TickResult, error) {
 	}
 
 	w.writable = false
+	w.emitsSuppressed = false
 
 	var auditErr error
 	if w.auditEnabled && !reset {
@@ -461,10 +478,14 @@ func (w *World) resetTickScratch() {
 		q.clear()
 	}
 
+	clear(w.admittedCmds)
+	w.admittedCmds = w.admittedCmds[:0]
+
 	w.replies = w.replies[:0]
 	w.events = w.events[:0]
 	w.eventPayloadBuf = w.eventPayloadBuf[:0]
 	w.eventOrder = 0
+	w.emitsSuppressed = false
 }
 
 func (w *World) admitInputs(items []InputItem) {
@@ -478,18 +499,39 @@ func (w *World) admitInputs(items []InputItem) {
 			continue
 		}
 
+		replyIdx := len(w.replies)
 		w.replies = append(w.replies, Reply{
 			Sender: item.Sender,
 			ConnID: item.ConnID,
 			Seq:    item.Seq,
 			Code:   ReplyOK,
 		})
-		reply := &w.replies[len(w.replies)-1]
+		reply := &w.replies[replyIdx]
 
 		q := w.lookupCommand(item)
-		if q == nil || !q.enqueue(item, reply, w, w.tick) {
+		if q == nil {
 			reply.Code = ReplyBadRequest
 			reply.Message = "unknown or invalid command"
+
+			continue
+		}
+
+		captureBody := len(w.onCommand) > 0
+
+		body, ok := q.enqueue(item, reply, w, w.tick, captureBody)
+		if !ok {
+			reply.Code = ReplyBadRequest
+			reply.Message = "unknown or invalid command"
+
+			continue
+		}
+
+		if captureBody {
+			w.admittedCmds = append(w.admittedCmds, admittedCmd{
+				sender:   item.Sender,
+				body:     body,
+				replyIdx: replyIdx,
+			})
 		}
 	}
 }
@@ -568,7 +610,10 @@ func (w *World) runRestoreHooks() {
 	ctx := Context{Tick: w.tick, Log: w.log, w: w, wallTime: w.now()}
 	w.writable = true
 
-	defer func() { w.writable = false }()
+	defer func() {
+		w.writable = false
+		w.emitsSuppressed = false
+	}()
 
 	for _, fn := range w.onRestore {
 		fn(&ctx)

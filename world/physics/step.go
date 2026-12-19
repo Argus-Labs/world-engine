@@ -17,6 +17,8 @@ import (
 // next Step.
 func (s *Space) Step(ctx *world.Context) Contacts {
 	s.out.clear()
+	s.moved = s.moved[:0]
+	s.movedSorted = false
 	s.ensureWorld()
 
 	e := &s.eng
@@ -138,6 +140,11 @@ func (s *Space) writeBack(log *slog.Logger) {
 		if !awake && b.def.BodyType != BodyTypeManual && b.velocity != (Velocity2D{}) {
 			b.velocity = Velocity2D{}
 			s.Velocities.Set(b.entity, b.velocity)
+			s.moved = append(s.moved, movedBody{
+				id:  b.entity,
+				pos: b.transform.Position,
+				vel: Vec2{},
+			})
 		}
 	}
 }
@@ -161,12 +168,21 @@ func (s *Space) writeMotion(b *body, transform box2d.Transform, log *slog.Logger
 	}
 
 	prevTr := b.transform
+	prevVel := b.velocity
 	b.transform, b.velocity = tr, vel
 	s.Transforms.Set(b.entity, tr)
 	s.Velocities.Set(b.entity, vel)
 
 	if s.hasPublicTransforms && !sameTransform(prevTr, tr) {
 		s.publicTransforms.Set(b.entity, tr)
+	}
+
+	if !sameTransform(prevTr, tr) || !sameVelocity(prevVel, vel) {
+		s.moved = append(s.moved, movedBody{
+			id:  b.entity,
+			pos: tr.Position,
+			vel: vel.Linear,
+		})
 	}
 
 	if err := validateMotion(tr, vel); err != nil {
