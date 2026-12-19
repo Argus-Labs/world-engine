@@ -1,298 +1,493 @@
 using System;
-using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Net.WebSockets;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace WorldEngine.World
 {
-    /// <summary>Why a stream ended, as far as its transport can tell.</summary>
-    public enum StreamEnd
+    /// <summary>
+    /// RFC 6455 and Slim v4 application WebSocket close codes (4001–4008) mapped 1-to-1 with <see cref="StreamEndKind"/>.
+    /// </summary>
+    public static class WebSocketCloseCodes
     {
-        /// <summary>The stream has not ended, or there is none.</summary>
-        None,
+        public const int Normal = 1000;
+        public const int GoingAway = 1001;
+        public const int Abnormal = 1006;
 
-        /// <summary>
-        /// The stream ended and the transport cannot say why: the network, or the client closed it.
-        /// A new stream may be opened.
-        /// </summary>
-        Closed,
+        /// <summary>Goodbye(REPLACED) -> Superseded (terminal).</summary>
+        public const int Replaced = 4001;
 
-        /// <summary>
-        /// The shard ended the stream because a newer session of the same identity replaced it (the
-        /// status "aborted"). The client must not open a new stream by itself for this reason: two
-        /// instances that both did would replace each other for ever.
-        /// </summary>
-        Superseded,
+        /// <summary>Goodbye(FLOODED) -> Failed (terminal).</summary>
+        public const int Flooded = 4002;
 
-        /// <summary>
-        /// The shard ended the stream and a new one may be opened at once: the client fell behind,
-        /// or the shard is stopping (the status "unavailable").
-        /// </summary>
-        Unavailable,
+        /// <summary>Hello(UNAUTHORIZED) -> Unauthorized (refresh token and retry).</summary>
+        public const int Unauthorized = 4003;
 
-        /// <summary>
-        /// The shard refused the stream, or ended it, for a reason a new stream will not cure by
-        /// itself: it cannot name the caller, the request is not a valid one, or the client sent
-        /// more than the shard takes. The table under "How a stream ends" in FRAME.md lists them.
-        /// </summary>
-        Failed,
+        /// <summary>Hello(UPDATE_REQUIRED) -> UpdateRequired (terminal; never retry).</summary>
+        public const int UpdateRequired = 4004;
 
-        /// <summary>The initial baseline or a command reply missed the session's deadline.</summary>
-        TimedOut,
+        /// <summary>Goodbye(LAGGED) -> Unavailable (auto-reconnect).</summary>
+        public const int Lagged = 4005;
+
+        /// <summary>Goodbye(STOPPING) -> Unavailable (auto-reconnect).</summary>
+        public const int Stopping = 4006;
+
+        /// <summary>Hello(SERVER_OLDER) -> Unavailable (retry).</summary>
+        public const int ServerOlder = 4007;
+
+        /// <summary>Hello(REJECTED) -> Failed (terminal).</summary>
+        public const int Rejected = 4008;
     }
 
-    /// <summary>
-    /// Why the shard ended a session it had accepted: <c>Goodbye.reason</c> in frame.proto. A value
-    /// this client does not know is kept as its number.
-    /// </summary>
-    public enum GoodbyeReason
+    /// <summary>ServerHello status code on the Slim v4 wire.</summary>
+    public enum HelloStatus : byte
     {
-        /// <summary>The shard gave no reason this client has a name for.</summary>
-        Unspecified = 0,
+        Ok = 1,
+        UpdateRequired = 2,
+        Unauthorized = 3,
+        Rejected = 4,
+        ServerOlder = 5,
+    }
 
-        /// <summary>A newer session of the same identity replaced this one.</summary>
+    /// <summary>Goodbye reason code on the Slim v4 wire.</summary>
+    public enum GoodbyeReason : byte
+    {
         Replaced = 1,
-
-        /// <summary>
-        /// The client sent more than the shard takes: more of its commands waited for a tick than
-        /// the shard holds for one session, or a message was larger than the shard reads.
-        /// </summary>
         Flooded = 2,
-
-        /// <summary>The client did not read the stream fast enough.</summary>
         Lagged = 3,
-
-        /// <summary>The shard is stopping.</summary>
         Stopping = 4,
     }
 
-    /// <summary>
-    /// What the shard said when it ended a session: the last message of its stream. It is why the
-    /// stream ended, whatever the transport reports afterwards (the status, a reset, or nothing).
-    /// </summary>
-    public readonly struct Goodbye
+    /// <summary>Classifies why a session stream ended for client recovery logic.</summary>
+    public enum StreamEndKind : byte
     {
-        // ServerMessage.goodbye, and the highest field number of a member of ServerMessage's oneof.
-        private const uint ServerMessageGoodbye = 4;
-        private const uint ServerMessageMembers = 4;
+        /// <summary>Unexpected socket/network close (1006/EOF) or normal client close. Auto-reconnect allowed.</summary>
+        Closed = 0,
 
-        public Goodbye(GoodbyeReason reason, string message)
+        /// <summary>Transient server end (Lagged 4005, Stopping 4006/1001, ServerOlder 4007). Auto-reconnect allowed.</summary>
+        Unavailable = 1,
+
+        /// <summary>Invalid or expired credentials (4003). Refresh token before retrying.</summary>
+        Unauthorized = 2,
+
+        /// <summary>Client schema is incompatible with the server (4004). Terminal; never retry.</summary>
+        UpdateRequired = 3,
+
+        /// <summary>A newer session of the same identity replaced this one (4001). Terminal; do not auto-reconnect.</summary>
+        Superseded = 4,
+
+        /// <summary>Permanent protocol or policy refusal (Flooded 4002, Rejected 4008, or malformed frame). Terminal.</summary>
+        Failed = 5,
+    }
+
+    /// <summary>Structured session end carrying kind, WebSocket close code, and message.</summary>
+    public readonly struct StreamEnd
+    {
+        public StreamEnd(StreamEndKind kind, int closeCode = 0, string? message = null)
         {
-            Reason = reason;
-            Message = message ?? "";
+            Kind = kind;
+            CloseCode = closeCode;
+            Message = message ?? string.Empty;
         }
 
-        /// <summary>Why the shard ended the session, as it travelled.</summary>
-        public GoodbyeReason Reason { get; }
-
-        /// <summary>The shard's words for the reason, for a log. Not for parsing.</summary>
+        public StreamEndKind Kind { get; }
+        public int CloseCode { get; }
         public string Message { get; }
 
-        /// <summary>What the goodbye means for a client that wants its session back: see <see cref="EndOf"/>.</summary>
-        public StreamEnd End => EndOf(Reason);
+        /// <summary>True for UpdateRequired, Superseded, and Failed; callers must not auto-reconnect.</summary>
+        public bool IsTerminal =>
+            Kind == StreamEndKind.UpdateRequired ||
+            Kind == StreamEndKind.Superseded ||
+            Kind == StreamEndKind.Failed;
 
-        /// <summary>
-        /// What a goodbye with the reason means for a client that wants its session back: the table
-        /// under "How a stream ends" in FRAME.md. A reason this client does not know, and no reason,
-        /// are <see cref="StreamEnd.Failed"/>: the client does not come back by itself.
-        /// </summary>
-        public static StreamEnd EndOf(GoodbyeReason reason)
+        /// <summary>True for Closed and Unavailable; callers may auto-reconnect with the same credentials.</summary>
+        public bool MayReconnect =>
+            Kind == StreamEndKind.Closed ||
+            Kind == StreamEndKind.Unavailable;
+
+        public static StreamEndKind FromCloseCode(int code)
+        {
+            switch (code)
+            {
+                case WebSocketCloseCodes.Replaced:
+                    return StreamEndKind.Superseded;
+                case WebSocketCloseCodes.Flooded:
+                case WebSocketCloseCodes.Rejected:
+                    return StreamEndKind.Failed;
+                case WebSocketCloseCodes.Unauthorized:
+                    return StreamEndKind.Unauthorized;
+                case WebSocketCloseCodes.UpdateRequired:
+                    return StreamEndKind.UpdateRequired;
+                case WebSocketCloseCodes.Lagged:
+                case WebSocketCloseCodes.Stopping:
+                case WebSocketCloseCodes.ServerOlder:
+                case WebSocketCloseCodes.GoingAway:
+                    return StreamEndKind.Unavailable;
+                default:
+                    return StreamEndKind.Closed;
+            }
+        }
+
+        public static StreamEnd FromClose(int code, string? message = null)
+            => new StreamEnd(FromCloseCode(code), code, message);
+
+        public static StreamEnd FromHelloStatus(HelloStatus status, string? message = null)
+        {
+            switch (status)
+            {
+                case HelloStatus.UpdateRequired:
+                    return new StreamEnd(StreamEndKind.UpdateRequired, WebSocketCloseCodes.UpdateRequired, message);
+                case HelloStatus.Unauthorized:
+                    return new StreamEnd(StreamEndKind.Unauthorized, WebSocketCloseCodes.Unauthorized, message);
+                case HelloStatus.ServerOlder:
+                    return new StreamEnd(StreamEndKind.Unavailable, WebSocketCloseCodes.ServerOlder, message);
+                case HelloStatus.Rejected:
+                default:
+                    return new StreamEnd(StreamEndKind.Failed, WebSocketCloseCodes.Rejected, message);
+            }
+        }
+
+        public static StreamEnd FromGoodbye(GoodbyeReason reason, string? message = null)
         {
             switch (reason)
             {
                 case GoodbyeReason.Replaced:
-                    return StreamEnd.Superseded;
+                    return new StreamEnd(StreamEndKind.Superseded, WebSocketCloseCodes.Replaced, message);
+                case GoodbyeReason.Flooded:
+                    return new StreamEnd(StreamEndKind.Failed, WebSocketCloseCodes.Flooded, message);
                 case GoodbyeReason.Lagged:
+                    return new StreamEnd(StreamEndKind.Unavailable, WebSocketCloseCodes.Lagged, message);
                 case GoodbyeReason.Stopping:
-                    return StreamEnd.Unavailable;
+                    return new StreamEnd(StreamEndKind.Unavailable, WebSocketCloseCodes.Stopping, message);
                 default:
-                    return StreamEnd.Failed;
+                    return new StreamEnd(StreamEndKind.Failed, 0, message);
             }
         }
 
-        /// <summary>
-        /// Reads the goodbye an encoded <c>ServerMessage</c> carries, if it carries one: for a
-        /// transport, which must act on a goodbye the moment it arrives. As for any oneof, the last
-        /// member on the wire is the one that is set. Bytes that are no message carry no goodbye:
-        /// the session that applies them says what is wrong with them.
-        /// </summary>
-        public static bool TryRead(ReadOnlySpan<byte> serverMessage, out Goodbye goodbye)
+        public override string ToString()
+            => string.IsNullOrEmpty(Message)
+                ? Kind + " (" + CloseCode + ")"
+                : Kind + " (" + CloseCode + "): " + Message;
+    }
+
+    /// <summary>
+    /// Binary message transport for <see cref="ShardSession"/>.
+    /// Implementations deliver whole binary frames through <see cref="MessageReceived"/> and signal
+    /// termination through <see cref="Closed"/>. Callbacks may fire from background I/O threads;
+    /// <see cref="ShardSession"/> queues them for main-thread <see cref="ShardSession.Poll"/>.
+    /// </summary>
+    public interface ITransport : IDisposable
+    {
+        event Action<byte[]>? MessageReceived;
+        event Action<StreamEnd>? Closed;
+
+        Task ConnectAsync(Uri uri, CancellationToken ct = default);
+        Task SendAsync(ReadOnlyMemory<byte> payload, CancellationToken ct = default);
+        Task CloseAsync(int code = WebSocketCloseCodes.Normal, string reason = "", CancellationToken ct = default);
+    }
+
+    /// <summary>
+    /// Raw RFC 1951 DEFLATE helper matching Go's <c>compress/flate</c> for <c>CompressedBaseline</c> (frame kind 5).
+    /// </summary>
+    internal static class DeflateCodec
+    {
+        public const int MaxDecompressedBaseline = 64 * 1024 * 1024;
+
+        public static byte[] CompressRaw(ReadOnlySpan<byte> source)
         {
-            goodbye = default;
+            using var output = new MemoryStream();
+            using (var deflate = new DeflateStream(output, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                if (source.Length > 0)
+                {
+                    byte[] copy = source.ToArray();
+                    deflate.Write(copy, 0, copy.Length);
+                }
+            }
+
+            return output.ToArray();
+        }
+
+        public static byte[] DecompressRaw(ReadOnlySpan<byte> compressed, int maxBytes = MaxDecompressedBaseline)
+        {
+            if (maxBytes <= 0)
+            {
+                maxBytes = MaxDecompressedBaseline;
+            }
+
+            using var input = new MemoryStream(compressed.ToArray(), writable: false);
+            using var deflate = new DeflateStream(input, CompressionMode.Decompress, leaveOpen: true);
+            using var output = new MemoryStream();
+
+            var chunk = new byte[8192];
+            long total = 0;
+            while (true)
+            {
+                int read = deflate.Read(chunk, 0, chunk.Length);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                total += read;
+                if (total > maxBytes)
+                {
+                    throw new InvalidDataException("Decompressed baseline exceeds maximum limit of " + maxBytes + " bytes.");
+                }
+
+                output.Write(chunk, 0, read);
+            }
+
+            return output.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Pure-BCL WebSocket transport backed by <see cref="ClientWebSocket"/>.
+    /// Supports fragmented binary frames and maps RFC 6455 close codes 4001–4008, 1001, and 1006
+    /// directly to <see cref="StreamEnd"/>.
+    /// </summary>
+    public sealed class WebSocketTransport : ITransport
+    {
+        public const int DefaultMaxMessageBytes = DeflateCodec.MaxDecompressedBaseline;
+
+        private readonly ClientWebSocket _ws = new ClientWebSocket();
+        private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
+        private readonly CancellationTokenSource _cts = new CancellationTokenSource();
+        private readonly int _maxMessageBytes;
+
+        private Task? _receiveTask;
+        private int _closedRaised;
+        private int _disposed;
+
+        public WebSocketTransport(int maxMessageBytes = DefaultMaxMessageBytes)
+        {
+            if (maxMessageBytes <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxMessageBytes));
+            }
+
+            _maxMessageBytes = maxMessageBytes;
+        }
+
+        public event Action<byte[]>? MessageReceived;
+        public event Action<StreamEnd>? Closed;
+
+        public async Task ConnectAsync(Uri uri, CancellationToken ct = default)
+        {
+            if (uri == null)
+            {
+                throw new ArgumentNullException(nameof(uri));
+            }
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                throw new ObjectDisposedException(nameof(WebSocketTransport));
+            }
+
+            await _ws.ConnectAsync(uri, ct).ConfigureAwait(false);
+            _receiveTask = Task.Run(() => ReceiveLoopAsync(_cts.Token));
+        }
+
+        public async Task SendAsync(ReadOnlyMemory<byte> payload, CancellationToken ct = default)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                throw new ObjectDisposedException(nameof(WebSocketTransport));
+            }
+
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
+            await _sendLock.WaitAsync(linked.Token).ConfigureAwait(false);
             try
             {
-                uint member = 0;
-                ReadOnlySpan<byte> body = default;
-                var reader = new WireReader(serverMessage);
-                while (reader.Next())
+                if (_ws.State != WebSocketState.Open)
                 {
-                    if (reader.Field >= 1 && reader.Field <= ServerMessageMembers && reader.Type == WireType.LengthDelimited)
+                    throw new IOException("WebSocket is not open.");
+                }
+
+                await _ws.SendAsync(payload, WebSocketMessageType.Binary, endOfMessage: true, linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+        }
+
+        public async Task CloseAsync(int code = WebSocketCloseCodes.Normal, string reason = "", CancellationToken ct = default)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_ws.State == WebSocketState.Open || _ws.State == WebSocketState.CloseReceived)
+                {
+                    await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+                    try
                     {
-                        member = reader.Field;
-                        body = reader.ReadSpan();
+                        if (_ws.State == WebSocketState.Open || _ws.State == WebSocketState.CloseReceived)
+                        {
+                            await _ws.CloseOutputAsync((WebSocketCloseStatus)code, reason ?? string.Empty, ct).ConfigureAwait(false);
+                        }
+                    }
+                    finally
+                    {
+                        _sendLock.Release();
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Socket may already be closed or aborted.
+            }
+
+            CancelLoop();
+            RaiseClosed(StreamEnd.FromClose(code, reason));
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            CancelLoop();
+            try { _ws.Dispose(); } catch (Exception) { }
+            try { _cts.Dispose(); } catch (Exception) { }
+            try { _sendLock.Dispose(); } catch (Exception) { }
+        }
+
+        private void CancelLoop()
+        {
+            try
+            {
+                if (!_cts.IsCancellationRequested)
+                {
+                    _cts.Cancel();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        private async Task ReceiveLoopAsync(CancellationToken ct)
+        {
+            var chunk = new byte[8192];
+            MemoryStream? fragment = null;
+
+            try
+            {
+                while (!ct.IsCancellationRequested && _ws.State == WebSocketState.Open)
+                {
+                    ValueWebSocketReceiveResult result = await _ws.ReceiveAsync(new Memory<byte>(chunk), ct).ConfigureAwait(false);
+
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        int code = _ws.CloseStatus.HasValue
+                            ? (int)_ws.CloseStatus.Value
+                            : WebSocketCloseCodes.Abnormal;
+                        string desc = _ws.CloseStatusDescription ?? string.Empty;
+
+                        try
+                        {
+                            if (_ws.State == WebSocketState.CloseReceived)
+                            {
+                                await _ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, CancellationToken.None).ConfigureAwait(false);
+                            }
+                        }
+                        catch (Exception)
+                        {
+                        }
+
+                        RaiseClosed(StreamEnd.FromClose(code, desc));
+                        return;
+                    }
+
+                    if (result.MessageType != WebSocketMessageType.Binary)
+                    {
+                        if (result.EndOfMessage)
+                        {
+                            fragment?.SetLength(0);
+                        }
+
+                        continue;
+                    }
+
+                    if (result.EndOfMessage && (fragment == null || fragment.Length == 0))
+                    {
+                        if (result.Count > _maxMessageBytes)
+                        {
+                            RaiseClosed(new StreamEnd(StreamEndKind.Failed, WebSocketCloseCodes.Flooded, "inbound message exceeds size limit"));
+                            return;
+                        }
+
+                        byte[] payload = result.Count == 0 ? Array.Empty<byte>() : new byte[result.Count];
+                        if (result.Count > 0)
+                        {
+                            Buffer.BlockCopy(chunk, 0, payload, 0, result.Count);
+                        }
+
+                        MessageReceived?.Invoke(payload);
                     }
                     else
                     {
-                        reader.Skip();
+                        fragment ??= new MemoryStream(Math.Max(8192, result.Count * 2));
+                        if (fragment.Length + result.Count > _maxMessageBytes)
+                        {
+                            RaiseClosed(new StreamEnd(StreamEndKind.Failed, WebSocketCloseCodes.Flooded, "inbound message exceeds size limit"));
+                            return;
+                        }
+
+                        if (result.Count > 0)
+                        {
+                            fragment.Write(chunk, 0, result.Count);
+                        }
+
+                        if (result.EndOfMessage)
+                        {
+                            byte[] payload = fragment.ToArray();
+                            fragment.SetLength(0);
+                            MessageReceived?.Invoke(payload);
+                        }
                     }
                 }
-
-                if (member != ServerMessageGoodbye)
-                {
-                    return false;
-                }
-
-                goodbye = Read(body);
-                return true;
             }
-            catch (WireException)
+            catch (OperationCanceledException)
             {
-                return false;
             }
-        }
-
-        /// <summary>Reads a <c>Goodbye</c> message. It throws <see cref="WireException"/> for one that is malformed.</summary>
-        internal static Goodbye Read(ReadOnlySpan<byte> body)
-        {
-            int reason = 0;
-            string message = "";
-            var reader = new WireReader(body);
-            while (reader.Next())
+            catch (Exception ex)
             {
-                switch (reader.Field)
-                {
-                    case 1:
-                        reason = unchecked((int)reader.ReadUInt64());
-                        break;
-                    case 2:
-                        message = reader.ReadString();
-                        break;
-                    default:
-                        reader.Skip();
-                        break;
-                }
+                int code = _ws.CloseStatus.HasValue
+                    ? (int)_ws.CloseStatus.Value
+                    : WebSocketCloseCodes.Abnormal;
+                string desc = !string.IsNullOrEmpty(_ws.CloseStatusDescription)
+                    ? _ws.CloseStatusDescription!
+                    : ex.Message;
+                RaiseClosed(StreamEnd.FromClose(code, desc));
+                return;
+            }
+            finally
+            {
+                fragment?.Dispose();
             }
 
-            return new Goodbye((GoodbyeReason)reason, message);
+            int finalCode = _ws.CloseStatus.HasValue
+                ? (int)_ws.CloseStatus.Value
+                : WebSocketCloseCodes.Abnormal;
+            RaiseClosed(StreamEnd.FromClose(finalCode, _ws.CloseStatusDescription));
         }
 
-        public override string ToString() => "goodbye " + Reason + " (" + End + "): " + Message;
-    }
-
-    /// <summary>
-    /// The seam between a session and the network: one stream of whole messages each way. A
-    /// <see cref="ShardSession"/> writes <c>ClientMessage</c> bytes to it and takes
-    /// <c>ServerMessage</c> bytes from its <see cref="Inbound"/> queue, and knows nothing else about
-    /// how they travel.
-    /// </summary>
-    /// <remarks>
-    /// The session calls every member from the one thread that drives it, and never blocks: an
-    /// implementation that does its I/O elsewhere queues in <see cref="Send"/> and hands over
-    /// through <see cref="Inbound"/>, which its reader may add to from any thread. A reader awaits
-    /// what <see cref="InboundQueue.Add"/> returns before it reads the next message, and stops for
-    /// good when it says false. An implementation must not call back into the session.
-    /// </remarks>
-    public interface ITransport
-    {
-        /// <summary>
-        /// Queues one <c>ClientMessage</c>. The span is the session's buffer and is valid only for
-        /// the length of the call.
-        /// </summary>
-        void Send(ReadOnlySpan<byte> message);
-
-        /// <summary>
-        /// What has arrived on the stream and waits for the session, in arrival order: the
-        /// transport adds every <c>ServerMessage</c> to it, and the session takes them in
-        /// <see cref="ShardSession.Poll"/>, under its <see cref="ShardSession.InboundBudget"/>.
-        /// </summary>
-        InboundQueue Inbound { get; }
-
-        /// <summary>
-        /// Whether the stream has ended and every message that arrived has been handed over: the
-        /// stream is over and <see cref="Inbound"/> is empty.
-        /// </summary>
-        bool IsClosed { get; }
-
-        /// <summary>
-        /// Why the stream ended. It is <see cref="StreamEnd.None"/> until <see cref="IsClosed"/> is
-        /// true, and does not change after.
-        /// </summary>
-        StreamEnd End { get; }
-
-        /// <summary>Ends the stream. Closing twice is harmless.</summary>
-        void Close();
-    }
-
-    /// <summary>
-    /// A transport that can look for a replacement notice beyond a discarded backlog.
-    /// The session stops accepting commands and polls for IsClosed while the transport drains.
-    /// </summary>
-    public interface IBacklogDrain
-    {
-        /// <summary>Stop sending and close after a bounded wait for the stream's end.</summary>
-        void DrainAfterOverflow();
-    }
-
-    /// <summary>
-    /// A transport that is two queues in memory: what tests, tools and offline replay put under a
-    /// session. Whoever plays the shard calls <see cref="Deliver"/> and reads <see cref="Sent"/>.
-    /// </summary>
-    public sealed class InMemoryTransport : ITransport
-    {
-        private readonly List<byte[]> _sent = new List<byte[]>();
-        private StreamEnd _end;
-
-        /// <summary>Makes a transport whose queue measures age by the machine's monotonic clock.</summary>
-        public InMemoryTransport()
-            : this(null)
+        private void RaiseClosed(StreamEnd end)
         {
-        }
-
-        /// <summary>Makes a transport whose queue measures age by the given clock: a test's.</summary>
-        public InMemoryTransport(Func<TimeSpan>? clock)
-        {
-            Inbound = new InboundQueue(clock);
-        }
-
-        /// <summary>The messages the session has sent, oldest first.</summary>
-        public IReadOnlyList<byte[]> Sent => _sent;
-
-        public InboundQueue Inbound { get; }
-
-        public bool IsClosed => _end != StreamEnd.None && Inbound.IsEmpty;
-
-        public StreamEnd End => IsClosed ? _end : StreamEnd.None;
-
-        /// <summary>
-        /// Delivers one <c>ServerMessage</c> to the session's queue. While the queue is full the
-        /// message is held back (<see cref="InboundQueue.Held"/>), as unread bytes wait on a socket,
-        /// until Poll makes room. Once the session has fallen behind, or given the stream up, it is
-        /// dropped.
-        /// </summary>
-        /// <remarks>
-        /// A message's age counts from when it enters the queue, by the clock the transport was
-        /// made with. A session that polls within <see cref="InboundBudget.MaxAge"/> of that gets
-        /// everything delivered, in order, over as many Polls as it takes; one that does not falls
-        /// behind and loses the rest of the stream. A tool that delivers a recording whole and
-        /// applies it at its own pace gives its session <see cref="InboundBudget.Unbounded"/>.
-        /// </remarks>
-        public void Deliver(ReadOnlySpan<byte> message) => _ = Inbound.Add(message);
-
-        public void Send(ReadOnlySpan<byte> message)
-        {
-            if (_end == StreamEnd.None)
+            if (Interlocked.Exchange(ref _closedRaised, 1) == 0)
             {
-                _sent.Add(message.ToArray());
-            }
-        }
-
-        /// <summary>Ends the stream. Messages already delivered can still be received.</summary>
-        public void Close() => Close(StreamEnd.Closed);
-
-        /// <summary>Ends the stream as the shard does, for a reason. The first reason given stands.</summary>
-        public void Close(StreamEnd reason)
-        {
-            if (_end == StreamEnd.None)
-            {
-                _end = reason == StreamEnd.None ? StreamEnd.Closed : reason;
+                Closed?.Invoke(end);
             }
         }
     }

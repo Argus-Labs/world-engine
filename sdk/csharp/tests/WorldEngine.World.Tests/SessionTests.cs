@@ -1,686 +1,961 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Google.Protobuf;
 using NUnit.Framework;
-using Shard.Combat;
-using Frame = WorldEngine.Proto.World.V3;
 
 namespace WorldEngine.World.Tests
 {
-    /// <summary>
-    /// The rules of FRAME.md as the API shows them to a game: commands and their replies, what is
-    /// skipped, the two epochs, and what handlers may do. The golden corpus holds the same rules
-    /// byte for byte; these tests hold the session to them through its public surface.
-    /// </summary>
-    public class SessionTests
+    internal sealed class FakeTransport : ITransport
     {
-        private static readonly Entity Ann = new Entity(1, 1);
-        private static readonly Entity Bob = new Entity(2, 1);
+        public readonly List<byte[]> Sent = new List<byte[]>();
+        public Uri? ConnectedUri { get; private set; }
+        public int CloseCode { get; private set; }
+        public string CloseReason { get; private set; } = string.Empty;
+        public bool IsDisposed { get; private set; }
 
-        [SetUp]
-        public void NoSynchronizationContext()
+        public event Action<byte[]>? MessageReceived;
+        public event Action<StreamEnd>? Closed;
+
+        public Task ConnectAsync(Uri uri, CancellationToken ct = default)
         {
-            // A continuation of an awaited command then runs where the reply is applied: inside Poll.
-            SynchronizationContext.SetSynchronizationContext(null);
+            ConnectedUri = uri;
+            return Task.CompletedTask;
+        }
+
+        public Task SendAsync(ReadOnlyMemory<byte> payload, CancellationToken ct = default)
+        {
+            Sent.Add(payload.ToArray());
+            return Task.CompletedTask;
+        }
+
+        public Task CloseAsync(int code = WebSocketCloseCodes.Normal, string reason = "", CancellationToken ct = default)
+        {
+            CloseCode = code;
+            CloseReason = reason;
+            Closed?.Invoke(StreamEnd.FromClose(code, reason));
+            return Task.CompletedTask;
+        }
+
+        public void Deliver(byte[] frame) => MessageReceived?.Invoke(frame);
+
+        public void SimulateClose(int code, string reason = "") => Closed?.Invoke(StreamEnd.FromClose(code, reason));
+
+        public void Dispose() => IsDisposed = true;
+    }
+
+    internal static class WireFrameHelper
+    {
+        public static byte[] ServerHello(
+            HelloStatus status,
+            string hash = "hash-v1",
+            ulong rev = 1,
+            uint tickRate = 20,
+            string sessionId = "sess-1",
+            string message = "")
+        {
+            var w = new MsgPackWriter();
+            w.WriteArrayHeader(2);
+            w.WriteUInt64(1);
+            w.WriteArrayHeader(6);
+            w.WriteUInt64((ulong)status);
+            w.WriteString(hash);
+            w.WriteUInt64(rev);
+            w.WriteUInt64(tickRate);
+            w.WriteString(sessionId);
+            w.WriteString(message);
+            return w.ToArray();
+        }
+
+        public static byte[] BaselineBody(
+            ulong tick,
+            bool reset,
+            (uint TypeId, byte[] Rows)[]? maps = null,
+            (uint TypeId, byte[] Value)[]? vars = null,
+            (uint TypeId, byte[] Value)[]? players = null)
+        {
+            maps ??= Array.Empty<(uint, byte[])>();
+            vars ??= Array.Empty<(uint, byte[])>();
+            players ??= Array.Empty<(uint, byte[])>();
+
+            var w = new MsgPackWriter();
+            w.WriteArrayHeader(5);
+            w.WriteUInt64(tick);
+            w.WriteBool(reset);
+
+            w.WriteArrayHeader(maps.Length);
+            foreach (var (tid, rows) in maps)
+            {
+                w.WriteArrayHeader(2);
+                w.WriteUInt64(tid);
+                w.WriteBytes(rows);
+            }
+
+            w.WriteArrayHeader(vars.Length);
+            foreach (var (tid, val) in vars)
+            {
+                w.WriteArrayHeader(2);
+                w.WriteUInt64(tid);
+                w.WriteBytes(val);
+            }
+
+            w.WriteArrayHeader(players.Length);
+            foreach (var (tid, val) in players)
+            {
+                w.WriteArrayHeader(2);
+                w.WriteUInt64(tid);
+                w.WriteBytes(val);
+            }
+
+            return w.ToArray();
+        }
+
+        public static byte[] BaselineFrame(byte[] body)
+        {
+            var w = new MsgPackWriter();
+            w.WriteArrayHeader(2);
+            w.WriteUInt64(2);
+            var env = w.ToArray();
+            var full = new byte[env.Length + body.Length];
+            Buffer.BlockCopy(env, 0, full, 0, env.Length);
+            Buffer.BlockCopy(body, 0, full, env.Length, body.Length);
+            return full;
+        }
+
+        public static byte[] CompressedBaselineFrame(byte[] body)
+        {
+            using var ms = new MemoryStream();
+            using (var ds = new DeflateStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                ds.Write(body, 0, body.Length);
+            }
+
+            byte[] compressed = ms.ToArray();
+            var w = new MsgPackWriter();
+            w.WriteArrayHeader(2);
+            w.WriteUInt64(5);
+            w.WriteArrayHeader(1);
+            w.WriteBytes(compressed);
+            return w.ToArray();
+        }
+
+        public static byte[] SharedBlock(
+            (uint TypeId, byte[] Rows)[]? mapUpserts = null,
+            (uint TypeId, byte[] Keys)[]? mapDeletes = null,
+            (uint TypeId, byte[] Value)[]? vars = null,
+            (uint OrderIdx, uint TypeId, byte[] Payload)[]? bcastEvents = null)
+        {
+            mapUpserts ??= Array.Empty<(uint, byte[])>();
+            mapDeletes ??= Array.Empty<(uint, byte[])>();
+            vars ??= Array.Empty<(uint, byte[])>();
+            bcastEvents ??= Array.Empty<(uint, uint, byte[])>();
+
+            var w = new MsgPackWriter();
+            w.WriteArrayHeader(4);
+
+            w.WriteArrayHeader(mapUpserts.Length);
+            foreach (var (tid, rows) in mapUpserts)
+            {
+                w.WriteArrayHeader(2);
+                w.WriteUInt64(tid);
+                w.WriteBytes(rows);
+            }
+
+            w.WriteArrayHeader(mapDeletes.Length);
+            foreach (var (tid, keys) in mapDeletes)
+            {
+                w.WriteArrayHeader(2);
+                w.WriteUInt64(tid);
+                w.WriteBytes(keys);
+            }
+
+            w.WriteArrayHeader(vars.Length);
+            foreach (var (tid, val) in vars)
+            {
+                w.WriteArrayHeader(2);
+                w.WriteUInt64(tid);
+                w.WriteBytes(val);
+            }
+
+            w.WriteArrayHeader(bcastEvents.Length);
+            foreach (var (ord, tid, payload) in bcastEvents)
+            {
+                w.WriteArrayHeader(3);
+                w.WriteUInt64(ord);
+                w.WriteUInt64(tid);
+                w.WriteBytes(payload);
+            }
+
+            return w.ToArray();
+        }
+
+        public static byte[] OwnBlock(
+            (uint TypeId, byte[] Value)[]? playerUpserts = null,
+            uint[]? playerDeletes = null,
+            (uint OrderIdx, uint TypeId, byte[] Payload)[]? toEvents = null,
+            (ulong Seq, ReplyCode Code, string Message)[]? replies = null)
+        {
+            playerUpserts ??= Array.Empty<(uint, byte[])>();
+            playerDeletes ??= Array.Empty<uint>();
+            toEvents ??= Array.Empty<(uint, uint, byte[])>();
+            replies ??= Array.Empty<(ulong, ReplyCode, string)>();
+
+            var w = new MsgPackWriter();
+            w.WriteArrayHeader(4);
+
+            w.WriteArrayHeader(playerUpserts.Length);
+            foreach (var (tid, val) in playerUpserts)
+            {
+                w.WriteArrayHeader(2);
+                w.WriteUInt64(tid);
+                w.WriteBytes(val);
+            }
+
+            w.WriteArrayHeader(playerDeletes.Length);
+            foreach (uint tid in playerDeletes)
+            {
+                w.WriteUInt64(tid);
+            }
+
+            w.WriteArrayHeader(toEvents.Length);
+            foreach (var (ord, tid, payload) in toEvents)
+            {
+                w.WriteArrayHeader(3);
+                w.WriteUInt64(ord);
+                w.WriteUInt64(tid);
+                w.WriteBytes(payload);
+            }
+
+            w.WriteArrayHeader(replies.Length);
+            foreach (var (seq, code, msg) in replies)
+            {
+                w.WriteArrayHeader(3);
+                w.WriteUInt64(seq);
+                w.WriteUInt64((ulong)code);
+                w.WriteString(msg);
+            }
+
+            return w.ToArray();
+        }
+
+        public static byte[] TickFrame(ulong tick, bool reset, byte[]? sharedBlock, byte[]? ownBlock = null)
+        {
+            var w = new MsgPackWriter();
+            w.WriteArrayHeader(2);
+            w.WriteUInt64(3);
+            w.WriteArrayHeader(4);
+            w.WriteUInt64(tick);
+            w.WriteBool(reset);
+            w.WriteBytes(sharedBlock);
+            w.WriteBytes(ownBlock);
+            return w.ToArray();
+        }
+
+        public static byte[] GoodbyeFrame(GoodbyeReason reason, string message)
+        {
+            var w = new MsgPackWriter();
+            w.WriteArrayHeader(2);
+            w.WriteUInt64(4);
+            w.WriteArrayHeader(2);
+            w.WriteUInt64((ulong)reason);
+            w.WriteString(message);
+            return w.ToArray();
+        }
+
+        public static byte[] EncodeInt32(int v)
+        {
+            var w = new MsgPackWriter();
+            w.WriteInt64(v);
+            return w.ToArray();
+        }
+
+        public static byte[] EncodeString(string s)
+        {
+            var w = new MsgPackWriter();
+            w.WriteString(s);
+            return w.ToArray();
+        }
+
+        public static byte[] EncodeMapRows(params (ulong Key, int Value)[] rows)
+        {
+            var w = new MsgPackWriter();
+            w.WriteArrayHeader(rows.Length);
+            foreach (var (k, v) in rows)
+            {
+                w.WriteArrayHeader(2);
+                w.WriteUInt64(k);
+                w.WriteInt64(v);
+            }
+
+            return w.ToArray();
+        }
+
+        public static byte[] EncodeDeleteKeys(params ulong[] keys)
+        {
+            var w = new MsgPackWriter();
+            w.WriteArrayHeader(keys.Length);
+            foreach (ulong k in keys)
+            {
+                w.WriteUInt64(k);
+            }
+
+            return w.ToArray();
+        }
+    }
+
+    public sealed class SessionTests
+    {
+        private static readonly SyncMapType<ulong, int> ScoresMap = new SyncMapType<ulong, int>(
+            101u, "game.Score", (ref MsgPackReader r) => r.ReadUInt64(), (ref MsgPackReader r) => r.ReadInt32());
+
+        private static readonly SyncVarType<uint> RoundVar = new SyncVarType<uint>(
+            102u, "game.Round", (ref MsgPackReader r) => r.ReadUInt32());
+
+        private static readonly SyncPlayerType<int> HandVar = new SyncPlayerType<int>(
+            103u, "game.Hand", (ref MsgPackReader r) => r.ReadInt32());
+
+        private static readonly CommandType<int> MoveCmd = new CommandType<int>(
+            104u, "game.Move",
+            (ref MsgPackReader r) => r.ReadInt32(),
+            (MsgPackWriter w, in int v) => w.WriteInt64(v));
+
+        private static readonly EventType<string> PingEvent = new EventType<string>(
+            105u, "game.Ping", (ref MsgPackReader r) => r.ReadString());
+
+        private static readonly WorldSchema TestSchema = new WorldSchema(
+            4u,
+            "hash-v2",
+            2UL,
+            new[] { "hash-v1" },
+            new ITypeDescriptor[] { ScoresMap, RoundVar, HandVar, MoveCmd, PingEvent });
+
+        [Test]
+        public async Task ClientHelloEncodesExactV4WireEnvelope()
+        {
+            var tr = new FakeTransport();
+            using var session = new ShardSession(TestSchema);
+
+            await session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions
+            {
+                AuthToken = "jwt-secret",
+                DevPlayer = "alice",
+                Transport = tr,
+            });
+
+            Assert.That(session.Status, Is.EqualTo(SessionStatus.Connecting));
+            Assert.That(tr.Sent.Count, Is.EqualTo(1));
+
+            var r = new MsgPackReader(tr.Sent[0]);
+            Assert.That(r.ReadArrayHeader(), Is.EqualTo(2));
+            Assert.That(r.ReadUInt32(), Is.EqualTo(1u)); // ClientFrameHello
+            Assert.That(r.ReadArrayHeader(), Is.EqualTo(6));
+            Assert.That(r.ReadUInt32(), Is.EqualTo(4u));
+            Assert.That(r.ReadString(), Is.EqualTo("hash-v2"));
+            Assert.That(r.ReadUInt64(), Is.EqualTo(2UL));
+            Assert.That(r.ReadArrayHeader(), Is.EqualTo(1));
+            Assert.That(r.ReadString(), Is.EqualTo("hash-v1"));
+            Assert.That(r.ReadString(), Is.EqualTo("jwt-secret"));
+            Assert.That(r.ReadString(), Is.EqualTo("alice"));
+            Assert.That(r.Remaining, Is.Zero);
         }
 
         [Test]
-        public void EventsOfEveryTypeArriveInTheOrderTheShardEmittedThem()
+        public async Task ServerHelloHandlesAllFiveStatusesAndUpdateRequiredIsTerminal()
         {
-            EventType<DamageDealt> damage = CombatSchema.DamageDealt;
-            var healed = new EventType<DamageDealt>(9, "combat.Healed", damage.Read, damage.Json);
-            using var session = new ShardSession(new Schema(CombatSchema.ProtocolEpoch, CombatSchema.SchemaHash, damage, healed));
-            var transport = new InMemoryTransport();
-            session.Connect(transport);
-            void Deliver(Frame.ServerMessage message)
+            var cases = new[]
             {
-                transport.Deliver(message.ToByteArray());
+                (HelloStatus.UpdateRequired, StreamEndKind.UpdateRequired, 4004, SessionStatus.UpdateRequired, true, false),
+                (HelloStatus.Unauthorized, StreamEndKind.Unauthorized, 4003, SessionStatus.Disconnected, false, false),
+                (HelloStatus.Rejected, StreamEndKind.Failed, 4008, SessionStatus.Failed, true, false),
+                (HelloStatus.ServerOlder, StreamEndKind.Unavailable, 4007, SessionStatus.Disconnected, false, true),
+            };
+
+            foreach (var (helloStatus, expectedKind, expectedCode, expectedSessionStatus, terminal, mayReconnect) in cases)
+            {
+                var tr = new FakeTransport();
+                using var session = new ShardSession(TestSchema);
+                StreamEnd? ended = null;
+                session.Ended += e => ended = e;
+
+                await session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions { Transport = tr });
+                tr.Deliver(WireFrameHelper.ServerHello(helloStatus, "srv-hash", 5, 20, "", "reason-" + helloStatus));
                 session.Poll();
-            }
 
-            Frame.Event Healed(int amount)
-            {
-                Frame.Event e = FakeShard.Damage(Ann, amount);
-                e.TypeId = healed.Id;
-                return e;
-            }
+                Assert.That(ended.HasValue, Is.True);
+                Assert.That(ended!.Value.Kind, Is.EqualTo(expectedKind));
+                Assert.That(ended.Value.CloseCode, Is.EqualTo(expectedCode));
+                Assert.That(ended.Value.IsTerminal, Is.EqualTo(terminal));
+                Assert.That(ended.Value.MayReconnect, Is.EqualTo(mayReconnect));
+                Assert.That(session.Status, Is.EqualTo(expectedSessionStatus));
+                Assert.That(session.Ready, Is.False);
 
-            var seen = new List<string>();
-            var observed = new List<uint>();
-            session.EventReceived += (type, _) => observed.Add(type.Id);
-            session.Events(damage).Subscribe(d => seen.Add("damage " + d.Amount));
-            session.Events(healed).Subscribe(d => seen.Add("healed " + d.Amount));
-            Deliver(new Frame.ServerMessage
-            {
-                Hello = new Frame.ServerHello
+                if (helloStatus == HelloStatus.UpdateRequired)
                 {
-                    ProtocolEpoch = CombatSchema.ProtocolEpoch,
-                    SchemaHash = ByteString.CopyFrom(CombatSchema.SchemaHash),
-                    StreamEpoch = 1,
-                    Status = Frame.HelloStatus.Ok,
-                    TickRate = 20,
+                    Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions { Transport = new FakeTransport() }));
+                }
+            }
+
+            // HelloOK transitions to Syncing and records server metadata.
+            {
+                var tr = new FakeTransport();
+                using var session = new ShardSession(TestSchema);
+                await session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions { Transport = tr });
+                tr.Deliver(WireFrameHelper.ServerHello(HelloStatus.Ok, "hash-v2", 2, 30, "sess-42"));
+                session.Poll();
+
+                Assert.That(session.Status, Is.EqualTo(SessionStatus.Syncing));
+                Assert.That(session.TickRate, Is.EqualTo(30u));
+                Assert.That(session.SessionId, Is.EqualTo("sess-42"));
+                Assert.That(session.ServerSchemaHash, Is.EqualTo("hash-v2"));
+                Assert.That(session.ServerSchemaRevision, Is.EqualTo(2UL));
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task BaselineAndCompressedBaselinePopulateStoresAndSkipUnknownTypeIds(bool compressed)
+        {
+            var tr = new FakeTransport();
+            using var session = new ShardSession(TestSchema);
+            bool baselineFired = false;
+            session.BaselineApplied += () => baselineFired = true;
+
+            var scores = session.Map(ScoresMap);
+            var round = session.Var(RoundVar);
+            var hand = session.PlayerVar(HandVar);
+
+            Assert.That(round.HasValue, Is.False);
+            Assert.That(hand.HasValue, Is.False);
+            Assert.Throws<InvalidOperationException>(() => _ = round.Value);
+            Assert.Throws<InvalidOperationException>(() => _ = hand.Value);
+
+            await session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions { Transport = tr });
+            tr.Deliver(WireFrameHelper.ServerHello(HelloStatus.Ok, tickRate: 20, sessionId: "s-1"));
+
+            // Include known + unknown typeIds (9999) in maps, vars, and playerVars.
+            var rows = new (ulong, int)[compressed ? 200 : 3];
+            for (int i = 0; i < rows.Length; i++)
+            {
+                rows[i] = ((ulong)(100 - i + 1000), i * 10);
+            }
+
+            byte[] body = WireFrameHelper.BaselineBody(
+                tick: 50,
+                reset: false,
+                maps: new[]
+                {
+                    (9999u, WireFrameHelper.EncodeMapRows((1UL, 999))),
+                    (ScoresMap.TypeId, WireFrameHelper.EncodeMapRows(rows)),
                 },
-            });
-            Deliver(new Frame.ServerMessage { Baseline = new Frame.Baseline { Tick = 10 } });
+                vars: new[]
+                {
+                    (9998u, WireFrameHelper.EncodeInt32(123)),
+                    (RoundVar.TypeId, WireFrameHelper.EncodeInt32(7)),
+                },
+                players: new[]
+                {
+                    (9997u, WireFrameHelper.EncodeInt32(55)),
+                    (HandVar.TypeId, WireFrameHelper.EncodeInt32(42)),
+                });
 
-            var frame = new Frame.TickFrame { Tick = 11 };
-            frame.Events.Add(FakeShard.Damage(Ann, 1));
-            frame.Events.Add(Healed(2));
-            frame.Events.Add(new Frame.Event { TypeId = 4243, Payload = ByteString.CopyFrom(0xff) });
-            frame.Events.Add(Healed(3));
-            frame.Events.Add(FakeShard.Damage(Ann, 4));
-            Deliver(new Frame.ServerMessage { Tick = frame });
+            tr.Deliver(compressed ? WireFrameHelper.CompressedBaselineFrame(body) : WireFrameHelper.BaselineFrame(body));
+            Assert.That(session.Poll(), Is.EqualTo(2));
 
+            Assert.That(baselineFired, Is.True);
             Assert.That(session.Status, Is.EqualTo(SessionStatus.Live));
-            Assert.That(seen, Is.EqualTo(new[] { "damage 1", "healed 2", "healed 3", "damage 4" }));
-            Assert.That(observed, Is.EqualTo(new uint[] { 3, 9, 9, 3 }));
-        }
+            Assert.That(session.Ready, Is.True);
+            Assert.That(session.Tick, Is.EqualTo(50UL));
+            Assert.That(scores.Count, Is.EqualTo(rows.Length));
 
-        [Test]
-        public void LeavingInsideAnEventStopsTheRestOfTheFrame()
-        {
-            var shard = new FakeShard();
-            shard.GoLive(1);
-            var seen = new List<int>();
-            shard.Client.Combat.DamageDealt += e =>
+            // Verify insertion order is preserved identically to baseline wire order.
+            int idx = 0;
+            foreach (ulong k in scores.Keys)
             {
-                seen.Add(e.Amount);
-                shard.Session.Forget();
-            };
-            shard.Tick(new Frame.TickFrame { Tick = 2, Events = { FakeShard.Damage(Ann, 9), FakeShard.Damage(Ann, 2) } });
-            Assert.That(seen, Is.EqualTo(new[] { 9 }));
-        }
-
-        [Test]
-        public void EveryCommandGetsItsOwnReply()
-        {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 100, 100));
-
-            Task<Result> first = shard.Client.Combat.Attack(Ann, 1);
-            Task<Result> second = shard.Client.Combat.CastShatter(Ann);
-            Task<Result> third = shard.Client.Combat.Attack(Bob, 3);
-
-            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 1, 2, 3 }));
-            Assert.That(shard.Session.PendingCommands, Is.EqualTo(3));
-
-            // Replies in another order than the commands, one for a command nobody sent, one twice.
-            var frame = new Frame.TickFrame { Tick = 11 };
-            frame.Replies.Add(FakeShard.Reply(3, Frame.ReplyCode.Rejected, "no such target"));
-            frame.Replies.Add(FakeShard.Reply(77));
-            frame.Replies.Add(FakeShard.Reply(1));
-            frame.Replies.Add(FakeShard.Reply(1, Frame.ReplyCode.Internal, "again"));
-            shard.Tick(frame);
-
-            Assert.That(first.IsCompleted && third.IsCompleted, Is.True);
-            Assert.That(second.IsCompleted, Is.False);
-            Assert.That(first.Result.Ok, Is.True);
-            Assert.That(first.Result.Error, Is.Empty);
-            Assert.That(third.Result.Ok, Is.False);
-            Assert.That(third.Result.Code, Is.EqualTo(ResultCode.Rejected));
-            Assert.That(third.Result.Error, Is.EqualTo("no such target"));
-            Assert.That(shard.Session.PendingCommands, Is.EqualTo(1));
-
-            var later = new Frame.TickFrame { Tick = 15 };
-            later.Replies.Add(FakeShard.Reply(2, (Frame.ReplyCode)99, "from the future"));
-            shard.Tick(later);
-
-            // A reply code this client does not know is a failure.
-            Assert.That(second.Result.Ok, Is.False);
-            Assert.That((int)second.Result.Code, Is.EqualTo(99));
-            Assert.That(second.Result.Error, Is.EqualTo("from the future"));
-            Assert.That(shard.Session.PendingCommands, Is.EqualTo(0));
-        }
-
-        [Test]
-        public void AReplyCompletesAfterTheEffectsOfItsFrame()
-        {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 100, 100));
-
-            int seen = -1;
-            bool eventFirst = false, gotEvent = false;
-            shard.Client.Combat.DamageDealt += d => gotEvent = true;
-
-            async Task AttackThenLook()
-            {
-                Result result = await shard.Client.Combat.Attack(Ann, 10);
-                Assert.That(result.Ok, Is.True);
-                shard.Client.State.TryGet(Ann, out Health health);
-                seen = health.Current;
-                eventFirst = gotEvent;
+                Assert.That(k, Is.EqualTo(rows[idx].Item1));
+                Assert.That(scores[k], Is.EqualTo(rows[idx].Item2));
+                idx++;
             }
 
-            Task running = AttackThenLook();
-
-            var frame = new Frame.TickFrame { Tick = 11 };
-            frame.Replies.Add(FakeShard.Reply(1));
-            frame.Events.Add(FakeShard.Damage(Ann, 10));
-            frame.Upserts.Add(FakeShard.Health((Ann, 90, 100)));
-            shard.Tick(frame);
-
-            Assert.That(running.IsCompletedSuccessfully, Is.True);
-            Assert.That(seen, Is.EqualTo(90));
-            Assert.That(eventFirst, Is.True);
-        }
-
-        // The continuation of an awaited command runs while the session applies the frame, and may
-        // send the next command from there.
-        [Test]
-        public void ACommandCanBeSentFromTheContinuationOfAnother()
-        {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 100, 100));
-            var results = new List<Result>();
-
-            async Task Combo()
-            {
-                results.Add(await shard.Client.Combat.CastShatter(Ann));
-                results.Add(await shard.Client.Combat.Attack(Ann, 10));
-                results.Add(await shard.Client.Combat.Attack(Ann, 20));
-            }
-
-            Task combo = Combo();
-            for (ulong seq = 1; seq <= 3; seq++)
-            {
-                Assert.That(shard.CommandSeqs(), Has.Count.EqualTo((int)seq), "one command at a time");
-
-                var frame = new Frame.TickFrame { Tick = 10 + seq };
-                frame.Replies.Add(FakeShard.Reply(seq, seq == 2 ? Frame.ReplyCode.Rejected : Frame.ReplyCode.Ok));
-                shard.Tick(frame);
-            }
-
-            Assert.That(combo.IsCompletedSuccessfully, Is.True);
-            Assert.That(results.ConvertAll(r => r.Code), Is.EqualTo(new[] { ResultCode.Ok, ResultCode.Rejected, ResultCode.Ok }));
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Live));
+            Assert.That(round.HasValue, Is.True);
+            Assert.That(round.Value, Is.EqualTo(7u));
+            Assert.That(hand.HasValue, Is.True);
+            Assert.That(hand.Value, Is.EqualTo(42));
         }
 
         [Test]
-        public void HandlersMaySendWatchAndUnsubscribeWhileAFrameIsApplied()
+        public async Task TickAppliesDeltasSkipsUnknownTypeIdsMergesEventsInOrderAndCompletesAllReplyCodes()
         {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 100, 100), (Bob, 50, 50));
-            var seen = new List<string>();
-            IDisposable? watch = null;
+            var tr = new FakeTransport();
+            using var session = new ShardSession(TestSchema);
 
-            void OnDamage(DamageDealt d)
-            {
-                seen.Add("event " + d.Amount);
-                shard.Client.Combat.DamageDealt -= OnDamage;
-                shard.Client.Combat.Attack(d.Target, 1);
-                watch = shard.Client.State.Watch<Health>(Bob, hp => seen.Add("bob " + hp.Current));
-            }
+            var scores = session.Map(ScoresMap);
+            var round = session.Var(RoundVar);
+            var hand = session.PlayerVar(HandVar);
+            var pings = session.Events(PingEvent);
 
-            shard.Client.Combat.DamageDealt += OnDamage;
-            shard.Client.State.Table<Health>().Updated += (Entity entity, in Health before, in Health now) =>
-            {
-                seen.Add("updated " + before.Current + " -> " + now.Current);
-                watch?.Dispose();
-            };
+            var mapChanges = new List<(ulong Key, RowChange Change)>();
+            scores.Changed += (k, c) => mapChanges.Add((k, c));
 
-            var frame = new Frame.TickFrame { Tick = 11 };
-            frame.Events.Add(FakeShard.Damage(Ann, 7));
-            frame.Events.Add(FakeShard.Damage(Ann, 8));
-            shard.Tick(frame);
+            var playerChanges = new List<bool>();
+            hand.Changed += present => playerChanges.Add(present);
 
-            var next = new Frame.TickFrame { Tick = 12 };
-            next.Upserts.Add(FakeShard.Health((Bob, 40, 50), (Bob, 30, 50)));
-            shard.Tick(next);
+            var receivedEvents = new List<(string Tag, ulong Tick)>();
+            pings.Received += (tag, tick) => receivedEvents.Add((tag, tick));
 
-            Assert.That(seen, Is.EqualTo(new[] { "event 7", "bob 50", "updated 50 -> 40", "updated 40 -> 30" }));
-            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 1 }));
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Live));
-        }
+            await session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions { Transport = tr });
+            tr.Deliver(WireFrameHelper.ServerHello(HelloStatus.Ok));
+            tr.Deliver(WireFrameHelper.BaselineFrame(WireFrameHelper.BaselineBody(
+                tick: 10,
+                reset: false,
+                maps: new[] { (ScoresMap.TypeId, WireFrameHelper.EncodeMapRows((10UL, 1), (20UL, 2), (30UL, 3))) },
+                vars: new[] { (RoundVar.TypeId, WireFrameHelper.EncodeInt32(1)) },
+                players: new[] { (HandVar.TypeId, WireFrameHelper.EncodeInt32(100)) })));
+            session.Poll();
+            mapChanges.Clear();
+            playerChanges.Clear();
 
-        [Test]
-        public void WatchFollowsOneRow()
-        {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 100, 100));
-            var seen = new List<string>();
+            // Send 5 commands: they should coalesce into a SINGLE CommandBatch frame!
+            Task<Result> c1 = session.Send(MoveCmd, 1);
+            Task<Result> c2 = session.Send(MoveCmd, 2);
+            Task<Result> c3 = session.Send(MoveCmd, 3);
+            Task<Result> c4 = session.Send(MoveCmd, 4);
+            Task<Result> c5 = session.Send(MoveCmd, 5);
+            Assert.That(session.PendingCommands, Is.EqualTo(5));
 
-            // The sketch's usage: the row now, if there is one, and every change after.
-            IDisposable ann = shard.Client.State.Watch<Health>(Ann, hp => seen.Add("ann " + hp.Current + "/" + hp.Max), () => seen.Add("ann gone"));
-            IDisposable bob = shard.Client.State.Watch<Health>(Bob, hp => seen.Add("bob " + hp.Current));
+            session.FlushCommands();
+            Assert.That(tr.Sent.Count, Is.EqualTo(2)); // [0] = ClientHello, [1] = single CommandBatch with 5 items!
 
-            var frame = new Frame.TickFrame { Tick = 11 };
-            frame.Upserts.Add(FakeShard.Health((Ann, 90, 100), (Bob, 5, 5)));
-            frame.Deletes.Add(FakeShard.DeleteHealth(Ann, new Entity(9, 9)));
-            shard.Tick(frame);
+            var batchReader = new MsgPackReader(tr.Sent[1]);
+            Assert.That(batchReader.ReadArrayHeader(), Is.EqualTo(2));
+            Assert.That(batchReader.ReadUInt32(), Is.EqualTo(2u)); // ClientFrameCommandBatch
+            Assert.That(batchReader.ReadArrayHeader(), Is.EqualTo(5));
 
-            ann.Dispose();
-            ann.Dispose();
-
-            var next = new Frame.TickFrame { Tick = 12 };
-            next.Upserts.Add(FakeShard.Health((Ann, 1, 1), (Bob, 4, 5)));
-            shard.Tick(next);
-
-            Assert.That(seen, Is.EqualTo(new[] { "ann 100/100", "ann 90/100", "bob 5", "ann gone", "bob 4" }));
-
-            // A reset of the run ends every watch: the entity ID names another entity from now on.
-            var reset = new Frame.TickFrame { Tick = 13, Reset = true };
-            reset.Deletes.Add(FakeShard.DeleteHealth(Ann, Bob));
-            bool told = false;
-            shard.Session.RunReset += () => told = true;
-            shard.Tick(reset);
-
-            var after = new Frame.TickFrame { Tick = 14 };
-            after.Upserts.Add(FakeShard.Health((Bob, 77, 77)));
-            shard.Tick(after);
-
-            Assert.That(told, Is.True);
-            Assert.That(seen, Has.Count.EqualTo(5), "nothing for the entity that took Bob's ID");
-            bob.Dispose();
-        }
-
-        [Test]
-        public void WhatTheClientDoesNotKnowIsSkipped()
-        {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 100, 100));
-            int events = 0;
-            shard.Client.Combat.DamageDealt += d => events++;
-
-            var frame = new Frame.TickFrame { Tick = 11 };
-            var strange = new Frame.TableUpserts { TypeId = 4242 };
-            strange.Indexes.Add(1);
-            strange.Generations.Add(1);
-            strange.Rows.Add(ByteString.CopyFrom(0xff, 0xff));
-            frame.Upserts.Add(strange);
-            frame.Upserts.Add(FakeShard.Health((Ann, 99, 100)));
-
-            frame.Events.Add(new Frame.Event { TypeId = 4243, Payload = ByteString.CopyFrom(0xff) });
-            frame.Events.Add(FakeShard.Damage(Ann, 1));
-
-            var strangeDeletes = new Frame.TableDeletes { TypeId = 4244 };
-            strangeDeletes.Indexes.Add(1);
-            strangeDeletes.Generations.Add(1);
-            frame.Deletes.Add(strangeDeletes);
-
-            var strangeSingleton = new Frame.SingletonUpsert { TypeId = 4245, Value = ByteString.CopyFrom(0xff) };
-            frame.Singletons.Add(strangeSingleton);
-            shard.Tick(frame);
-
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Live));
-            Assert.That(shard.Client.State.TryGet(Ann, out Health health) && health.Current == 99, Is.True);
-            Assert.That(events, Is.EqualTo(1));
-        }
-
-        [Test]
-        public void TicksNeedNotBeConsecutive()
-        {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 100, 100));
-            var frames = new List<FrameInfo>();
-            shard.Session.FrameApplied += frames.Add;
-
-            shard.Tick(new Frame.TickFrame { Tick = 11 });
-            shard.Tick(new Frame.TickFrame { Tick = 20 });
-
-            Assert.That(frames, Has.Count.EqualTo(2));
-            Assert.That(frames[0].TicksSkipped, Is.EqualTo(0ul));
-            Assert.That(frames[1].TicksSkipped, Is.EqualTo(8ul));
-            Assert.That(frames[1].PreviousTick, Is.EqualTo(11ul));
-            Assert.That(shard.Client.State.Tick, Is.EqualTo(20ul));
-        }
-
-        [Test]
-        public void TheStateIsNotReadyUntilTheLastPartOfABaseline()
-        {
-            var shard = new FakeShard();
-            int baselines = 0;
-            shard.Session.BaselineApplied += () => baselines++;
-
-            shard.Connect();
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Connecting));
-            shard.Hello();
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Syncing));
-            Assert.That(shard.Session.TickRate, Is.EqualTo(20u));
-
-            shard.Baseline(10, true, FakeShard.Health((Ann, 1, 1)));
-            Assert.That(shard.Client.State.Ready, Is.False);
-            Assert.That(baselines, Is.EqualTo(0));
-
-            shard.Baseline(10, false, FakeShard.Health((Bob, 2, 2)));
-            Assert.That(shard.Client.State.Ready, Is.True);
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Live));
-            Assert.That(shard.Client.State.Table<Health>().Count, Is.EqualTo(2));
-            Assert.That(baselines, Is.EqualTo(1));
-        }
-
-        [Test]
-        public void ARefusalSaysWhetherTheClientMustUpdate()
-        {
-            var shard = new FakeShard();
-            shard.Connect();
-            shard.Hello(status: Frame.HelloStatus.UpdateRequired, message: "update the client");
-
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Refused));
-            Assert.That(shard.Session.UpdateRequired, Is.True);
-            Assert.That(shard.Session.HelloMessage, Is.EqualTo("update the client"));
-            Assert.That(shard.Client.Combat.Attack(Ann, 1).Result.Code, Is.EqualTo(ResultCode.NotConnected));
-
-            // A status this client does not know is a refusal too, and says nothing about updating.
-            var other = new FakeShard();
-            other.Connect();
-            other.Hello(status: (Frame.HelloStatus)9);
-
-            Assert.That(other.Session.Status, Is.EqualTo(SessionStatus.Refused));
-            Assert.That(other.Session.UpdateRequired, Is.False);
-            Assert.That(other.Session.HelloStatus, Is.EqualTo(9));
-        }
-
-        [Test]
-        public void TheProtocolEpochMustBeEqualAndTheSchemaHashNeedNotBe()
-        {
-            var shard = new FakeShard();
-            shard.Connect();
-            shard.Send(new Frame.ServerMessage
-            {
-                Hello = new Frame.ServerHello
+            // Deliver tick 12 with:
+            // - map upsert: update 20 -> 22, insert 40 -> 44, unknown typeId 8888
+            // - map delete: delete 10, unknown typeId 8888
+            // - var update: round -> 2, unknown typeId 8887
+            // - player delete: HandVar, unknown typeId 8886
+            // - interleaved broadcast (order 0, 2) + toEvents (order 1, 3) + unknown event (order 4)
+            // - replies for all 5 ReplyCodes (0..4)
+            byte[] shared = WireFrameHelper.SharedBlock(
+                mapUpserts: new[]
                 {
-                    ProtocolEpoch = CombatSchema.ProtocolEpoch,
-                    SchemaHash = ByteString.CopyFromUtf8("a schema with one more type"),
-                    StreamEpoch = 1,
-                    Status = Frame.HelloStatus.Ok,
+                    (8888u, WireFrameHelper.EncodeMapRows((1UL, 1))),
+                    (ScoresMap.TypeId, WireFrameHelper.EncodeMapRows((20UL, 22), (40UL, 44))),
                 },
-            });
-
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Syncing));
-            Assert.That(shard.Session.SchemaMatches, Is.False);
-
-            // What the client says of itself: the constants of the generated code.
-            Frame.ClientHello hello = Frame.ClientMessage.Parser.ParseFrom(shard.Transport.Sent[0]).Hello;
-            Assert.That(hello.ProtocolEpoch, Is.EqualTo(CombatSchema.ProtocolEpoch));
-            Assert.That(hello.SchemaHash.ToByteArray(), Is.EqualTo(CombatSchema.SchemaHash.ToArray()));
-            Assert.That(Convert.ToHexStringLower(CombatSchema.SchemaHash), Is.EqualTo(CombatSchema.SchemaHashHex));
-            Assert.That(hello.StreamEpoch, Is.EqualTo(0ul));
-
-            // A shard that accepts the client at another protocol epoch broke the protocol.
-            var wrong = new FakeShard();
-            wrong.Connect();
-            wrong.Send(new Frame.ServerMessage
-            {
-                Hello = new Frame.ServerHello { ProtocolEpoch = CombatSchema.ProtocolEpoch + 1, Status = Frame.HelloStatus.Ok },
-            });
-
-            Assert.That(wrong.Session.Status, Is.EqualTo(SessionStatus.Faulted));
-            Assert.That(wrong.Session.FaultReason, Does.Contain("protocol epoch"));
-        }
-
-        [Test]
-        public void TheSameStreamEpochKeepsWhatTheClientHoldsAndAnotherDropsIt()
-        {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 100, 100));
-            var seen = new List<int>();
-            int epochs = 0;
-            shard.Client.State.Watch<Health>(Ann, hp => seen.Add(hp.Current));
-            shard.Session.StreamEpochChanged += () => epochs++;
-            Task<Result> waiting = shard.Client.Combat.Attack(Ann, 1);
-
-            // The stream ends: the command waits for the next stream, the state stays.
-            shard.Transport.Close();
-            shard.Session.Poll();
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
-            Assert.That(waiting.IsCompleted, Is.False, "the next stream decides");
-            Assert.That(shard.Client.State.Table<Health>().Count, Is.EqualTo(1));
-
-            // The same stream epoch: the client says which one it holds, and keeps its watches.
-            shard.Connect();
-            Frame.ClientHello hello = Frame.ClientMessage.Parser.ParseFrom(shard.Transport.Sent[0]).Hello;
-            Assert.That(hello.StreamEpoch, Is.EqualTo(1ul));
-
-            shard.Hello(streamEpoch: 1);
-            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 1 }), "the waiting command goes again");
-            shard.Baseline(30, false, FakeShard.Health((Ann, 80, 100)));
-            Task<Result> second = shard.Client.Combat.Attack(Ann, 1);
-            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 1, 2 }), "sequence numbers go on inside one stream epoch");
-            Assert.That(seen, Is.EqualTo(new[] { 100, 80 }));
-            Assert.That(epochs, Is.EqualTo(0));
-
-            // Another stream epoch: the shard started again. It names no token, so it did not keep
-            // the session's sequence space. State, watches and waiting commands go.
-            shard.Connect();
-            Assert.That(waiting.IsCompleted || second.IsCompleted, Is.False, "the hello decides");
-            shard.Hello(streamEpoch: 2);
-
-            Assert.That(epochs, Is.EqualTo(1));
-            Assert.That(waiting.Result.Code, Is.EqualTo(ResultCode.StreamEpochChanged));
-            Assert.That(second.Result.Code, Is.EqualTo(ResultCode.StreamEpochChanged));
-            Assert.That(shard.CommandSeqs(), Is.Empty, "a command of the old stream epoch is not sent again");
-            Assert.That(shard.Client.State.Table<Health>().Count, Is.EqualTo(0));
-            Assert.That(shard.Client.State.Ready, Is.False);
-            Assert.That(shard.Session.StreamEpoch, Is.EqualTo(2ul));
-
-            shard.Baseline(3, false, FakeShard.Health((Ann, 5, 5)));
-            shard.Client.Combat.Attack(Ann, 1);
-            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 1 }), "sequence numbers start again");
-            Assert.That(seen, Is.EqualTo(new[] { 100, 80 }), "the watch ended with the stream epoch");
-        }
-
-        [Test]
-        public void ACommandThatCannotBeSentSaysSo()
-        {
-            var shard = new FakeShard();
-
-            Task<Result> early = shard.Client.Combat.Attack(Ann, 1);
-            Assert.That(early.IsCompleted, Is.True);
-            Assert.That(early.Result.Code, Is.EqualTo(ResultCode.NotConnected));
-            Assert.That(early.Result.Ok, Is.False);
-
-            shard.Connect();
-            Assert.That(shard.Client.Combat.Attack(Ann, 1).Result.Code, Is.EqualTo(ResultCode.NotConnected), "before the shard's hello");
-
-            shard.Hello();
-            Task<Result> sent = shard.Client.Combat.Attack(Ann, 1);
-            Assert.That(sent.IsCompleted, Is.False, "a command may be sent as soon as the shard said hello");
-
-            shard.Session.Close();
-            Assert.That(sent.Result.Code, Is.EqualTo(ResultCode.Closed));
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Closed));
-            Assert.That(shard.Transport.IsClosed, Is.True);
-            Assert.That(shard.Client.Combat.Attack(Ann, 1).Result.Code, Is.EqualTo(ResultCode.NotConnected));
-            Assert.Throws<ObjectDisposedException>(() => shard.Session.Connect(new InMemoryTransport()));
-        }
-
-        [Test]
-        public void AHandlerThatThrowsEndsTheSession()
-        {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 100, 100));
-            Task<Result> waiting = shard.Client.Combat.Attack(Ann, 1);
-            shard.Client.State.Table<Health>().Updated += (Entity entity, in Health before, in Health now) =>
-                throw new InvalidOperationException("the game's own bug");
-
-            var frame = new Frame.TickFrame { Tick = 11 };
-            frame.Upserts.Add(FakeShard.Health((Ann, 1, 100), (Bob, 2, 2)));
-
-            // The frame is half applied, so the state can no longer be trusted: the session says so
-            // instead of going on, and the game sees its own exception.
-            Assert.Throws<InvalidOperationException>(() => shard.Tick(frame));
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Faulted));
-            Assert.That(waiting.Result.Code, Is.EqualTo(ResultCode.Disconnected));
-            Assert.That(shard.Transport.IsClosed, Is.True);
-        }
-
-        // A handler may close the session. What is left of the message it was called for is dropped,
-        // and the session stays closed whatever that message would have made of it.
-        [Test]
-        public void AHandlerMayCloseTheSession()
-        {
-            // From a row handler, in the middle of a baseline.
-            var shard = new FakeShard();
-            int rows = 0, baselines = 0;
-            shard.Client.State.Table<Health>().Added += (Entity entity, in Health row) =>
-            {
-                rows++;
-                shard.Session.Close();
-            };
-            shard.Session.BaselineApplied += () => baselines++;
-            shard.GoLive(10, (Ann, 1, 1), (Bob, 2, 2));
-
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Closed));
-            Assert.That((rows, baselines), Is.EqualTo((1, 0)));
-            Assert.That(shard.Client.State.Ready, Is.False);
-
-            // From an event handler, in the middle of a tick frame.
-            var second = new FakeShard();
-            second.GoLive(10, (Ann, 1, 1));
-            int events = 0, frames = 0;
-            second.Client.Combat.DamageDealt += d =>
-            {
-                events++;
-                second.Session.Close();
-            };
-            second.Session.FrameApplied += f => frames++;
-            Task<Result> waiting = second.Client.Combat.Attack(Ann, 1);
-
-            var frame = new Frame.TickFrame { Tick = 11 };
-            frame.Events.Add(FakeShard.Damage(Ann, 1));
-            frame.Events.Add(FakeShard.Damage(Ann, 2));
-            frame.Deletes.Add(FakeShard.DeleteHealth(Ann));
-            frame.Replies.Add(FakeShard.Reply(1));
-            second.Tick(frame);
-
-            Assert.That(second.Session.Status, Is.EqualTo(SessionStatus.Closed));
-            Assert.That((events, frames), Is.EqualTo((1, 0)));
-            Assert.That(waiting.Result.Code, Is.EqualTo(ResultCode.Closed));
-            Assert.That(second.Client.State.TryGet<Health>(Ann, out _), Is.True, "the delete came after the handler closed the session");
-
-            // From the handler of a new stream epoch.
-            var third = new FakeShard();
-            third.GoLive(10, (Ann, 1, 1));
-            third.Session.StreamEpochChanged += () => third.Session.Close();
-            third.Connect();
-            third.Hello(streamEpoch: 2);
-
-            Assert.That(third.Session.Status, Is.EqualTo(SessionStatus.Closed));
-            Assert.That(third.Client.State.Table<Health>().Count, Is.EqualTo(0));
-        }
-
-        // A handler may open a new stream: a game that reconnects where it learns the stream ended,
-        // or gives up on a stream because of what a frame says.
-        [Test]
-        public void AHandlerMayConnectAgain()
-        {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 1, 1));
-            var next = new InMemoryTransport();
-            int updates = 0;
-            shard.Client.State.Table<Health>().Updated += (Entity entity, in Health before, in Health now) =>
-            {
-                updates++;
-                if (now.Current == 0)
+                mapDeletes: new[]
                 {
-                    shard.Session.Connect(next);
-                }
-            };
-
-            InMemoryTransport old = shard.Transport;
-            var frame = new Frame.TickFrame { Tick = 11 };
-            frame.Upserts.Add(FakeShard.Health((Ann, 0, 1), (Ann, 5, 5)));
-            shard.Tick(frame);
-
-            // The rest of the frame is of the old stream: dropped. The new stream starts at its hello.
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Connecting));
-            Assert.That(updates, Is.EqualTo(1));
-            Assert.That(old.IsClosed, Is.True);
-            Assert.That(next.Sent, Has.Count.EqualTo(1));
-
-            var hello = new Frame.ServerMessage
-            {
-                Hello = new Frame.ServerHello
-                {
-                    ProtocolEpoch = CombatSchema.ProtocolEpoch, StreamEpoch = 1, Status = Frame.HelloStatus.Ok, TickRate = 20,
+                    (8888u, WireFrameHelper.EncodeDeleteKeys(1UL)),
+                    (ScoresMap.TypeId, WireFrameHelper.EncodeDeleteKeys(10UL)),
                 },
-            };
-            var baseline = new Frame.Baseline { Tick = 20 };
-            baseline.Tables.Add(FakeShard.Health((Ann, 9, 9)));
-            next.Deliver(hello.ToByteArray());
-            next.Deliver(new Frame.ServerMessage { Baseline = baseline }.ToByteArray());
-            shard.Session.Poll();
-
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Live));
-            Assert.That(shard.Client.State.TryGet(Ann, out Health health) && health.Current == 9, Is.True);
-
-            // And from the handler that hears the stream ended.
-            var again = new InMemoryTransport();
-            shard.Session.StatusChanged += status =>
-            {
-                if (status == SessionStatus.Disconnected)
+                vars: new[]
                 {
-                    shard.Session.Connect(again);
-                }
-            };
-            next.Close();
-            shard.Session.Poll();
+                    (8887u, WireFrameHelper.EncodeInt32(0)),
+                    (RoundVar.TypeId, WireFrameHelper.EncodeInt32(2)),
+                },
+                bcastEvents: new[]
+                {
+                    (0u, PingEvent.TypeId, WireFrameHelper.EncodeString("bcast-0")),
+                    (2u, PingEvent.TypeId, WireFrameHelper.EncodeString("bcast-2")),
+                    (4u, 7777u, WireFrameHelper.EncodeString("unknown-event")),
+                });
 
-            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Connecting));
-            Assert.That(again.Sent, Has.Count.EqualTo(1));
+            byte[] own = WireFrameHelper.OwnBlock(
+                playerDeletes: new[] { 8886u, HandVar.TypeId },
+                toEvents: new[]
+                {
+                    (1u, PingEvent.TypeId, WireFrameHelper.EncodeString("to-1")),
+                    (3u, PingEvent.TypeId, WireFrameHelper.EncodeString("to-3")),
+                },
+                replies: new[]
+                {
+                    (1UL, ReplyCode.Ok, ""),
+                    (2UL, ReplyCode.Rejected, "blocked"),
+                    (3UL, ReplyCode.BadRequest, "bad"),
+                    (4UL, ReplyCode.Unhandled, "nope"),
+                    (5UL, ReplyCode.Internal, "oops"),
+                });
+
+            FrameInfo? lastFrame = null;
+            session.FrameApplied += fi => lastFrame = fi;
+
+            tr.Deliver(WireFrameHelper.TickFrame(12, reset: false, shared, own));
+            session.Poll();
+
+            Assert.That(lastFrame.HasValue, Is.True);
+            Assert.That(lastFrame!.Value.Tick, Is.EqualTo(12UL));
+            Assert.That(lastFrame.Value.PreviousTick, Is.EqualTo(10UL));
+            Assert.That(lastFrame.Value.TicksSkipped, Is.EqualTo(1UL));
+            Assert.That(lastFrame.Value.Reset, Is.False);
+
+            // Insertion order preserved: 10 deleted, 20 updated in place, 30 unchanged, 40 appended!
+            var keys = new List<ulong>();
+            foreach (ulong k in scores.Keys) keys.Add(k);
+            Assert.That(keys, Is.EqualTo(new[] { 20UL, 30UL, 40UL }));
+            Assert.That(scores[20UL], Is.EqualTo(22));
+            Assert.That(scores[30UL], Is.EqualTo(3));
+            Assert.That(scores[40UL], Is.EqualTo(44));
+            Assert.That(mapChanges, Is.EqualTo(new[]
+            {
+                (20UL, RowChange.Update),
+                (40UL, RowChange.Insert),
+                (10UL, RowChange.Delete),
+            }));
+
+            Assert.That(round.Value, Is.EqualTo(2u));
+            Assert.That(hand.HasValue, Is.False);
+            Assert.That(playerChanges, Is.EqualTo(new[] { false }));
+
+            Assert.That(receivedEvents, Is.EqualTo(new[]
+            {
+                ("bcast-0", 12UL),
+                ("to-1", 12UL),
+                ("bcast-2", 12UL),
+                ("to-3", 12UL),
+            }));
+
+            Assert.That(c1.Result.Ok, Is.True);
+            Assert.That(c1.Result.Code, Is.EqualTo(ReplyCode.Ok));
+            Assert.That(c2.Result.Code, Is.EqualTo(ReplyCode.Rejected));
+            Assert.That(c2.Result.Message, Is.EqualTo("blocked"));
+            Assert.That(c3.Result.Code, Is.EqualTo(ReplyCode.BadRequest));
+            Assert.That(c4.Result.Code, Is.EqualTo(ReplyCode.Unhandled));
+            Assert.That(c5.Result.Code, Is.EqualTo(ReplyCode.Internal));
+            Assert.That(session.PendingCommands, Is.Zero);
         }
 
-        // An event is decoded for whoever listens to it. With nobody listening its payload is not
-        // read at all, so a payload that is not valid goes unnoticed: the one way a session with
-        // listeners and one without may part.
         [Test]
-        public void AnEventNobodyListensToIsNotDecoded()
+        public async Task RunResetClearsStateAndFiresRunResetEvent()
         {
-            Frame.TickFrame Bad(ulong tick)
+            var tr = new FakeTransport();
+            using var session = new ShardSession(TestSchema);
+            bool resetFired = false;
+            session.RunReset += () => resetFired = true;
+
+            await session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions { Transport = tr });
+            tr.Deliver(WireFrameHelper.ServerHello(HelloStatus.Ok));
+            tr.Deliver(WireFrameHelper.BaselineFrame(WireFrameHelper.BaselineBody(
+                tick: 5, reset: false,
+                maps: new[] { (ScoresMap.TypeId, WireFrameHelper.EncodeMapRows((1UL, 10))) })));
+            session.Poll();
+
+            Assert.That(session.Map(ScoresMap).Count, Is.EqualTo(1));
+
+            tr.Deliver(WireFrameHelper.TickFrame(1, reset: true, WireFrameHelper.SharedBlock(
+                mapUpserts: new[] { (ScoresMap.TypeId, WireFrameHelper.EncodeMapRows((2UL, 20))) })));
+            session.Poll();
+
+            Assert.That(resetFired, Is.True);
+            Assert.That(session.Map(ScoresMap).ContainsKey(1UL), Is.False);
+            Assert.That(session.Map(ScoresMap)[2UL], Is.EqualTo(20));
+        }
+
+        [Test]
+        public async Task CloseCodes4001Through4008AndGoodbyeMapOneToOneAndFailPendingCommands()
+        {
+            var codeCases = new[]
             {
-                var frame = new Frame.TickFrame { Tick = tick };
-                frame.Events.Add(new Frame.Event { TypeId = CombatSchema.DamageDealt.Id, Payload = ByteString.CopyFrom(0x09, 0x01) });
-                return frame;
+                (WebSocketCloseCodes.Replaced, StreamEndKind.Superseded, true, false),
+                (WebSocketCloseCodes.Flooded, StreamEndKind.Failed, true, false),
+                (WebSocketCloseCodes.Unauthorized, StreamEndKind.Unauthorized, false, false),
+                (WebSocketCloseCodes.UpdateRequired, StreamEndKind.UpdateRequired, true, false),
+                (WebSocketCloseCodes.Lagged, StreamEndKind.Unavailable, false, true),
+                (WebSocketCloseCodes.Stopping, StreamEndKind.Unavailable, false, true),
+                (WebSocketCloseCodes.GoingAway, StreamEndKind.Unavailable, false, true),
+                (WebSocketCloseCodes.ServerOlder, StreamEndKind.Unavailable, false, true),
+                (WebSocketCloseCodes.Rejected, StreamEndKind.Failed, true, false),
+                (WebSocketCloseCodes.Abnormal, StreamEndKind.Closed, false, true),
+            };
+
+            foreach (var (code, kind, terminal, mayReconnect) in codeCases)
+            {
+                StreamEnd end = StreamEnd.FromClose(code, "msg");
+                Assert.That(end.Kind, Is.EqualTo(kind), "close code " + code);
+                Assert.That(end.CloseCode, Is.EqualTo(code));
+                Assert.That(end.IsTerminal, Is.EqualTo(terminal));
+                Assert.That(end.MayReconnect, Is.EqualTo(mayReconnect));
+
+                var tr = new FakeTransport();
+                using var session = new ShardSession(TestSchema);
+                StreamEnd? seen = null;
+                session.Ended += e => seen = e;
+
+                await session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions { Transport = tr });
+                tr.Deliver(WireFrameHelper.ServerHello(HelloStatus.Ok));
+                tr.Deliver(WireFrameHelper.BaselineFrame(WireFrameHelper.BaselineBody(1, false)));
+                session.Poll();
+
+                Task<Result> pending = session.Send(MoveCmd, 99);
+                tr.SimulateClose(code, "closed-" + code);
+                session.Poll();
+
+                Assert.That(seen.HasValue, Is.True);
+                Assert.That(seen!.Value.Kind, Is.EqualTo(kind));
+                Assert.That(pending.IsCompleted, Is.True);
+                Assert.That(pending.Result.Code, Is.EqualTo(ReplyCode.Disconnected));
             }
 
-            var deaf = new FakeShard();
-            deaf.GoLive(10, (Ann, 1, 1));
-            deaf.Tick(Bad(11));
-            Assert.That(deaf.Session.Status, Is.EqualTo(SessionStatus.Live));
-            Assert.That(deaf.Client.State.Tick, Is.EqualTo(11ul));
+            // Goodbye frame delivers its exact reason and suppresses duplicate End from subsequent close.
+            {
+                var tr = new FakeTransport();
+                using var session = new ShardSession(TestSchema);
+                int endCount = 0;
+                StreamEnd? seen = null;
+                session.Ended += e => { endCount++; seen = e; };
 
-            var listening = new FakeShard();
-            listening.GoLive(10, (Ann, 1, 1));
-            listening.Client.Combat.DamageDealt += d => { };
-            listening.Tick(Bad(11));
-            Assert.That(listening.Session.Status, Is.EqualTo(SessionStatus.Faulted));
-        }
+                await session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions { Transport = tr });
+                tr.Deliver(WireFrameHelper.ServerHello(HelloStatus.Ok));
+                tr.Deliver(WireFrameHelper.BaselineFrame(WireFrameHelper.BaselineBody(1, false)));
+                session.Poll();
 
-        // The methods of the generated API write what the shard's own encoder writes: the first
-        // command of the corpus scenario "shatter" is Attack{Target: 2v1, Amount: 10} with seq 1.
-        [Test]
-        public void TheGeneratedApiSendsTheBytesGoWrote()
-        {
-            CorpusFile file = CorpusFile.Load(System.IO.Path.Combine(CorpusFile.Directory, "shatter.golden"));
-            CorpusStep first = file.Steps.Find(step => step.Verb == "command")!;
+                tr.Deliver(WireFrameHelper.GoodbyeFrame(GoodbyeReason.Replaced, "other device"));
+                tr.SimulateClose(WebSocketCloseCodes.Replaced, "other device");
+                session.Poll();
 
-            var shard = new FakeShard();
-            shard.GoLive(10);
-            shard.Client.Combat.Attack(new Entity(2, 1), 10);
-
-            Assert.That(
-                Convert.ToHexStringLower(shard.Transport.Sent[shard.Transport.Sent.Count - 1]),
-                Is.EqualTo(Convert.ToHexStringLower(first.Message)));
+                Assert.That(endCount, Is.EqualTo(1));
+                Assert.That(seen!.Value.Kind, Is.EqualTo(StreamEndKind.Superseded));
+                Assert.That(seen.Value.CloseCode, Is.EqualTo(4001));
+                Assert.That(seen.Value.IsTerminal, Is.True);
+            }
         }
 
         [Test]
-        public void AnEventArrivesWhileTheRowsOfItsEntityAreStillThere()
+        public async Task MalformedFrameAndInboundOverflowEndSessionCleanly()
         {
-            var shard = new FakeShard();
-            shard.GoLive(10, (Ann, 3, 100));
-            bool hadRow = false;
-            shard.Client.Combat.DamageDealt += d => hadRow = shard.Client.State.TryGet<Health>(d.Target, out _);
+            // Malformed CompressedBaseline -> StreamEndKind.Failed (terminal)
+            {
+                var tr = new FakeTransport();
+                using var session = new ShardSession(TestSchema);
+                StreamEnd? ended = null;
+                session.Ended += e => ended = e;
 
-            // The frame lists the delete before the event; sections apply in field-number order.
-            var frame = new Frame.TickFrame { Tick = 11 };
-            frame.Deletes.Add(FakeShard.DeleteHealth(Ann));
-            frame.Events.Add(FakeShard.Damage(Ann, 3));
-            shard.Tick(frame);
+                await session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions { Transport = tr });
+                tr.Deliver(WireFrameHelper.ServerHello(HelloStatus.Ok));
 
-            Assert.That(hadRow, Is.True);
-            Assert.That(shard.Client.State.TryGet<Health>(Ann, out _), Is.False);
+                var badComp = new MsgPackWriter();
+                badComp.WriteArrayHeader(2);
+                badComp.WriteUInt64(5);
+                badComp.WriteArrayHeader(1);
+                badComp.WriteBytes(new byte[] { 0xff, 0xff, 0xff, 0xff }); // invalid raw deflate
+                tr.Deliver(badComp.ToArray());
+                session.Poll();
+
+                Assert.That(ended.HasValue, Is.True);
+                Assert.That(ended!.Value.Kind, Is.EqualTo(StreamEndKind.Failed));
+                Assert.That(ended.Value.IsTerminal, Is.True);
+                Assert.That(session.Status, Is.EqualTo(SessionStatus.Failed));
+            }
+
+            // Inbound queue overflow -> StreamEndKind.Unavailable (recoverable via reconnect)
+            {
+                var tr = new FakeTransport();
+                using var session = new ShardSession(TestSchema);
+                StreamEnd? ended = null;
+                session.Ended += e => ended = e;
+
+                await session.ConnectAsync("ws://localhost:8080/ws", new ConnectOptions
+                {
+                    Transport = tr,
+                    MaxInboundMessages = 2,
+                });
+                tr.Deliver(WireFrameHelper.ServerHello(HelloStatus.Ok));
+                tr.Deliver(WireFrameHelper.BaselineFrame(WireFrameHelper.BaselineBody(1, false)));
+                tr.Deliver(WireFrameHelper.TickFrame(2, false, null)); // exceeds MaxInboundMessages=2
+                session.Poll();
+
+                Assert.That(ended.HasValue, Is.True);
+                Assert.That(ended!.Value.Kind, Is.EqualTo(StreamEndKind.Unavailable));
+                Assert.That(ended.Value.CloseCode, Is.EqualTo(WebSocketCloseCodes.Lagged));
+                Assert.That(session.MayReconnect, Is.True);
+            }
+        }
+
+        [Test]
+        public async Task WebSocketTransportRoundTripsBinaryFramesAndCustomCloseCode4004OverLoopback()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+            try
+            {
+                Task serverTask = Task.Run(async () =>
+                {
+                    using TcpClient client = await listener.AcceptTcpClientAsync();
+                    using NetworkStream stream = client.GetStream();
+
+                    // Read HTTP upgrade request and respond with RFC 6455 101 Switching Protocols.
+                    string req = await ReadHttpHeadersAsync(stream);
+                    string key = ExtractWebSocketKey(req);
+                    string accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+                    byte[] resp = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 101 Switching Protocols\r\n" +
+                        "Upgrade: websocket\r\n" +
+                        "Connection: Upgrade\r\n" +
+                        "Sec-WebSocket-Accept: " + accept + "\r\n\r\n");
+                    await stream.WriteAsync(resp);
+
+                    // Read ClientHello masked frame.
+                    byte[] clientHello = await ReadWsFrameAsync(stream);
+                    Assert.That(clientHello.Length, Is.GreaterThan(0));
+
+                    // Send ServerHello(OK), then CompressedBaseline split into 2 fragments, then Close(4004).
+                    await WriteWsBinaryFrameAsync(stream, WireFrameHelper.ServerHello(HelloStatus.Ok, tickRate: 25, sessionId: "ws-loop"));
+
+                    byte[] baseBody = WireFrameHelper.BaselineBody(
+                        tick: 9, reset: false,
+                        maps: new[] { (ScoresMap.TypeId, WireFrameHelper.EncodeMapRows((7UL, 777))) });
+                    byte[] compFrame = WireFrameHelper.CompressedBaselineFrame(baseBody);
+                    int split = compFrame.Length / 2;
+                    await WriteWsRawFrameAsync(stream, opcode: 0x02, fin: false, compFrame.AsSpan(0, split).ToArray());
+                    await WriteWsRawFrameAsync(stream, opcode: 0x00, fin: true, compFrame.AsSpan(split).ToArray());
+
+                    await WriteWsCloseFrameAsync(stream, WebSocketCloseCodes.UpdateRequired, "upgrade client");
+                });
+
+                using var session = new ShardSession(TestSchema);
+                StreamEnd? ended = null;
+                session.Ended += e => ended = e;
+
+                await session.ConnectAsync($"ws://127.0.0.1:{port}/ws");
+
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (!ended.HasValue && DateTime.UtcNow < deadline)
+                {
+                    session.Poll();
+                    await Task.Delay(5);
+                }
+
+                await serverTask;
+
+                Assert.That(session.SessionId, Is.EqualTo("ws-loop"));
+                Assert.That(session.TickRate, Is.EqualTo(25u));
+                Assert.That(session.Map(ScoresMap)[7UL], Is.EqualTo(777));
+                Assert.That(ended.HasValue, Is.True);
+                Assert.That(ended!.Value.Kind, Is.EqualTo(StreamEndKind.UpdateRequired));
+                Assert.That(ended.Value.CloseCode, Is.EqualTo(4004));
+                Assert.That(ended.Value.IsTerminal, Is.True);
+            }
+            finally
+            {
+                listener.Stop();
+            }
+        }
+
+        private static async Task<string> ReadHttpHeadersAsync(NetworkStream stream)
+        {
+            var sb = new StringBuilder();
+            var buf = new byte[1];
+            while (!sb.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
+            {
+                int n = await stream.ReadAsync(buf);
+                if (n == 0) throw new EndOfStreamException();
+                sb.Append((char)buf[0]);
+            }
+
+            return sb.ToString();
+        }
+
+        private static string ExtractWebSocketKey(string headers)
+        {
+            foreach (string line in headers.Split("\r\n"))
+            {
+                if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
+                {
+                    return line.Substring("Sec-WebSocket-Key:".Length).Trim();
+                }
+            }
+
+            throw new InvalidDataException("Missing Sec-WebSocket-Key");
+        }
+
+        private static async Task<byte[]> ReadWsFrameAsync(NetworkStream stream)
+        {
+            var header = new byte[2];
+            await ReadExactAsync(stream, header);
+            bool masked = (header[1] & 0x80) != 0;
+            long len = header[1] & 0x7f;
+            if (len == 126)
+            {
+                var ext = new byte[2];
+                await ReadExactAsync(stream, ext);
+                len = (ext[0] << 8) | ext[1];
+            }
+            else if (len == 127)
+            {
+                var ext = new byte[8];
+                await ReadExactAsync(stream, ext);
+                len = 0;
+                for (int i = 0; i < 8; i++) len = (len << 8) | ext[i];
+            }
+
+            byte[] mask = new byte[4];
+            if (masked) await ReadExactAsync(stream, mask);
+
+            byte[] payload = new byte[len];
+            await ReadExactAsync(stream, payload);
+            if (masked)
+            {
+                for (int i = 0; i < payload.Length; i++) payload[i] ^= mask[i & 3];
+            }
+
+            return payload;
+        }
+
+        private static Task WriteWsBinaryFrameAsync(NetworkStream stream, byte[] payload)
+            => WriteWsRawFrameAsync(stream, opcode: 0x02, fin: true, payload);
+
+        private static async Task WriteWsRawFrameAsync(NetworkStream stream, byte opcode, bool fin, byte[] payload)
+        {
+            using var ms = new MemoryStream();
+            ms.WriteByte((byte)((fin ? 0x80 : 0x00) | opcode));
+            if (payload.Length < 126)
+            {
+                ms.WriteByte((byte)payload.Length);
+            }
+            else if (payload.Length <= ushort.MaxValue)
+            {
+                ms.WriteByte(126);
+                ms.WriteByte((byte)(payload.Length >> 8));
+                ms.WriteByte((byte)(payload.Length & 0xff));
+            }
+            else
+            {
+                ms.WriteByte(127);
+                for (int i = 7; i >= 0; i--) ms.WriteByte((byte)((ulong)payload.Length >> (i * 8)));
+            }
+
+            ms.Write(payload, 0, payload.Length);
+            byte[] frame = ms.ToArray();
+            await stream.WriteAsync(frame);
+        }
+
+        private static Task WriteWsCloseFrameAsync(NetworkStream stream, int code, string reason)
+        {
+            byte[] reasonBytes = Encoding.UTF8.GetBytes(reason);
+            byte[] payload = new byte[2 + reasonBytes.Length];
+            payload[0] = (byte)(code >> 8);
+            payload[1] = (byte)(code & 0xff);
+            Buffer.BlockCopy(reasonBytes, 0, payload, 2, reasonBytes.Length);
+            return WriteWsRawFrameAsync(stream, opcode: 0x08, fin: true, payload);
+        }
+
+        private static async Task ReadExactAsync(NetworkStream stream, byte[] buffer)
+        {
+            int offset = 0;
+            while (offset < buffer.Length)
+            {
+                int n = await stream.ReadAsync(buffer.AsMemory(offset, buffer.Length - offset));
+                if (n == 0) throw new EndOfStreamException();
+                offset += n;
+            }
         }
     }
 }

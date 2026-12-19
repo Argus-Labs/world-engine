@@ -2,14 +2,6 @@
   "name": "WorldEngine.World.Unity",
   "rootNamespace": "WorldEngine.World.Unity",
   "references": [
-    "WorldEngine.World",
-    "WorldEngine.World.Grpc",
-    "Cysharp.Net.Http.YetAnotherHttpHandler"
-  ],
-  "overrideReferences": true,
-  "precompiledReferences": [
-    "Grpc.Core.Api.dll",
-    "Grpc.Net.Client.dll",
-    "Grpc.Net.Client.Web.dll"
+    "WorldEngine.World"
   ]
 }

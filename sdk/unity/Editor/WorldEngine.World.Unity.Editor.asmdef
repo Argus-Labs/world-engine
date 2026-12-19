@@ -3,7 +3,6 @@
   "rootNamespace": "WorldEngine.World.Unity.Editor",
   "references": [
     "WorldEngine.World",
-    "WorldEngine.World.Grpc",
     "WorldEngine.World.Unity"
   ],
   "includePlatforms": ["Editor"],

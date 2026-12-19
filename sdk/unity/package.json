@@ -3,9 +3,6 @@
   "displayName": "World Engine",
   "version": "0.1.0",
   "unity": "6000.0",
-  "description": "World Engine client, gRPC transport and Unity scene bindings.",
-  "dependencies": {
-    "com.cysharp.yetanotherhttphandler": "1.11.7",
-    "com.unity.nuget.newtonsoft-json": "3.2.1"
-  }
+  "description": "World Engine Slim v4 client, WebSocket transport, and Unity scene bindings.",
+  "dependencies": {}
 }

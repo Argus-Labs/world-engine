@@ -20,16 +20,28 @@ namespace WorldEngine.World.Unity.Editor
                 return;
             }
 
-            bool connected = false;
-            foreach (var shard in runner.Shards)
+            var sessions = runner.Sessions;
+            if (sessions.Count == 0)
             {
-                connected = true;
-                var session = shard.Session;
-                var clock = session.Clock;
+                EditorGUILayout.HelpBox("Waiting for a shard connection.", MessageType.Info);
+                return;
+            }
+
+            for (int i = 0; i < sessions.Count; i++)
+            {
+                ManagedSession entry = sessions[i];
+                ShardSession session = entry.Session;
+                NetworkClock clock = session.Clock;
+
                 EditorGUILayout.Space();
-                EditorGUILayout.LabelField(new GUIContent(shard.ShardId, shard.ShardId), EditorStyles.boldLabel);
+                EditorGUILayout.LabelField(new GUIContent(entry.Label, entry.Label), EditorStyles.boldLabel);
                 EditorGUILayout.LabelField("Connection", session.Status.ToString());
-                EditorGUILayout.LabelField("Server tick", $"{session.State.Tick} at {session.TickRate} Hz");
+                if (!string.IsNullOrEmpty(session.SessionId))
+                {
+                    EditorGUILayout.LabelField("Session ID", session.SessionId);
+                }
+
+                EditorGUILayout.LabelField("Server tick", $"{session.Tick} at {session.TickRate} Hz");
                 EditorGUILayout.LabelField("Estimated tick", clock.EstimatedTick.ToString());
                 EditorGUILayout.LabelField("Command latency", $"{clock.CommandLatencyMs:F1} ms");
                 EditorGUILayout.LabelField("Arrival jitter", $"{clock.JitterMs:F1} ms");
@@ -38,11 +50,6 @@ namespace WorldEngine.World.Unity.Editor
                 EditorGUILayout.LabelField("Oldest message", $"{session.InboundAge.TotalMilliseconds:F1} ms");
                 EditorGUILayout.LabelField("Received", EditorUtility.FormatBytes(session.ReceivedBytes));
                 EditorGUILayout.LabelField("Commands sent", EditorUtility.FormatBytes(session.CommandBytes));
-            }
-            if (!connected)
-            {
-                EditorGUILayout.HelpBox("Waiting for a shard connection.", MessageType.Info);
-                return;
             }
 
             EditorGUILayout.Space();
@@ -58,15 +65,24 @@ namespace WorldEngine.World.Unity.Editor
                     _upload = _download = _jitter = 0;
                     Apply(runner);
                 }
+
                 if (GUILayout.Button("Disconnect"))
-                    foreach (var shard in runner.Shards) shard.Session.SimulateDisconnect();
+                {
+                    for (int i = 0; i < sessions.Count; i++)
+                    {
+                        sessions[i].Session.SimulateDisconnect();
+                    }
+                }
             }
         }
 
         private void Apply(WorldRunner runner)
         {
-            foreach (var shard in runner.Shards)
-                shard.Session.SimulateLatency(_upload, _download, _jitter);
+            var sessions = runner.Sessions;
+            for (int i = 0; i < sessions.Count; i++)
+            {
+                sessions[i].Session.SimulateLatency(_upload, _download, _jitter);
+            }
         }
     }
 }

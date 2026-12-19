@@ -1,2 +1,2 @@
 *.tgz
-/Build/obj/
+__pycache__/

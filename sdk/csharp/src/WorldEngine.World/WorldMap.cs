@@ -5,14 +5,13 @@ using System.Collections.Generic;
 namespace WorldEngine.World
 {
     /// <summary>
-    /// A read-only lookup table, as the shard's <c>world.Map[K, V]</c>. Entries are held in
-    /// ascending key order, which is the order the shard writes and iterates them in. The default
-    /// value is the empty map.
+    /// A read-only lookup table matching the shard's <c>map[K]V</c>. Entries are held in ascending
+    /// key order, matching Go's deterministic map encoding order. The default value is the empty map.
     /// </summary>
     /// <remarks>
-    /// K is one of the key types the wire has: <c>int</c>, <c>long</c>, <c>uint</c>, <c>ulong</c>,
-    /// <c>string</c>, <see cref="Entity"/> or <see cref="Fixed"/>. Strings order by their UTF-8
-    /// bytes, as Go orders them.
+    /// Supported key types are all Slim v4 <c>SyncKey</c> types: <c>sbyte</c>, <c>short</c>,
+    /// <c>int</c>, <c>long</c>, <c>byte</c>, <c>ushort</c>, <c>uint</c>, <c>ulong</c>, and
+    /// <c>string</c>. Strings order by their UTF-8 bytes, as Go orders them.
     /// </remarks>
     public readonly struct WorldMap<TKey, TValue> : IReadOnlyCollection<KeyValuePair<TKey, TValue>>
     {
@@ -75,9 +74,9 @@ namespace WorldEngine.World
         }
 
         /// <summary>
-        /// Builds a map from the entries of a decoded payload. It takes the arrays as its own. The
-        /// shard writes entries in ascending key order; any other order is sorted, and of two
-        /// entries with one key the later wins, as protobuf has it.
+        /// Builds a map from decoded wire entries, taking ownership of the arrays. Entries already
+        /// in strictly ascending key order are adopted directly; otherwise they are stably sorted
+        /// with later duplicates winning.
         /// </summary>
         public static WorldMap<TKey, TValue> FromWire(TKey[] keys, TValue[] values)
         {
@@ -107,7 +106,6 @@ namespace WorldEngine.World
 
         private static WorldMap<TKey, TValue> Sorted(TKey[] keys, TValue[] values, IComparer<TKey> order)
         {
-            // A stable order over the entries, so that of two equal keys the later stays later.
             var at = new int[keys.Length];
             for (int i = 0; i < at.Length; i++)
             {
@@ -188,8 +186,8 @@ namespace WorldEngine.World
     }
 
     /// <summary>
-    /// The order of map keys of type <typeparamref name="TKey"/>. Each comparer is a class written
-    /// out below, so that no runtime has to build one for a struct key.
+    /// The order of map keys of type <typeparamref name="TKey"/>. Each comparer is a concrete class
+    /// so AOT runtimes (IL2CPP) never have to synthesize generic comparers for value types.
     /// </summary>
     internal static class KeyOrder<TKey>
     {
@@ -202,6 +200,14 @@ namespace WorldEngine.World
             {
                 order = StringOrder.Instance;
             }
+            else if (typeof(TKey) == typeof(sbyte))
+            {
+                order = SByteOrder.Instance;
+            }
+            else if (typeof(TKey) == typeof(short))
+            {
+                order = Int16Order.Instance;
+            }
             else if (typeof(TKey) == typeof(int))
             {
                 order = Int32Order.Instance;
@@ -209,6 +215,14 @@ namespace WorldEngine.World
             else if (typeof(TKey) == typeof(long))
             {
                 order = Int64Order.Instance;
+            }
+            else if (typeof(TKey) == typeof(byte))
+            {
+                order = ByteOrder.Instance;
+            }
+            else if (typeof(TKey) == typeof(ushort))
+            {
+                order = UInt16Order.Instance;
             }
             else if (typeof(TKey) == typeof(uint))
             {
@@ -218,14 +232,6 @@ namespace WorldEngine.World
             {
                 order = UInt64Order.Instance;
             }
-            else if (typeof(TKey) == typeof(Entity))
-            {
-                order = EntityComparer.Instance;
-            }
-            else if (typeof(TKey) == typeof(Fixed))
-            {
-                order = FixedOrder.Instance;
-            }
 
             if (order is IComparer<TKey> typed)
             {
@@ -234,6 +240,20 @@ namespace WorldEngine.World
 
             throw new NotSupportedException(typeof(TKey) + " cannot be the key of a WorldMap");
         }
+    }
+
+    internal sealed class SByteOrder : IComparer<sbyte>
+    {
+        internal static readonly SByteOrder Instance = new SByteOrder();
+
+        public int Compare(sbyte x, sbyte y) => x.CompareTo(y);
+    }
+
+    internal sealed class Int16Order : IComparer<short>
+    {
+        internal static readonly Int16Order Instance = new Int16Order();
+
+        public int Compare(short x, short y) => x.CompareTo(y);
     }
 
     internal sealed class Int32Order : IComparer<int>
@@ -250,6 +270,20 @@ namespace WorldEngine.World
         public int Compare(long x, long y) => x.CompareTo(y);
     }
 
+    internal sealed class ByteOrder : IComparer<byte>
+    {
+        internal static readonly ByteOrder Instance = new ByteOrder();
+
+        public int Compare(byte x, byte y) => x.CompareTo(y);
+    }
+
+    internal sealed class UInt16Order : IComparer<ushort>
+    {
+        internal static readonly UInt16Order Instance = new UInt16Order();
+
+        public int Compare(ushort x, ushort y) => x.CompareTo(y);
+    }
+
     internal sealed class UInt32Order : IComparer<uint>
     {
         internal static readonly UInt32Order Instance = new UInt32Order();
@@ -264,13 +298,6 @@ namespace WorldEngine.World
         public int Compare(ulong x, ulong y) => x.CompareTo(y);
     }
 
-    internal sealed class FixedOrder : IComparer<Fixed>
-    {
-        internal static readonly FixedOrder Instance = new FixedOrder();
-
-        public int Compare(Fixed x, Fixed y) => x.Raw.CompareTo(y.Raw);
-    }
-
     /// <summary>
     /// Orders strings by their UTF-8 bytes, which is the order of their code points and the order
     /// Go compares strings in. Ordinal comparison of UTF-16 differs from it for surrogate pairs.
@@ -281,8 +308,8 @@ namespace WorldEngine.World
 
         public int Compare(string? x, string? y)
         {
-            x ??= "";
-            y ??= "";
+            x ??= string.Empty;
+            y ??= string.Empty;
 
             int n = Math.Min(x.Length, y.Length);
             for (int i = 0; i < n; i++)
