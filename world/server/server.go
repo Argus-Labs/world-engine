@@ -333,20 +333,26 @@ func (h *Server) shutdown(halted bool, serverDone <-chan error) error {
 	finalTick := h.world.TickNum()
 	recoveredLinks := h.opts.Links[:h.loop.recovered]
 
-	persistCtx, cancelPersist := context.WithTimeout(context.Background(), budget.persist)
-	defer cancelPersist()
-
 	// Steps 2 & 3: on clean shutdown, flush the final snapshot, report durability, and flush links.
 	// On a halt, stop any writer without writing a shutdown snapshot.
 	if halted {
 		h.stopHaltedWriter()
 	} else {
-		errs = append(errs, h.persistCleanShutdown(persistCtx, finalTick, recoveredLinks)...)
+		flushBudget := min(budget.persist/2, 2*time.Second)
+
+		flushCtx, cancelFlush := context.WithTimeout(context.Background(), flushBudget)
+		errs = append(errs, h.persistCleanShutdown(flushCtx, finalTick, recoveredLinks)...)
+
+		cancelFlush()
 	}
 
-	// Step 4: close recovered links, shut down the HTTP server, then close world & release resources.
+	// Step 4: close recovered links with their own budget (independent of any flush timeout),
+	// shut down the HTTP server, then close world & release resources.
+	closeCtx, cancelClose := context.WithTimeout(context.Background(), budget.persist)
+	defer cancelClose()
+
 	for i, link := range recoveredLinks {
-		if err := link.Close(persistCtx); err != nil {
+		if err := link.Close(closeCtx); err != nil {
 			errs = append(errs, fmt.Errorf("host: close link %d: %w", i, err))
 		}
 	}
@@ -411,6 +417,17 @@ func (h *Server) persistCleanShutdown(
 
 	for i, link := range recoveredLinks {
 		if err := link.Flush(ctx); err != nil {
+			// The final snapshot is already durable on disk, so a flush timeout (for example when
+			// the broker or a peer stream is unreachable) loses nothing: unsent durable posts stay
+			// in the snapshot's outbox and unacked arrivals are redelivered and deduplicated on
+			// next boot.
+			if errors.Is(err, context.DeadlineExceeded) {
+				h.log.Warn().Err(err).Int("link", i).
+					Msg("link flush timed out during shutdown; durable outbox messages remain in the snapshot")
+
+				continue
+			}
+
 			errs = append(errs, fmt.Errorf("host: flush link %d: %w", i, err))
 		}
 	}

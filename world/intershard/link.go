@@ -601,8 +601,10 @@ func (l *Link) Flush(ctx context.Context) error {
 		return fmt.Errorf("isc: flush: %w", err)
 	}
 
-	if err := l.opts.Conn.FlushWithContext(ctx); err != nil {
-		return fmt.Errorf("isc: flush: %w", err)
+	if l.opts.Conn.IsConnected() {
+		if err := l.opts.Conn.FlushWithContext(ctx); err != nil {
+			return fmt.Errorf("isc: flush: %w", err)
+		}
 	}
 
 	return nil
