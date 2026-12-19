@@ -2,11 +2,13 @@ package session
 
 import (
 	"errors"
+	"io"
 	"iter"
 	"math"
 	"time"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/msgpack"
 )
 
 // Connected is a host input emitted when a player's WebSocket session finishes handshake and baseline.
@@ -221,9 +223,84 @@ func (r *Roster) Process(ctx *world.Context) {
 	}
 }
 
-// ID returns the [world.ID] currently assigned to player, if present.
+// ID returns the [world.ID] currently assigned to player (online or in grace), if present.
 func (r *Roster) ID(player world.Identity) (world.ID, bool) {
 	return r.members.Get(player)
+}
+
+// Online returns the [world.ID] assigned to player only when the player is currently connected
+// (not disconnected in grace).
+func (r *Roster) Online(player world.Identity) (world.ID, bool) {
+	if _, away := r.awayUntil[player]; away {
+		return 0, false
+	}
+
+	return r.members.Get(player)
+}
+
+// Encode serializes active roster members for games implementing [world.Snapshotter].
+func (r *Roster) Encode(w io.Writer) error {
+	var b []byte
+
+	b = msgpack.AppendArrayHeader(b, r.members.Len())
+	for player, id := range r.members.All() {
+		b = msgpack.AppendArrayHeader(b, 2)
+		b = msgpack.AppendString(b, string(player))
+		b = msgpack.AppendUint(b, uint64(id))
+	}
+
+	_, err := w.Write(b)
+
+	return err
+}
+
+// Decode restores roster members previously written by [Roster.Encode]. Call inside
+// [world.Snapshotter.Restore]; the registered OnRestore hook then places restored members into
+// grace (when [WithGraceOnRestore] is set) or evicts them.
+func (r *Roster) Decode(rd io.Reader) error {
+	raw, err := io.ReadAll(rd)
+	if err != nil {
+		return err
+	}
+
+	r.members.Clear()
+	clear(r.byID)
+	clear(r.awayUntil)
+
+	dec := msgpack.NewReader(raw)
+
+	n, err := dec.ReadArrayLen()
+	if err != nil {
+		return err
+	}
+
+	for range n {
+		pair, err := dec.ReadArrayLen()
+		if err != nil {
+			return err
+		}
+
+		if pair != 2 {
+			return msgpack.ErrBadType
+		}
+
+		pStr, err := dec.ReadString()
+		if err != nil {
+			return err
+		}
+
+		rawID, err := dec.ReadUint()
+		if err != nil {
+			return err
+		}
+
+		player := world.Identity(pStr)
+		id := world.ID(rawID)
+		r.members.Set(player, id)
+		r.byID[id] = player
+	}
+
+	return nil
 }
 
 // Player returns the [world.Identity] owning id, if present.
@@ -267,7 +344,7 @@ func NewPlayerCommand[T any](reg *world.Registry, roster *Roster, wireName strin
 func (pc PlayerCommand[T]) All(ctx *world.Context) iter.Seq2[world.ID, world.Cmd[T]] {
 	return func(yield func(world.ID, world.Cmd[T]) bool) {
 		for cmd := range pc.cmd.All(ctx) {
-			id, ok := pc.roster.ID(cmd.Sender)
+			id, ok := pc.roster.Online(cmd.Sender)
 			if !ok {
 				cmd.Reject("not connected")
 				continue
