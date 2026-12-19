@@ -1,11 +1,11 @@
-// Run the world.
+// Run the bare-bone Slim v4 shard.
 package main
 
 import (
 	"github.com/argus-labs/world-engine/templates/bare-bone/server/game"
-	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/server"
 )
 
 func main() {
-	world.Main(game.Definition())
+	server.Main(game.New)
 }

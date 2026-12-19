@@ -1,9 +1,5 @@
-// Package game is the example game: players with health who attack each other, and a graveyard
-// for the ones who lose.
-//
-// Everything the world keeps and every message it takes or sends is registered in New. The wire
-// schema of those types is pinned in world.lock, and wire.gen.go holds their codecs: run
-// `world gen` after changing a type, and commit what it writes.
+// Package game is the basic Slim v4 example game: players with health who attack each other, and a
+// graveyard for the ones who lose.
 package game
 
 import (
@@ -31,10 +27,10 @@ func DefaultPlayerName(i int) string {
 type Game struct {
 	Sessions session.Signals
 
-	Tags     world.Table[PlayerTag]
-	Health   world.Table[Health]
-	Graves   world.Table[Gravestone]
-	Presence world.Var[Presence]
+	Tags     world.SyncMap[world.ID, PlayerTag]
+	Health   world.SyncMap[world.ID, Health]
+	Graves   world.SyncMap[world.ID, Gravestone]
+	Presence world.SyncVar[Presence]
 
 	Create  world.Command[CreatePlayer]
 	Attack  world.Command[AttackPlayer]
@@ -43,16 +39,14 @@ type Game struct {
 }
 
 // New registers the game's stores, messages, and session signals on reg.
-//
-//world:game
 func New(reg *world.Registry) *Game {
 	return &Game{
 		Sessions: session.NewSignals(reg),
 
-		Tags:     world.NewTable[PlayerTag](reg, "game.PlayerTag", world.Public),
-		Health:   world.NewTable[Health](reg, "game.Health", world.Public),
-		Graves:   world.NewTable[Gravestone](reg, "game.Gravestone", world.Public),
-		Presence: world.NewVar[Presence](reg, "game.Presence", world.Public),
+		Tags:     world.NewSyncMap[world.ID, PlayerTag](reg, "game.PlayerTag"),
+		Health:   world.NewSyncMap[world.ID, Health](reg, "game.Health"),
+		Graves:   world.NewSyncMap[world.ID, Gravestone](reg, "game.Gravestone"),
+		Presence: world.NewSyncVar[Presence](reg, "game.Presence"),
 
 		Create:  world.NewCommand[CreatePlayer](reg, "game.CreatePlayer"),
 		Attack:  world.NewCommand[AttackPlayer](reg, "game.AttackPlayer"),
@@ -61,12 +55,12 @@ func New(reg *world.Registry) *Game {
 	}
 }
 
-// Init builds the state a run starts from: DefaultPlayers players owned by the host.
+// Init builds the state a run starts from: DefaultPlayers host-owned players.
 func (g *Game) Init(ctx *world.Context) {
 	for i := range DefaultPlayers {
-		e := ctx.Entities.Spawn(world.HostIdentity)
-		g.Tags.Set(e, PlayerTag{Nickname: DefaultPlayerName(i)})
-		g.Health.Set(e, Health{HP: MaxHP})
+		id := ctx.NextID()
+		g.Tags.Set(id, PlayerTag{Nickname: DefaultPlayerName(i)})
+		g.Health.Set(id, Health{HP: MaxHP})
 	}
 }
 
@@ -122,9 +116,9 @@ func (g *Game) createPlayers(ctx *world.Context) {
 			continue
 		}
 
-		e := ctx.Entities.Spawn(cmd.Sender)
-		g.Tags.Set(e, PlayerTag{Nickname: nickname})
-		g.Health.Set(e, Health{HP: MaxHP})
+		id := ctx.NextID()
+		g.Tags.Set(id, PlayerTag{Nickname: nickname})
+		g.Health.Set(id, Health{HP: MaxHP})
 		g.Created.Broadcast(ctx, NewPlayer{Nickname: nickname})
 
 		ctx.Log.Info("created a player",
@@ -134,9 +128,9 @@ func (g *Game) createPlayers(ctx *world.Context) {
 }
 
 func (g *Game) regen() {
-	for e, health := range g.Health.All() {
+	for id, health := range g.Health.All() {
 		if health.HP < MaxHP {
-			g.Health.Set(e, Health{HP: health.HP + 1})
+			g.Health.Set(id, Health{HP: health.HP + 1})
 		}
 	}
 }
@@ -164,11 +158,11 @@ func (g *Game) attackPlayers(ctx *world.Context) {
 			continue
 		}
 
-		// Destroying the entity removes its rows with it.
-		ctx.Entities.Destroy(target)
+		g.Tags.Delete(target)
+		g.Health.Delete(target)
 		g.Deaths.To(ctx, cmd.Sender, PlayerDeath{Nickname: cmd.Body.Target, Killer: cmd.Sender})
 
-		grave := ctx.Entities.Spawn(world.HostIdentity)
+		grave := ctx.NextID()
 		g.Graves.Set(grave, Gravestone{Nickname: cmd.Body.Target, DiedAt: ctx.Tick})
 
 		ctx.Log.Info("a player died",
@@ -177,10 +171,10 @@ func (g *Game) attackPlayers(ctx *world.Context) {
 	}
 }
 
-func (g *Game) findPlayer(nickname string) (world.Entity, bool) {
-	for e, tag := range g.Tags.All() {
+func (g *Game) findPlayer(nickname string) (world.ID, bool) {
+	for id, tag := range g.Tags.All() {
 		if tag.Nickname == nickname {
-			return e, true
+			return id, true
 		}
 	}
 
