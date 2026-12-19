@@ -606,7 +606,7 @@ namespace WorldEngine.World.Grpc
                     WireReader hello = outer.ReadMessage();
                     while (hello.Next())
                     {
-                        if (hello.Field == 8)
+                        if (hello.Field == 7)
                         {
                             token = hello.ReadSpan().ToArray();
                         }

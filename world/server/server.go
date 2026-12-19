@@ -361,7 +361,16 @@ func (h *Server) shutdown(halted bool, serverDone <-chan error) error {
 	defer cancelServer()
 
 	if err := h.server.Shutdown(serverCtx); err != nil {
-		errs = append(errs, fmt.Errorf("host: shut the HTTP server down: %w", err), h.server.Close())
+		if errors.Is(err, context.DeadlineExceeded) {
+			// Sessions, snapshots, and links are already drained and closed. Go's net/http
+			// keeps freshly accepted StateNew connections open for 5s before treating them
+			// as idle, so force-closing them after the brief probe grace is clean.
+			if closeErr := h.server.Close(); closeErr != nil {
+				errs = append(errs, fmt.Errorf("host: close the HTTP server: %w", closeErr))
+			}
+		} else {
+			errs = append(errs, fmt.Errorf("host: shut the HTTP server down: %w", err), h.server.Close())
+		}
 	}
 
 	if serverDone != nil {
