@@ -14,37 +14,49 @@ import (
 func TestReconnectKeepsASeatUntilGraceExpires(t *testing.T) {
 	t.Parallel()
 
-	w := worldtest.New(t, game.Definition())
+	h := worldtest.New(t, game.New)
+	g := h.Game()
+	left, right, next := h.Player("left"), h.Player("right"), h.Player("next")
 
-	left, right, next := w.Player("left"), w.Player("right"), w.Player("next")
-	for _, id := range []world.Identity{left, right, next} {
-		worldtest.SendSignal(w, session.Connected{Identity: id})
-	}
+	h.Inject(session.Connected{Player: left})
+	h.Inject(session.Connected{Player: right})
+	h.Inject(session.Connected{Player: next})
+	h.Send(left, game.Join{})
+	h.Send(right, game.Join{})
+	res := h.Tick()
+	require.True(t, res.Replies[0].OK())
+	require.True(t, res.Replies[1].OK())
 
-	a, b := w.Send(left, game.Join{}), w.Send(right, game.Join{})
-	w.Tick()
-	require.NoError(t, a.Err())
-	require.NoError(t, b.Err())
+	root, ok := g.Roster.ID(left)
+	require.True(t, ok)
 
-	root := worldtest.GetSingleton[session.Roster](w).Entity(left)
-	require.NoError(t, w.SendAndTick(left, game.Move{Direction: 1}))
+	h.Send(left, game.Move{Direction: 1})
+	require.True(t, h.Tick().Replies[0].OK())
 
-	worldtest.SendSignal(w, session.Disconnected{Identity: left})
-	require.ErrorContains(t, w.SendAndTick(next, game.Join{}), "both seats taken")
+	h.Inject(session.Disconnected{Player: left})
+	h.Send(next, game.Join{})
+	res = h.Tick()
+	require.Equal(t, world.ReplyRejected, res.Replies[0].Code)
+	require.Contains(t, res.Replies[0].Message, "both seats taken")
 
 	// Returning before the deadline restores the same racer and position.
-	worldtest.SendSignal(w, session.Connected{Identity: left})
-	w.Tick()
-	require.Equal(t, root, worldtest.GetSingleton[session.Roster](w).Entity(left))
-	racer, ok := worldtest.Get[game.Racer](w, root)
+	h.Inject(session.Connected{Player: left})
+	h.Tick()
+
+	rejoined, _ := g.Roster.ID(left)
+	require.Equal(t, root, rejoined)
+
+	racer, ok := g.Racers.Get(root)
 	require.True(t, ok)
 	require.Equal(t, int32(-2), racer.X)
 
 	// Advance the manual clock to the exact boundary. No sleeping required.
-	worldtest.SendSignal(w, session.Disconnected{Identity: left})
-	w.Tick()
-	w.TickN(5*world.DefaultTickRate - 1)
-	require.True(t, w.Alive(root))
-	require.NoError(t, w.SendAndTick(next, game.Join{}))
-	require.False(t, w.Alive(root))
+	h.Inject(session.Disconnected{Player: left})
+	h.Tick()
+	h.TickN(5*world.DefaultTickRate - 1)
+	require.True(t, g.Racers.Has(root))
+
+	h.Send(next, game.Join{})
+	require.True(t, h.Tick().Replies[0].OK())
+	require.False(t, g.Racers.Has(root))
 }

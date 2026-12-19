@@ -1,0 +1,100 @@
+{
+  "protocolVersion": 4,
+  "schemaHash": "476e56b88d71a797071ed6c1078a86e3",
+  "schemaRevision": 1,
+  "acceptedHashes": [],
+  "types": [
+    {
+      "name": "game.Join",
+      "typeId": 74322155,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Join"
+      }
+    },
+    {
+      "name": "game.Local",
+      "typeId": 4242317978,
+      "kind": "sync_player",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Local"
+      },
+      "fields": [
+        {
+          "name": "ID",
+          "type": {
+            "kind": "id"
+          }
+        },
+        {
+          "name": "Side",
+          "type": {
+            "kind": "i32"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Move",
+      "typeId": 3016203474,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Move"
+      },
+      "fields": [
+        {
+          "name": "Direction",
+          "type": {
+            "kind": "i32"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Prize",
+      "typeId": 1547830353,
+      "kind": "sync_var",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Prize"
+      },
+      "fields": [
+        {
+          "name": "Winner",
+          "type": {
+            "kind": "i32"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Racer",
+      "typeId": 887649100,
+      "kind": "sync_map",
+      "keyType": {
+        "kind": "id"
+      },
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Racer"
+      },
+      "fields": [
+        {
+          "name": "Side",
+          "type": {
+            "kind": "i32"
+          }
+        },
+        {
+          "name": "X",
+          "type": {
+            "kind": "i32"
+          }
+        }
+      ]
+    }
+  ]
+}

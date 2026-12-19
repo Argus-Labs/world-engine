@@ -1,591 +1,398 @@
 package sync
 
 import (
-	"errors"
-	"fmt"
+	"slices"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/wire"
+	"github.com/argus-labs/world-engine/world/msgpack"
 )
 
-var (
-	// ErrNoIdentity is returned by Connect for the empty identity. An entity with no owner has the
-	// empty identity as its owner, so a session that held it would be sent every unowned Owner row.
-	ErrNoIdentity = errors.New("sync: a session needs an identity")
-	// ErrUnknownSession reports a SessionID that is not connected.
-	ErrUnknownSession = errors.New("sync: unknown session")
-	// ErrBuildPending reports a call that must happen between ticks, made after the shard ticked
-	// and before that tick was given to Build. A baseline taken then would already hold the tick
-	// whose frame comes next.
-	ErrBuildPending = errors.New("sync: the shard has ticked since the last Build")
-	// ErrTickOrder is returned by Build when the result is not the tick after the last one the
-	// builder saw, or not the shard's latest. The builder's picture of what clients hold is then
-	// wrong: call Resync and send every session a new baseline.
-	ErrTickOrder = errors.New("sync: Build needs each committed tick once, in order, before the next one runs")
-	// ErrNotBound reports a shard type the catalog has no codec for.
-	ErrNotBound = errors.New("sync: the catalog was not bound to this shard")
-)
-
-// DefaultBaselineBytes is the size a baseline part is cut at unless WithBaselineBytes says
-// otherwise.
-const DefaultBaselineBytes = 64 << 10
-
-// Option configures a Builder.
-type Option func(*Builder)
-
-// WithBaselineBytes sets the size, in bytes, after which a baseline is continued in another
-// Baseline message. A part ends with the first row that takes it past n.
-func WithBaselineBytes(n int) Option {
-	return func(b *Builder) {
-		if n > 0 {
-			b.chunk = n
-		}
-	}
-}
-
-// table is a component table that leaves the server. Private tables have none.
-type table struct {
-	view   world.TableView
-	codec  *wire.RowCodec
-	typeID uint32
-	// owner is set for an Owner table; the others are Public.
-	owner bool
-	// sync is set for a table declared with SyncEvery(n), n > 1.
-	sync *syncState
-}
-
-// single is a Public singleton.
-type single struct {
-	// index is the singleton's place in the shard's view.
-	index  int
-	codec  *wire.RowCodec
-	typeID uint32
-}
-
-// event is an event type.
-type event struct {
-	codec  *wire.RowCodec
-	typeID uint32
-}
-
-// Builder turns each tick's ChangeSet into one frame per session.
+// TickFrames holds the encoded frames for one committed tick.
 //
-// It keeps a picture of what clients hold, which is why it has to see every committed tick, in
-// order, while any session is connected. It reads the shard between ticks only. It is not safe for
-// concurrent use: the goroutine that drives the shard drives the builder.
+// SharedFrame is the complete Tick frame for every session with no per-player ownBlock (encoded
+// once and shared by reference). PerPlayer maps only those identities that have private SyncPlayer
+// changes, To events, or command replies to their individual Tick frames.
+type TickFrames struct {
+	Tick        world.TickNum
+	SharedFrame []byte
+	PerPlayer   map[world.Identity][]byte
+}
+
+// FrameFor returns the encoded Tick frame for id (its dedicated frame if present, else SharedFrame).
+func (tf *TickFrames) FrameFor(id world.Identity) []byte {
+	if custom, ok := tf.PerPlayer[id]; ok {
+		return custom
+	}
+
+	return tf.SharedFrame
+}
+
+// Builder encodes Slim v4 Baseline and Tick frames from a [world.World].
+// Drive Builder from the same tick-loop goroutine that ticks the world.
 type Builder struct {
-	view    world.StateView
-	catalog *wire.Catalog
-	chunk   int
+	w           *world.World
+	syncMaps    []world.SyncMapReader
+	syncVars    []world.SyncVarReader
+	syncPlayers []world.SyncPlayerReader
 
-	// tables is in schema order and holds the tables that are not Private. slow holds the ones
-	// among them declared with SyncEvery.
-	tables  []*table
-	slow    []*table
-	byEntry map[*world.SchemaEntry]*table
-	singles []*single
-	// singleOf finds a Public singleton by the entry a ChangeSet names it with.
-	singleOf map[*world.SchemaEntry]*single
-	events   map[*world.SchemaEntry]*event
-
-	// synced is set while tick, ents and every syncState describe the shard as of tick.
-	synced bool
-	tick   world.TickNum
-	ents   []entityInfo
-
-	sessions []*session
-	byID     map[SessionID]*session
-	idents   map[world.Identity]*identity
-	lastID   SessionID
-	// sets counts the sessions whose interest is not Everything.
-	sets int
-
-	// What follows is rebuilt every tick and reused.
-
-	// shared is headRoom spare bytes followed by the TickFrame body every Everything session gets.
-	shared []byte
-	// sharedHead is where the head of the shared message starts in shared.
-	sharedHead int
-	stage      batch
-	// baseline is scratch for assembling one part. Baseline returns owned bytes.
-	baseline []byte
-	// open lists the identities that have a batch open for the table or event type in hand.
-	open []*identity
-	// touched lists the identities whose own bytes are not empty.
-	touched []*identity
-	frames  []Frame
-	tape    tape
+	// Reusable scratch buffers (zero-alloc steady-state BuildTick).
+	sharedBuf    []byte
+	secBuf       []byte
+	sharedFrame  []byte
+	ownBuf       []byte
+	perIDScratch map[world.Identity]*ownBucket
+	activeIDs    []world.Identity
+	sectionBytes [][]byte
+	sectionIDs   []uint32
 }
 
-// NewBuilder encodes rows from sim using its bound wire catalog.
-// It fails if the catalog lacks a codec for any replicated type.
-func NewBuilder(sim *world.World, catalog *wire.Catalog, opts ...Option) (*Builder, error) {
-	b := &Builder{
-		view:     sim.View(),
-		catalog:  catalog,
-		chunk:    DefaultBaselineBytes,
-		byEntry:  map[*world.SchemaEntry]*table{},
-		singleOf: map[*world.SchemaEntry]*single{},
-		events:   map[*world.SchemaEntry]*event{},
-		byID:     map[SessionID]*session{},
-		idents:   make(map[world.Identity]*identity),
-		shared:   make([]byte, headRoom, 1<<12),
-	}
+type ownBucket struct {
+	playerUpserts []sectionSlice
+	playerDeletes []uint32
+	toEvents      []world.EmittedEvent
+	replies       []world.Reply
+}
 
-	for _, opt := range opts {
-		opt(b)
-	}
+type sectionSlice struct {
+	typeID uint32
+	bytes  []byte
+}
 
-	for i := range b.view.Tables() {
-		if err := b.addTable(b.view.Table(i)); err != nil {
+// NewBuilder creates a [Builder] bound to w.
+func NewBuilder(w *world.World) *Builder {
+	return &Builder{
+		w:            w,
+		syncMaps:     w.SyncMaps(),
+		syncVars:     w.SyncVars(),
+		syncPlayers:  w.SyncPlayers(),
+		perIDScratch: make(map[world.Identity]*ownBucket),
+	}
+}
+
+// BuildBaseline encodes a complete baseline frame for id at the world's current tick boundary.
+// Baselines larger than [BaselineCompressThreshold] are compressed as [ServerFrameCompressedBaseline].
+func (b *Builder) BuildBaseline(id world.Identity) ([]byte, error) {
+	body := b.encodeBaselineBody(id)
+	if len(body) > BaselineCompressThreshold {
+		compressed, err := CompressDeflateRaw(body)
+		if err != nil {
 			return nil, err
+		}
+
+		if len(compressed)+8 < len(body) {
+			var frame []byte
+
+			frame = msgpack.AppendArrayHeader(frame, 2)
+			frame = msgpack.AppendUint(frame, uint64(ServerFrameCompressedBaseline))
+			frame = msgpack.AppendArrayHeader(frame, 1)
+			frame = msgpack.AppendBytes(frame, compressed)
+
+			return frame, nil
 		}
 	}
 
-	for i := range b.view.Singletons() {
-		if err := b.addSingleton(i); err != nil {
-			return nil, err
+	var frame []byte
+
+	frame = msgpack.AppendArrayHeader(frame, 2)
+	frame = msgpack.AppendUint(frame, uint64(ServerFrameBaseline))
+	frame = append(frame, body...)
+
+	return frame, nil
+}
+
+func (b *Builder) encodeBaselineBody(id world.Identity) []byte {
+	var body []byte
+
+	body = msgpack.AppendArrayHeader(body, 5)
+	body = msgpack.AppendUint(body, uint64(b.w.TickNum()))
+	body = msgpack.AppendBool(body, false)
+
+	// Map sections: [[typeId, rowsBytes], ...]
+	nonEmptyMaps := 0
+
+	for _, m := range b.syncMaps {
+		if m.Len() > 0 {
+			nonEmptyMaps++
 		}
 	}
 
-	for _, entry := range sim.Schema() {
-		if entry.Kind != world.KindEvent {
+	body = msgpack.AppendArrayHeader(body, nonEmptyMaps)
+
+	for _, m := range b.syncMaps {
+		if m.Len() == 0 {
 			continue
 		}
 
-		if bound, ok := catalog.ByType(entry.Type); !ok || bound.Kind != wire.KindEvent {
-			return nil, fmt.Errorf("%w: event %s", ErrNotBound, entry.Name)
+		body = msgpack.AppendArrayHeader(body, 2)
+		body = msgpack.AppendUint(body, uint64(m.TypeID()))
+		body = msgpack.AppendBytes(body, m.AppendBaseline(nil))
+	}
+
+	// Var sections: [[typeId, valueBytes], ...]
+	body = msgpack.AppendArrayHeader(body, len(b.syncVars))
+	for _, v := range b.syncVars {
+		body = msgpack.AppendArrayHeader(body, 2)
+		body = msgpack.AppendUint(body, uint64(v.TypeID()))
+		body = msgpack.AppendBytes(body, v.AppendValue(nil))
+	}
+
+	// Per-player sections for id: [[typeId, valueBytes], ...]
+	playerSecs := make([]sectionSlice, 0, len(b.syncPlayers))
+	for _, p := range b.syncPlayers {
+		if raw, ok := p.AppendForIdentity(nil, id); ok {
+			playerSecs = append(playerSecs, sectionSlice{typeID: p.TypeID(), bytes: raw})
 		}
 	}
 
-	return b, nil
+	body = msgpack.AppendArrayHeader(body, len(playerSecs))
+	for _, sec := range playerSecs {
+		body = msgpack.AppendArrayHeader(body, 2)
+		body = msgpack.AppendUint(body, uint64(sec.typeID))
+		body = msgpack.AppendBytes(body, sec.bytes)
+	}
+
+	return body
 }
 
-func (b *Builder) addTable(view world.TableView) error {
-	entry := view.Entry()
+// BuildTick encodes one committed tick into a shared frame plus any per-player frames.
+// It copies the returned frames into immutable slices safe to hold across subsequent ticks
+// (so session send rings can reference SharedFrame without copying per session).
+func (b *Builder) BuildTick(res world.TickResult) *TickFrames {
+	b.encodeSharedBlock(res)
 
-	bound, ok := b.catalog.ByType(entry.Type)
-	if !ok || bound.Kind != wire.KindComponent {
-		return fmt.Errorf("%w: table %s", ErrNotBound, entry.Name)
-	}
+	// SharedFrame for all quiet sessions: [3, [tick, reset, sharedBlock, ""]]
+	b.sharedFrame = b.appendTickEnvelope(b.sharedFrame[:0], res.Tick, res.Reset, b.sharedBuf, nil)
+	sharedCopy := slices.Clone(b.sharedFrame)
 
-	if entry.Visibility == world.Private {
-		return nil
-	}
+	perPlayer := b.buildPerPlayerFrames(res)
 
-	t := &table{view: view, codec: bound.Codec, typeID: bound.ID, owner: entry.Visibility == world.Owner}
-	if entry.SyncEvery > 1 {
-		t.sync = &syncState{every: uint64(entry.SyncEvery)}
-		b.slow = append(b.slow, t)
-	}
-
-	b.tables = append(b.tables, t)
-	b.byEntry[entry] = t
-
-	return nil
-}
-
-func (b *Builder) addSingleton(index int) error {
-	entry, _ := b.view.Singleton(index)
-
-	bound, ok := b.catalog.ByType(entry.Type)
-	if !ok || bound.Kind != wire.KindSingleton {
-		return fmt.Errorf("%w: singleton %s", ErrNotBound, entry.Name)
-	}
-
-	// A singleton has no entity and so no owner: an Owner singleton has no one to go to.
-	if entry.Visibility != world.Public {
-		return nil
-	}
-
-	s := &single{index: index, codec: bound.Codec, typeID: bound.ID}
-	b.singles = append(b.singles, s)
-	b.singleOf[entry] = s
-
-	return nil
-}
-
-// Tick returns the last tick the builder has put in frames, which is the tick a baseline taken
-// now describes.
-func (b *Builder) Tick() world.TickNum {
-	return b.tick
-}
-
-// Sessions returns the number of connected sessions.
-func (b *Builder) Sessions() int {
-	return len(b.sessions)
-}
-
-// Build returns the frame of every connected session for the tick that produced result, in the
-// order the sessions connected. Every session gets a frame for every tick, so the ticks of a
-// session's frames have no holes.
-//
-// Call it once for every committed tick, before the shard runs the next one: it reads the tick's
-// rows out of the shard. The frames, and the slice that holds them, are the builder's and are
-// overwritten by the next Build: write them out or copy them first. With no session connected
-// Build does nothing, and it does not need to be called.
-func (b *Builder) Build(result world.TickResult) ([]Frame, error) {
-	if len(b.sessions) == 0 {
-		b.synced = false
-		return nil, nil
-	}
-
-	if result.Tick != b.tick+1 || b.view.Tick() != result.Tick {
-		return nil, fmt.Errorf("%w: the builder is at tick %d, the result is of tick %d, the shard is at tick %d",
-			ErrTickOrder, b.tick, result.Tick, b.view.Tick())
-	}
-
-	cs := &result.Changes
-
-	b.begin(cs)
-	b.spawned(cs.Spawned)
-	b.upserts(cs)
-	b.singletons(cs)
-	b.emitted(cs)
-	b.deletes(cs)
-	b.replies(result.Replies)
-
-	if b.sets > 0 {
-		b.buildSets(cs)
-	}
-
-	b.destroyed(cs.Destroyed)
-	b.tick = result.Tick
-
-	return b.assemble(cs.Reset), nil
-}
-
-// begin empties what the last tick left and starts the shared frame body.
-func (b *Builder) begin(cs *world.ChangeSet) {
-	for _, id := range b.touched {
-		id.own = id.own[:0]
-		id.dirty = false
-	}
-
-	clear(b.touched)
-	b.touched = b.touched[:0]
-	b.tape.reset()
-
-	b.shared = appendVarint(b.shared[:headRoom], tagFrameTick, uint64(cs.Tick))
-	if cs.Reset {
-		b.shared = appendVarint(b.shared, tagFrameReset, 1)
+	return &TickFrames{
+		Tick:        res.Tick,
+		SharedFrame: sharedCopy,
+		PerPlayer:   perPlayer,
 	}
 }
 
-// upserts stages, table by table, the rows that travel this tick and hands them to their
-// receivers.
-func (b *Builder) upserts(cs *world.ChangeSet) {
-	for i := range cs.Tables {
-		ch := &cs.Tables[i]
+// BuildTickReuse encodes one tick into Builder's internal scratch buffers (zero allocations once
+// buffers warm) for allocation benchmarks and single-threaded callers that consume SharedFrame
+// before the next tick.
+func (b *Builder) BuildTickReuse(res world.TickResult) []byte {
+	b.encodeSharedBlock(res)
+	b.sharedFrame = b.appendTickEnvelope(b.sharedFrame[:0], res.Tick, res.Reset, b.sharedBuf, nil)
 
-		t := b.byEntry[ch.Entry]
-		if t == nil {
+	return b.sharedFrame
+}
+
+func (b *Builder) appendTickEnvelope(
+	dst []byte, tick world.TickNum, reset bool, shared, own []byte,
+) []byte {
+	dst = msgpack.AppendArrayHeader(dst, 2)
+	dst = msgpack.AppendUint(dst, uint64(ServerFrameTick))
+	dst = msgpack.AppendArrayHeader(dst, 4)
+	dst = msgpack.AppendUint(dst, uint64(tick))
+	dst = msgpack.AppendBool(dst, reset)
+	dst = msgpack.AppendBytes(dst, shared)
+	dst = msgpack.AppendBytes(dst, own)
+
+	return dst
+}
+
+func (b *Builder) encodeSharedBlock(res world.TickResult) {
+	b.sharedBuf = msgpack.AppendArrayHeader(b.sharedBuf[:0], 4)
+
+	// 1. Map upsert sections.
+	b.encodeMapSections(true)
+
+	// 2. Map delete sections.
+	b.encodeMapSections(false)
+
+	// 3. Var update sections.
+	b.encodeVarSections()
+
+	// 4. Broadcast events: [[orderIdx, typeId, payload], ...]
+	bcastCount := 0
+
+	for i := range res.Events {
+		if res.Events[i].Target == world.HostIdentity {
+			bcastCount++
+		}
+	}
+
+	b.sharedBuf = msgpack.AppendArrayHeader(b.sharedBuf, bcastCount)
+
+	for i := range res.Events {
+		ev := &res.Events[i]
+		if ev.Target != world.HostIdentity {
 			continue
 		}
 
-		b.startBatch()
+		b.sharedBuf = msgpack.AppendArrayHeader(b.sharedBuf, 3)
+		b.sharedBuf = msgpack.AppendUint(b.sharedBuf, uint64(ev.OrderIdx))
+		b.sharedBuf = msgpack.AppendUint(b.sharedBuf, uint64(ev.TypeID))
+		b.sharedBuf = msgpack.AppendBytes(b.sharedBuf, ev.Payload)
+	}
+}
 
-		if t.sync != nil {
-			b.stageSync(t, ch, cs.Tick)
+func (b *Builder) encodeMapSections(upserts bool) {
+	b.sectionIDs = b.sectionIDs[:0]
+	b.sectionBytes = b.sectionBytes[:0]
+	b.secBuf = b.secBuf[:0]
+
+	for _, m := range b.syncMaps {
+		start := len(b.secBuf)
+
+		var ok bool
+		if upserts {
+			b.secBuf, ok = m.AppendDeltaUpserts(b.secBuf)
 		} else {
-			b.stageRows(t, ch.Inserted)
-			b.stageRows(t, ch.Updated)
+			b.secBuf, ok = m.AppendDeltaDeletes(b.secBuf)
 		}
 
-		b.finishTable(t, tagFrameUpserts)
-	}
-
-	// A SyncEvery table nothing touched this tick is not in the ChangeSet, and may still have rows
-	// waiting for this flush. A table handled above has none left.
-	var untouched world.TableChange
-
-	for _, t := range b.slow {
-		if len(t.sync.pending) == 0 || uint64(cs.Tick)%t.sync.every != 0 {
+		if !ok {
+			b.secBuf = b.secBuf[:start]
 			continue
 		}
 
-		b.startBatch()
-		b.stageSync(t, &untouched, cs.Tick)
+		b.sectionIDs = append(b.sectionIDs, m.TypeID())
+		b.sectionBytes = append(b.sectionBytes, b.secBuf[start:len(b.secBuf)])
+	}
 
-		b.finishTable(t, tagFrameUpserts)
+	b.sharedBuf = msgpack.AppendArrayHeader(b.sharedBuf, len(b.sectionIDs))
+	for i, tid := range b.sectionIDs {
+		b.sharedBuf = msgpack.AppendArrayHeader(b.sharedBuf, 2)
+		b.sharedBuf = msgpack.AppendUint(b.sharedBuf, uint64(tid))
+		b.sharedBuf = msgpack.AppendBytes(b.sharedBuf, b.sectionBytes[i])
 	}
 }
 
-func (b *Builder) stageRows(t *table, rows []world.Row) {
-	for _, row := range rows {
-		if dst := b.destination(t, row.Entity); dst != nil {
-			dst.key(row.Entity)
-			dst.encode(tagTableRows, t.codec, row.Ptr)
-		}
-	}
-}
+func (b *Builder) encodeVarSections() {
+	b.sectionIDs = b.sectionIDs[:0]
+	b.sectionBytes = b.sectionBytes[:0]
+	b.secBuf = b.secBuf[:0]
 
-// deletes hands the keys of the rows that are gone to the sessions that held them.
-func (b *Builder) deletes(cs *world.ChangeSet) {
-	for i := range cs.Tables {
-		ch := &cs.Tables[i]
-
-		t := b.byEntry[ch.Entry]
-		if t == nil || len(ch.Deleted) == 0 {
+	for _, v := range b.syncVars {
+		if !v.Dirty() {
 			continue
 		}
 
-		b.startBatch()
+		start := len(b.secBuf)
+		b.secBuf = v.AppendValue(b.secBuf)
+		b.sectionIDs = append(b.sectionIDs, v.TypeID())
+		b.sectionBytes = append(b.sectionBytes, b.secBuf[start:len(b.secBuf)])
+	}
 
-		for _, e := range ch.Deleted {
-			if dst := b.destination(t, e); dst != nil {
-				dst.key(e)
+	b.sharedBuf = msgpack.AppendArrayHeader(b.sharedBuf, len(b.sectionIDs))
+	for i, tid := range b.sectionIDs {
+		b.sharedBuf = msgpack.AppendArrayHeader(b.sharedBuf, 2)
+		b.sharedBuf = msgpack.AppendUint(b.sharedBuf, uint64(tid))
+		b.sharedBuf = msgpack.AppendBytes(b.sharedBuf, b.sectionBytes[i])
+	}
+}
+
+func (b *Builder) bucketFor(id world.Identity) *ownBucket {
+	bk, ok := b.perIDScratch[id]
+	if !ok {
+		bk = &ownBucket{}
+		b.perIDScratch[id] = bk
+	}
+
+	if len(bk.playerUpserts) == 0 && len(bk.playerDeletes) == 0 &&
+		len(bk.toEvents) == 0 && len(bk.replies) == 0 {
+		b.activeIDs = append(b.activeIDs, id)
+	}
+
+	return bk
+}
+
+func (b *Builder) buildPerPlayerFrames(res world.TickResult) map[world.Identity][]byte {
+	b.activeIDs = b.activeIDs[:0]
+
+	for _, p := range b.syncPlayers {
+		tid := p.TypeID()
+
+		for _, id := range p.DirtyUpserts() {
+			if raw, ok := p.AppendForIdentity(nil, id); ok {
+				bk := b.bucketFor(id)
+				bk.playerUpserts = append(bk.playerUpserts, sectionSlice{typeID: tid, bytes: raw})
 			}
 		}
 
-		b.finishTable(t, tagFrameDeletes)
-	}
-}
-
-// destination chooses a row's batch before encoding it. An Owner row with
-// no connected owner needs no frame, even when other sessions are open.
-func (b *Builder) destination(t *table, e world.Entity) *batch {
-	if !t.owner {
-		return &b.stage
+		for _, id := range p.DirtyDeletes() {
+			bk := b.bucketFor(id)
+			bk.playerDeletes = append(bk.playerDeletes, tid)
+		}
 	}
 
-	return b.ownerBatch(t, e)
-}
+	for i := range res.Events {
+		ev := res.Events[i]
+		if ev.Target == world.HostIdentity {
+			continue
+		}
 
-// SyncEvery needs the last flushed value even for an offline owner. Use
-// the otherwise idle public batch as scratch, without sending that row.
-func (b *Builder) ownerBatch(t *table, e world.Entity) *batch {
-	if id := b.ownerOf(e); id != nil {
-		return b.openFor(id)
+		bk := b.bucketFor(ev.Target)
+		bk.toEvents = append(bk.toEvents, ev)
 	}
 
-	if t.sync == nil {
+	for i := range res.Replies {
+		rep := res.Replies[i]
+		if rep.Sender == world.HostIdentity {
+			continue
+		}
+
+		bk := b.bucketFor(rep.Sender)
+		bk.replies = append(bk.replies, rep)
+	}
+
+	if len(b.activeIDs) == 0 {
 		return nil
 	}
 
-	b.stage.reset()
+	out := make(map[world.Identity][]byte, len(b.activeIDs))
+	for _, id := range b.activeIDs {
+		bk := b.perIDScratch[id]
+		own := b.encodeOwnBlock(bk)
+		frame := b.appendTickEnvelope(nil, res.Tick, res.Reset, b.sharedBuf, own)
+		out[id] = frame
 
-	return &b.stage
+		bk.playerUpserts = bk.playerUpserts[:0]
+		bk.playerDeletes = bk.playerDeletes[:0]
+		bk.toEvents = bk.toEvents[:0]
+		bk.replies = bk.replies[:0]
+	}
+
+	return out
 }
 
-func (b *Builder) finishTable(t *table, tag byte) {
-	if !t.owner {
-		if b.stage.empty() {
-			return
-		}
+func (b *Builder) encodeOwnBlock(bk *ownBucket) []byte {
+	b.ownBuf = msgpack.AppendArrayHeader(b.ownBuf[:0], 4)
 
-		b.shared = appendTable(b.shared, tag, t.typeID, &b.stage)
-		if b.sets > 0 {
-			b.recordTable(t, tag)
-		}
-
-		return
+	b.ownBuf = msgpack.AppendArrayHeader(b.ownBuf, len(bk.playerUpserts))
+	for _, sec := range bk.playerUpserts {
+		b.ownBuf = msgpack.AppendArrayHeader(b.ownBuf, 2)
+		b.ownBuf = msgpack.AppendUint(b.ownBuf, uint64(sec.typeID))
+		b.ownBuf = msgpack.AppendBytes(b.ownBuf, sec.bytes)
 	}
 
-	for _, id := range b.open {
-		id.opened = false
-		if !id.batch.empty() {
-			id.own = appendTable(id.own, tag, t.typeID, &id.batch)
-			b.touch(id)
-		}
+	b.ownBuf = msgpack.AppendArrayHeader(b.ownBuf, len(bk.playerDeletes))
+	for _, tid := range bk.playerDeletes {
+		b.ownBuf = msgpack.AppendUint(b.ownBuf, uint64(tid))
 	}
 
-	clear(b.open)
-	b.open = b.open[:0]
-}
-
-// singletons puts the Public singletons that changed in the shared body.
-func (b *Builder) singletons(cs *world.ChangeSet) {
-	start := len(b.shared)
-
-	for i := range cs.Singletons {
-		ch := &cs.Singletons[i]
-		if s := b.singleOf[ch.Entry]; s != nil {
-			b.shared = appendSingleton(b.shared, tagFrameSingletons, s.typeID, s.codec, ch.Ptr)
-		}
+	b.ownBuf = msgpack.AppendArrayHeader(b.ownBuf, len(bk.toEvents))
+	for _, ev := range bk.toEvents {
+		b.ownBuf = msgpack.AppendArrayHeader(b.ownBuf, 3)
+		b.ownBuf = msgpack.AppendUint(b.ownBuf, uint64(ev.OrderIdx))
+		b.ownBuf = msgpack.AppendUint(b.ownBuf, uint64(ev.TypeID))
+		b.ownBuf = msgpack.AppendBytes(b.ownBuf, ev.Payload)
 	}
 
-	b.tape.singles = span{start, len(b.shared)}
-}
-
-// emitted routes the tick's events. An event with To goes to that identity alone. Any other goes
-// in the shared body: an event with About reaches every viewer who sees the whole shard, and one
-// with neither reaches every session.
-func (b *Builder) emitted(cs *world.ChangeSet) {
-	for i := range cs.Events {
-		batch := &cs.Events[i]
-
-		ev := b.eventOf(batch.Entry)
-		if ev == nil {
-			continue
-		}
-
-		if batch.Entry.To != nil {
-			b.addressed(ev, batch)
-			continue
-		}
-
-		b.startBatch()
-
-		for j := range batch.Count {
-			b.stage.encode(tagEventPayloads, ev.codec, batch.At(j))
-		}
-
-		b.shared = appendEvents(b.shared, ev.typeID, &b.stage)
-
-		if b.sets > 0 {
-			b.recordEvents(ev.typeID, batch)
-		}
-	}
-}
-
-// addressed sends the events of a type declared with To, each to the identity it names. To
-// decides alone: About on the same type is not consulted.
-func (b *Builder) addressed(ev *event, batch *world.EventBatch) {
-	for j := range batch.Count {
-		ptr := batch.At(j)
-
-		id := b.idents[batch.Entry.To(ptr)]
-		if id == nil {
-			continue
-		}
-
-		b.openFor(id).encode(tagEventPayloads, ev.codec, ptr)
+	b.ownBuf = msgpack.AppendArrayHeader(b.ownBuf, len(bk.replies))
+	for _, rep := range bk.replies {
+		b.ownBuf = msgpack.AppendArrayHeader(b.ownBuf, 3)
+		b.ownBuf = msgpack.AppendUint(b.ownBuf, rep.Seq)
+		b.ownBuf = msgpack.AppendUint(b.ownBuf, uint64(rep.Code))
+		b.ownBuf = msgpack.AppendString(b.ownBuf, rep.Message)
 	}
 
-	for _, id := range b.open {
-		id.own = appendEvents(id.own, ev.typeID, &id.batch)
-		id.opened = false
-		b.touch(id)
-	}
-
-	clear(b.open)
-	b.open = b.open[:0]
-}
-
-func (b *Builder) eventOf(entry *world.SchemaEntry) *event {
-	if ev, ok := b.events[entry]; ok {
-		return ev
-	}
-
-	var ev *event
-	if bound, ok := b.catalog.ByType(entry.Type); ok && bound.Kind == wire.KindEvent {
-		ev = &event{codec: bound.Codec, typeID: bound.ID}
-	}
-
-	b.events[entry] = ev
-
-	return ev
-}
-
-// replies gives each reply to its sender's identity.
-func (b *Builder) replies(replies []world.Reply) {
-	var (
-		last world.Identity
-		id   *identity
-	)
-
-	for i := range replies {
-		r := &replies[i]
-		if r.Sender == "" {
-			continue
-		}
-
-		if r.Sender != last || i == 0 {
-			last, id = r.Sender, b.idents[r.Sender]
-		}
-
-		if id == nil {
-			continue
-		}
-
-		id.own = appendReply(id.own, r.Seq, uint64(ReplyCode(r.Code)), r.Message) //nolint:gosec // G115: an enum value
-		b.touch(id)
-	}
-}
-
-// ReplyCode maps the core's reply code to the wire protocol's. A code this build does not know
-// travels as INTERNAL: a client treats it as a failure either way.
-func ReplyCode(code world.ReplyCode) worldv2.ReplyCode {
-	switch code {
-	case world.CodeOK:
-		return worldv2.ReplyCode_REPLY_CODE_OK
-	case world.CodeRejected:
-		return worldv2.ReplyCode_REPLY_CODE_REJECTED
-	case world.CodeInternal:
-		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
-	case world.CodeUnhandled:
-		return worldv2.ReplyCode_REPLY_CODE_UNHANDLED
-	case world.CodeForbidden:
-		return worldv2.ReplyCode_REPLY_CODE_FORBIDDEN
-	case world.CodeUnknown:
-		return worldv2.ReplyCode_REPLY_CODE_UNKNOWN
-	default:
-		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
-	}
-}
-
-func (b *Builder) openFor(id *identity) *batch {
-	if !id.opened {
-		id.opened = true
-		id.batch.reset()
-		b.open = append(b.open, id)
-	}
-
-	return &id.batch
-}
-
-func (b *Builder) touch(id *identity) {
-	if !id.dirty {
-		id.dirty = true
-		b.touched = append(b.touched, id)
-	}
-}
-
-// assemble closes the shared message and gives every session its frame.
-func (b *Builder) assemble(reset bool) []Frame {
-	body := b.shared[headRoom:]
-
-	var head [headRoom]byte
-
-	h := appendHead(head[:0], tagMessageTick, len(body))
-	b.sharedHead = headRoom - len(h)
-	copy(b.shared[b.sharedHead:], h)
-
-	// A smaller batch must not pin private buffers from departed sessions.
-	if len(b.frames) > len(b.sessions) {
-		clear(b.frames[len(b.sessions):])
-	}
-
-	b.frames = b.frames[:0]
-
-	for _, s := range b.sessions {
-		frame := Frame{Session: s.id}
-
-		public := body
-		if !s.all {
-			public = s.public
-			s.set, s.next = s.next, s.set
-			// IDs start again after a reset. The old set names different entities now.
-			if reset {
-				s.set.Clear()
-			}
-		}
-
-		own := s.ident.own
-		// The replies the transport queued go out with this frame; what it queues from now on waits.
-		s.queued, s.sending = s.sending[:0], s.queued
-
-		if len(own) == 0 && len(s.sending) == 0 && s.all {
-			frame.parts[0] = b.shared[b.sharedHead:]
-		} else {
-			s.head = appendHead(s.head[:0], tagMessageTick, len(public)+len(own)+len(s.sending))
-			frame.parts = [4][]byte{s.head, public, own, s.sending}
-		}
-
-		b.frames = append(b.frames, frame)
-	}
-
-	return b.frames
+	return b.ownBuf
 }

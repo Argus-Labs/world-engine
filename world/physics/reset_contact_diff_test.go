@@ -11,13 +11,13 @@ import (
 )
 
 // resetDiffScene holds the floor, sensor, falling ball and optional second target box used to
-// exercise the contact diff of the step that follows an invalidation.
+// exercise the contact diff of the step that follows a restore.
 type resetDiffScene struct {
 	h      *worldHelper
-	floor  world.Entity
-	sensor world.Entity
-	ball   world.Entity
-	newBox world.Entity
+	floor  world.ID
+	sensor world.ID
+	ball   world.ID
+	newBox world.ID
 }
 
 func newResetDiffScene(t *testing.T, withNewBox bool) *resetDiffScene {
@@ -70,7 +70,7 @@ type emittedContactCounts struct {
 	contactBeginBallNewBox int
 }
 
-// stepAndCount runs n ticks and counts the contact signals they sent about the ball.
+// stepAndCount runs n ticks and counts the contacts they sent about the ball.
 func (sc *resetDiffScene) stepAndCount(n int) emittedContactCounts {
 	sc.h.t.Helper()
 
@@ -123,8 +123,8 @@ func (sc *resetDiffScene) pairsOfBall() []physics.ContactPair {
 
 // TestResetContactDiff_StalePairsEmitSyntheticEnds verifies that when the game teleports a
 // resting ball back above the floor and the sensor and the Box2D world is dropped before the next
-// step, that step compares the persisted ActiveContacts with what touches in the rebuilt world and
-// ends both stale pairs, once each, in the tick of the rebuild. The ball then falls again and both
+// step, that step compares the persisted ActiveContacts with what touches in the restored world and
+// ends both stale pairs, once each, in the tick of the restore. The ball then falls again and both
 // pairs begin afresh.
 func TestResetContactDiff_StalePairsEmitSyntheticEnds(t *testing.T) {
 	t.Parallel()
@@ -133,21 +133,21 @@ func TestResetContactDiff_StalePairsEmitSyntheticEnds(t *testing.T) {
 
 	// Let the ball fall through the sensor and settle on the floor.
 	pre := sc.stepAndCount(140)
-	require.Positive(t, pre.triggerBeginBallSensor, "the ball should enter the sensor before the invalidation")
-	require.Positive(t, pre.contactBeginBallFloor, "the ball should hit the floor before the invalidation")
-	require.Less(t, sc.h.pos(sc.ball).Y, 2.0, "the ball should rest near the floor before the invalidation")
+	require.Positive(t, pre.triggerBeginBallSensor, "the ball should enter the sensor before the restore")
+	require.Positive(t, pre.contactBeginBallFloor, "the ball should hit the floor before the restore")
+	require.Less(t, sc.h.pos(sc.ball).Y, 2.0, "the ball should rest near the floor before the restore")
 	require.Len(t, sc.pairsOfBall(), 2, "ball-floor and ball-sensor are the persisted pairs")
 
 	// Teleport the ball back to its spawn height and drop the Box2D world.
 	sc.h.setPos(sc.ball, 0, 5.2)
-	sc.h.invalidate()
-	require.False(t, miscWorldBuilt(sc.h), "there is no world right after an invalidation")
+	sc.h.restore()
+	require.True(t, miscWorldBuilt(sc.h), "a restore builds the world at once")
 
-	// The rebuild steps in the same tick, so the diff is in that tick.
+	// The restore steps in the same tick, so the diff is in that tick.
 	diff := sc.stepAndCount(1)
-	require.True(t, miscWorldBuilt(sc.h), "the next step rebuilds the world")
-	assert.Equal(t, 1, diff.contactEndBallFloor, "the rebuild tick ends the stale ball-floor contact")
-	assert.Equal(t, 1, diff.triggerEndBallSensor, "the rebuild tick ends the stale ball-sensor overlap")
+	require.True(t, miscWorldBuilt(sc.h), "the next step restores the world")
+	assert.Equal(t, 1, diff.contactEndBallFloor, "the restore tick ends the stale ball-floor contact")
+	assert.Equal(t, 1, diff.triggerEndBallSensor, "the restore tick ends the stale ball-sensor overlap")
 	assert.Zero(t, diff.contactBeginBallFloor, "nothing begins: the ball touches nothing")
 	assert.Zero(t, diff.triggerBeginBallSensor, "nothing begins: the ball is above the sensor")
 	assert.Empty(t, sc.pairsOfBall(), "no pair of the ball is left in ActiveContacts")
@@ -166,7 +166,7 @@ func TestResetContactDiff_StalePairsEmitSyntheticEnds(t *testing.T) {
 // TestResetContactDiff_StaleAndNewOverlapEmitEndsAndBegin verifies that when the game moves a
 // resting ball onto a different static box and the Box2D world is dropped before the next step,
 // that step ends the two stale pairs (ball-floor, ball-sensor) and begins the new one
-// (ball-newBox), all in the tick of the rebuild.
+// (ball-newBox), all in the tick of the restore.
 func TestResetContactDiff_StaleAndNewOverlapEmitEndsAndBegin(t *testing.T) {
 	t.Parallel()
 
@@ -174,18 +174,18 @@ func TestResetContactDiff_StaleAndNewOverlapEmitEndsAndBegin(t *testing.T) {
 
 	// Let the ball land on the floor inside the sensor.
 	pre := sc.stepAndCount(140)
-	require.Positive(t, pre.triggerBeginBallSensor, "the ball should enter the sensor before the invalidation")
-	require.Positive(t, pre.contactBeginBallFloor, "the ball should hit the floor before the invalidation")
+	require.Positive(t, pre.triggerBeginBallSensor, "the ball should enter the sensor before the restore")
+	require.Positive(t, pre.contactBeginBallFloor, "the ball should hit the floor before the restore")
 
 	// Move the ball onto newBox, away from the floor and the sensor, and drop the Box2D world.
 	sc.h.setPos(sc.ball, 5, 1.3)
-	sc.h.invalidate()
+	sc.h.restore()
 
 	diff := sc.stepAndCount(1)
-	require.True(t, miscWorldBuilt(sc.h), "the next step rebuilds the world")
-	assert.Equal(t, 1, diff.contactEndBallFloor, "the rebuild tick ends the stale ball-floor contact")
-	assert.Equal(t, 1, diff.triggerEndBallSensor, "the rebuild tick ends the stale ball-sensor overlap")
-	assert.Equal(t, 1, diff.contactBeginBallNewBox, "the rebuild tick begins the new ball-newBox contact")
+	require.True(t, miscWorldBuilt(sc.h), "the next step restores the world")
+	assert.Equal(t, 1, diff.contactEndBallFloor, "the restore tick ends the stale ball-floor contact")
+	assert.Equal(t, 1, diff.triggerEndBallSensor, "the restore tick ends the stale ball-sensor overlap")
+	assert.Equal(t, 1, diff.contactBeginBallNewBox, "the restore tick begins the new ball-newBox contact")
 
 	pairs := sc.pairsOfBall()
 	require.Len(t, pairs, 1, "ball-newBox is the only pair of the ball left")

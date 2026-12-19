@@ -1,16 +1,31 @@
-"""Install the World tarball and stage the test game's generated bindings."""
+"""Install the Slim v4 World Unity tarball and generate conformance bindings."""
 
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parent
-packer = root.parents[1] / "sdk/unity/pack.py"
+repo = root.parents[1]
+packer = repo / "sdk/unity/pack.py"
 subprocess.run([sys.executable, packer, "--install", root], check=True)
 
-fixtures = root.parent / "conformance/csharp/WorldEngine.World.Samples"
-for shard in ("ShatterMark", "Synthetic"):
-    target = root / "Assets/World/Shards" / shard
-    target.mkdir(parents=True, exist_ok=True)
-    shutil.copy(fixtures / shard / "Combat.g.cs", target)
+target = root / "Assets/World/Shards/Sample"
+target.mkdir(parents=True, exist_ok=True)
+subprocess.run(
+    [
+        "go",
+        "run",
+        "./cli/cmd/world",
+        "gen",
+        "--pkg",
+        "./tests/conformance/cmd/livehost",
+        "--cs",
+        str(target / "Sample.g.cs"),
+        "--cs-namespace",
+        "Conformance",
+        "--cs-class",
+        "Sample",
+    ],
+    cwd=repo,
+    check=True,
+)

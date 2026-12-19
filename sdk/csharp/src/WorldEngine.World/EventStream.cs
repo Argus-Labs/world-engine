@@ -2,54 +2,50 @@ using System;
 
 namespace WorldEngine.World
 {
-    /// <summary>Hears about every event a session receives, as the bytes that carried it.</summary>
-    public delegate void EventObserver(SchemaType type, ReadOnlySpan<byte> payload);
-
-    /// <summary>The events of one type that a session receives, without their type.</summary>
-    public abstract class EventStream
+    internal interface IEventDispatcher
     {
-        private protected EventStream(SchemaType type)
-        {
-            Type = type;
-        }
-
-        /// <summary>The event's type.</summary>
-        public SchemaType Type { get; }
-
-        internal abstract void Dispatch(ReadOnlySpan<byte> payload);
+        ITypeDescriptor Descriptor { get; }
+        void Dispatch(ReadOnlySpan<byte> payload, ulong tick, Action<Exception>? onError);
     }
 
     /// <summary>
-    /// The events of type <typeparamref name="T"/> that a session receives. A generated API class
-    /// exposes each as a C# event; this is what stands behind it. An event nobody listens to is not
-    /// decoded.
+    /// Typed stream of server-emitted events of type <typeparamref name="T"/>.
+    /// Payloads are decoded directly from the frame's <see cref="ReadOnlySpan{T}"/> without
+    /// copying into a per-event byte array, and skipped completely when no handler is subscribed.
     /// </summary>
-    public sealed class EventStream<T> : EventStream
-        where T : struct
+    public sealed class EventStream<T> : IEventDispatcher
     {
         private readonly EventType<T> _type;
-        private Action<T>? _handlers;
 
         internal EventStream(EventType<T> type)
-            : base(type)
         {
             _type = type;
         }
 
-        public void Subscribe(Action<T>? handler) => _handlers += handler;
+        public EventType<T> Type => _type;
+        ITypeDescriptor IEventDispatcher.Descriptor => _type;
 
-        public void Unsubscribe(Action<T>? handler) => _handlers -= handler;
+        /// <summary>Raised in exact server emission order with the decoded event and tick number.</summary>
+        public event Action<T, ulong>? Received;
 
-        internal override void Dispatch(ReadOnlySpan<byte> payload)
+        void IEventDispatcher.Dispatch(ReadOnlySpan<byte> payload, ulong tick, Action<Exception>? onError)
         {
-            Action<T>? handlers = _handlers;
+            Action<T, ulong>? handlers = Received;
             if (handlers == null)
             {
                 return;
             }
 
-            var reader = new WireReader(payload);
-            handlers(_type.Read(ref reader));
+            var reader = new MsgPackReader(payload);
+            T value = _type.ReadValue(ref reader);
+            try
+            {
+                handlers(value, tick);
+            }
+            catch (Exception ex)
+            {
+                onError?.Invoke(ex);
+            }
         }
     }
 }

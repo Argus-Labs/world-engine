@@ -20,37 +20,40 @@ test(
     const proxy = await network(shard.baseUrl, { delay: 55, jitter: 35, seed: 22 });
     t.after(proxy.close);
     const states: string[] = [];
-    const host = await connect({
+    const host = connect({
       devPlayer: "sun",
-      baseUrl: proxy.baseUrl,
+      url: proxy.wsUrl,
       reconnect: true,
-      onStatus: (s) => states.push(s),
+      reconnectDelayMs: 50,
     });
-    t.after(host.close);
-    void host.closed.then((reason) => {
-      if (reason) states.push(reason.message);
-    });
-    const guest = await connect({ devPlayer: "sea", baseUrl: shard.baseUrl });
-    t.after(guest.close);
-    await host.commands.Join({});
-    await guest.commands.Join({});
-    await until(() => host.tables.Skiff.size === 2, "second boat missing");
+    host.onStatus((s) => states.push(s));
+    t.after(() => host.close());
+    const guest = connect({ devPlayer: "sea", url: shard.wsUrl });
+    t.after(() => guest.close());
+    await Promise.all([host.ready, guest.ready]);
+
+    await host.commands.gameJoin({});
+    await guest.commands.gameJoin({});
+    await until(() => host.maps.gameSkiff.size === 2, "second boat missing");
+
     const errors: number[] = [];
-    const driver = pilot(host, (a, b) => errors.push(Math.hypot(a.X - b.X, a.Z - b.Z)));
+    const driver = pilot(host, (a, b) => errors.push(Math.hypot(a.x - b.x, a.z - b.z)));
     const seat = driver.advance(0);
     const id = driver.entity;
     assert.ok(seat && id !== undefined);
-    assert.equal(host.tables.Helm.size, 1);
-    assert.equal(guest.tables.Helm.has(id), false);
-    const course = host.singletons.Course;
-    assert.equal(course().Goal, 8);
+    assert.equal(host.playerVars.gameHelm.get()?.boatID, id);
+    assert.notEqual(guest.playerVars.gameHelm.get()?.boatID, id);
+
+    const course = () => host.vars.gameCourse.get()!;
+    assert.equal(course().goal, 8);
     const pickups: number[] = [];
-    guest.events.Pickup((value) => pickups.push(value.Seat));
+    guest.events.gamePickup.on((value) => pickups.push(value.seat));
+
     for (let frame = 0; frame < 75; frame++) {
       const next = driver.state;
       assert.ok(next);
-      const dx = course().X - next.X,
-        dz = course().Z - next.Z;
+      const dx = course().x - next.x,
+        dz = course().z - next.z;
       if (Math.hypot(dx, dz) < 80) break;
       driver.advance(0.05, steer(dx, dz, frame < 6));
       await wait(50);
@@ -65,31 +68,33 @@ test(
         return !driver.pending;
       },
       () =>
-        `Final input stalled, pending ${driver.pending}, through ${driver.confirmed}, wire ${host.pendingCommands}, sends ${proxy.sends}, last error ${driver.lastSendError}, updates ${states.join(",")}, cursor ${host.tables.Helm.only()?.Cursor?.Through}`,
+        `Final input stalled, pending ${driver.pending}, through ${driver.confirmed}, wire ${host.pendingCommands}, last error ${driver.lastSendError}, updates ${states.join(",")}, cursor ${host.playerVars.gameHelm.get()?.cursor.through}`,
     );
-    assert.equal(driver.state?.X, host.tables.Skiff.get(id)?.X);
-    assert.equal(driver.state?.Z, host.tables.Skiff.get(id)?.Z);
+    assert.equal(driver.state?.x, host.maps.gameSkiff.get(id)?.x);
+    assert.equal(driver.state?.z, host.maps.gameSkiff.get(id)?.z);
     assert.ok(errors.length > 0 && errors.every((error) => error === 0), JSON.stringify(errors));
+
     await until(() => {
-      const pose = host.tables.Skiff.get(id);
-      return !!pose && Math.hypot(course().X - pose.X, course().Z - pose.Z) < 160;
+      const pose = host.maps.gameSkiff.get(id);
+      return !!pose && Math.hypot(course().x - pose.x, course().z - pose.z) < 160;
     }, "did not reach the moving gate");
-    await host.commands.Collect({ Round: course().Round, Gate: 0, Viewed: host.tick });
-    await until(() => guest.singletons.Course().Reached === 1, "pickup not shared");
-    assert.deepEqual(pickups, [seat.Seat]);
+    await host.commands.gameCollect({ round: course().round, gate: 0, viewed: host.tick });
+    await until(() => guest.vars.gameCourse.get()?.reached === 1, "pickup not shared");
+    assert.deepEqual(pickups, [seat.seat]);
     await assert.rejects(
-      guest.commands.Collect({ Round: course().Round, Gate: 0, Viewed: guest.tick }),
+      guest.commands.gameCollect({ round: course().round, gate: 0, viewed: guest.tick }),
       /gate closed/,
     );
-    proxy.dropAfterNextSend();
-    driver.advance(0.05, steer(1, 0));
-    await until(() => states.at(-1) === "reconnecting", "expected disconnect");
+
+    proxy.disconnect();
+    await until(() => states.includes("reconnecting"), "expected disconnect");
     const offline = driver.advance(0);
     assert.equal(driver.advance(5, steer(-1, 0)), offline);
     await until(() => states.at(-1) === "connected", "seat did not resume");
-    assert.equal(driver.advance(0)?.Score, 1);
+    assert.equal(driver.advance(0)?.score, 1);
     assert.equal(driver.entity, id);
     assert.equal(driver.pending, 0);
+
     driver.advance(0.05, steer(0, 0));
     await until(
       () => {
@@ -98,8 +103,8 @@ test(
       },
       () => `Post-rejoin input did not drain, updates ${states.join(",")}, error ${driver.lastSendError}`,
     );
-    await until(() => host.tables.Skiff.get(id)?.X === guest.tables.Skiff.get(id)?.X, "peer pose diverged");
-    assert.equal(host.singletons.Course().Reached, 1);
+    await until(() => host.maps.gameSkiff.get(id)?.x === guest.maps.gameSkiff.get(id)?.x, "peer pose diverged");
+    assert.equal(host.vars.gameCourse.get()?.reached, 1);
     assert.ok(host.clock.commandLatencyMs > 0);
   },
 );

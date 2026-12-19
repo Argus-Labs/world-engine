@@ -1,438 +1,409 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	json "github.com/goccy/go-json"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/journal"
+	"github.com/argus-labs/world-engine/world/msgpack"
 	"github.com/argus-labs/world-engine/world/server"
+	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/snapshot"
 )
 
-// -------------------------------------------------------------------------------------------------
-// The Link seam
-// -------------------------------------------------------------------------------------------------
+type scoreRow struct{ Points int32 }
 
-type linkCall struct {
-	kind string
-	tick world.TickNum
+type addCmd struct{ Delta int32 }
+
+type hostPing struct{ Tag string }
+
+type panicCmd struct{}
+
+type srvGame struct {
+	Scores   world.SyncMap[world.ID, scoreRow]
+	Add      world.Command[addCmd]
+	Panic    world.Command[panicCmd]
+	HostPing world.Input[hostPing]
+	hostLog  []string
+	pending  []string
 }
 
-// recordingLink is a Link that writes down every call it gets and admits a fixed number of inputs
-// per tick.
-type recordingLink struct {
-	// admits is how many inputs the link puts in every tick.
-	admits int
-	// failRecovery, when set, is what Recovered returns.
-	failRecovery error
-	// onCommitted, when set, is called from Committed, on the tick loop's goroutine.
-	onCommitted func(shard *world.World, res *world.TickResult)
-	// onClose, when set, is called from Close.
-	onClose func(shard *world.World)
-
-	// busy counts the calls in progress: the host never makes two at once.
-	busy       atomic.Int32
-	concurrent atomic.Bool
-
-	mu      sync.Mutex
-	calls   []linkCall
-	shard   *world.World
-	history uint64
-	durable world.TickNum
-	// replies counts the replies handed to Committed, and wrong the ticks that brought another
-	// number of them than the link admitted.
-	replies int
-	wrong   int
-	codes   map[world.ReplyCode]int
-	seq     uint32
-}
-
-var _ server.Link = (*recordingLink)(nil)
-
-func (l *recordingLink) enter(kind string, tick world.TickNum) func() {
-	if l.busy.Add(1) != 1 {
-		l.concurrent.Store(true)
-	}
-
-	l.mu.Lock()
-	l.calls = append(l.calls, linkCall{kind: kind, tick: tick})
-	l.mu.Unlock()
-
-	return func() { l.busy.Add(-1) }
-}
-
-func (l *recordingLink) Recovered(shard *world.World, history uint64, durable world.TickNum) error {
-	defer l.enter("recovered", shard.TickNum())()
-
-	l.mu.Lock()
-	l.shard, l.history, l.durable = shard, history, durable
-	l.mu.Unlock()
-
-	return l.failRecovery
-}
-
-func (l *recordingLink) Admit(dst []world.Input) []world.Input {
-	defer l.enter("admit", 0)()
-
-	for range l.admits {
-		// What a real link sends most: an acknowledgement, which any shard accepts.
-		l.seq++
-		dst = append(dst, world.Input{
-			Sender: world.HostIdentity,
-			Body:   world.OutboxAck{ID: world.OutboxID{Tick: 1, Seq: l.seq}},
-		})
-	}
-
-	return dst
-}
-
-func (l *recordingLink) Committed(res *world.TickResult, replies []world.Reply) {
-	defer l.enter("committed", res.Tick)()
-
-	l.mu.Lock()
-	l.replies += len(replies)
-
-	if len(replies) != l.admits {
-		l.wrong++
-	}
-
-	if l.codes == nil {
-		l.codes = make(map[world.ReplyCode]int)
-	}
-
-	for i := range replies {
-		l.codes[replies[i].Code]++
-	}
-
-	shard := l.shard
-	l.mu.Unlock()
-
-	if l.onCommitted != nil {
-		l.onCommitted(shard, res)
+func newSrvGame(reg *world.Registry) *srvGame {
+	return &srvGame{
+		Scores:   world.NewSyncMap[world.ID, scoreRow](reg, "game.Score"),
+		Add:      world.NewCommand[addCmd](reg, "game.Add"),
+		Panic:    world.NewCommand[panicCmd](reg, "game.Panic"),
+		HostPing: world.NewInput[hostPing](reg, "host.Ping"),
 	}
 }
 
-func (l *recordingLink) Durable(through world.TickNum) {
-	defer l.enter("durable", through)()
+func (g *srvGame) Update(ctx *world.Context) {
+	for in := range g.HostPing.All(ctx) {
+		g.hostLog = append(g.hostLog, in.Tag)
+		g.pending = append(g.pending, "ack:"+in.Tag)
+	}
+
+	for cmd := range g.Add.All(ctx) {
+		id := ctx.NextID()
+		g.Scores.Set(id, scoreRow{Points: cmd.Body.Delta})
+	}
+
+	for range g.Panic.All(ctx) {
+		panic("boom mid-tick")
+	}
 }
 
-func (l *recordingLink) Close(context.Context) error {
-	defer l.enter("close", 0)()
+func (g *srvGame) Snapshot(w io.Writer) error {
+	var b []byte
 
-	if l.onClose != nil {
-		l.mu.Lock()
-		shard := l.shard
-		l.mu.Unlock()
+	b = msgpack.AppendArrayHeader(b, len(g.hostLog))
+	for _, s := range g.hostLog {
+		b = msgpack.AppendString(b, s)
+	}
 
-		l.onClose(shard)
+	_, err := w.Write(b)
+
+	return err
+}
+
+func (g *srvGame) Restore(r io.Reader) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+
+	rd := msgpack.NewReader(raw)
+
+	n, err := rd.ReadArrayLen()
+	if err != nil {
+		return err
+	}
+
+	g.hostLog = make([]string, 0, n)
+	for range n {
+		s, err := rd.ReadString()
+		if err != nil {
+			return err
+		}
+
+		g.hostLog = append(g.hostLog, s)
 	}
 
 	return nil
 }
 
-func (l *recordingLink) snapshot() []linkCall {
+type fakeHostLink struct {
+	g         *srvGame
+	mu        sync.Mutex
+	events    []string
+	sentPing  bool
+	committed []string
+	durable   world.TickNum
+}
+
+func (l *fakeHostLink) Recovered(restoredTick world.TickNum) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return append([]linkCall(nil), l.calls...)
+	l.events = append(l.events, "recovered")
+	_ = restoredTick
+
+	return nil
 }
 
-// committed returns the last tick the link was told committed.
-func (l *recordingLink) committed() world.TickNum {
+func (l *fakeHostLink) Admit(dst []world.InputItem) []world.InputItem {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	for _, v := range slices.Backward(l.calls) {
-		if v.kind == "committed" {
-			return v.tick
-		}
+	if !l.sentPing {
+		l.sentPing = true
+
+		dst = append(dst, world.InputItem{Sender: world.HostIdentity, Body: hostPing{Tag: "boot-ok"}, Host: true})
 	}
 
-	return 0
+	return dst
 }
 
-// toldDurable returns the last watermark the link was told was durable.
-func (l *recordingLink) toldDurable() world.TickNum {
+func (l *fakeHostLink) Committed(*world.TickResult) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	for _, v := range slices.Backward(l.calls) {
-		if v.kind == "durable" {
-			return v.tick
-		}
+	if len(l.g.pending) > 0 {
+		l.committed = append(l.committed, l.g.pending...)
+		l.g.pending = l.g.pending[:0]
 	}
-
-	return 0
 }
 
-// TestLinkCalls: a link is recovered once before anything else, then asked for inputs and told
-// the result around every tick, told of durability as it moves and at the end for everything,
-// and closed once, last. Its own inputs' replies come back to it, and to no other link.
-func TestLinkCalls(t *testing.T) {
-	t.Parallel()
+func (l *fakeHostLink) Durable(through world.TickNum) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 
-	mods := game(2)
-	first, second := &recordingLink{admits: 2}, &recordingLink{admits: 0}
-
-	opts := options(t, t.TempDir(), mods)
-	opts.Links = []server.Link{first, second}
-
-	r := serve(t, opts, mods)
-
-	require.Eventually(t, func() bool { return first.committed() >= 60 }, 30*time.Second, time.Millisecond)
-	require.NoError(t, r.stop())
-
-	for name, link := range map[string]*recordingLink{"first": first, "second": second} {
-		calls := link.snapshot()
-		require.NotEmpty(t, calls, name)
-
-		assert.False(t, link.concurrent.Load(), "%s: two calls ran at once", name)
-		assert.Equal(t, "recovered", calls[0].kind, name)
-		assert.Equal(t, "close", calls[len(calls)-1].kind, name)
-		assert.Equal(t, r.host.History(), link.history, name)
-		assert.Zero(t, link.durable, "%s: a new journal has nothing durable but its genesis", name)
-
-		var (
-			lastTick, lastDurable world.TickNum
-			admitted              bool
-			counts                = map[string]int{}
-		)
-
-		for i, call := range calls {
-			counts[call.kind]++
-
-			switch call.kind {
-			case "admit":
-				require.False(t, admitted, "%s: call %d: two Admits with no tick between", name, i)
-
-				admitted = true
-			case "committed":
-				require.True(t, admitted, "%s: call %d: Committed with no Admit before it", name, i)
-				require.Equal(t, lastTick+1, call.tick, "%s: call %d: ticks out of order", name, i)
-
-				admitted, lastTick = false, call.tick
-			case "durable":
-				require.Greater(t, call.tick, lastDurable, "%s: call %d: durability went back", name, i)
-				require.LessOrEqual(t, call.tick, lastTick, "%s: call %d: durable beyond what ran", name, i)
-
-				lastDurable = call.tick
-			}
-		}
-
-		assert.Equal(t, 1, counts["recovered"], name)
-		assert.Equal(t, 1, counts["close"], name)
-		assert.False(t, admitted, "%s: an Admit was never followed by its tick", name)
-		assert.GreaterOrEqual(t, lastTick, world.TickNum(60), name)
-		assert.Equal(t, lastTick, lastDurable, "%s: the last Durable must cover the last tick", name)
-		assert.Zero(t, link.wrong, "%s: a tick brought the wrong number of replies", name)
-		assert.Equal(t, link.admits*int(lastTick), link.replies, name)
-	}
-
-	assert.Equal(t, first.replies, first.codes[world.CodeOK], "an acknowledgement is accepted: %v", first.codes)
+	l.durable = through
+	l.events = append(l.events, "durable")
 }
 
-// TestLinkThatCannotRecoverStopsTheShard: the shard does not tick when a link fails to recover,
-// and the links that did recover are closed.
-func TestLinkThatCannotRecoverStopsTheShard(t *testing.T) {
+func (l *fakeHostLink) Close(context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.events = append(l.events, "close")
+
+	return nil
+}
+
+func TestServerProbesAdminDebugHostLinkAndShutdownOrder(t *testing.T) {
 	t.Parallel()
 
-	mods := game(1)
-	boom := errors.New("no peers")
-	first, second, third := &recordingLink{}, &recordingLink{failRecovery: boom}, &recordingLink{}
+	snapDir := t.TempDir()
 
-	opts := options(t, t.TempDir(), mods)
-	opts.Links = []server.Link{first, second, third}
+	var link *fakeHostLink
 
-	h, err := server.New(opts, mods...)
+	srv, err := server.New(
+		world.MakeFactory(newSrvGame),
+		server.WithAddr("127.0.0.1:0"),
+		server.WithAdminAddr("127.0.0.1:0"),
+		server.WithTickRate(50),
+		server.WithDevMode(true),
+		server.WithSnapshotDir(snapDir),
+		server.WithBuildStamp("test-build-1"),
+		server.WithHostLink(func(g *srvGame) server.HostLink {
+			link = &fakeHostLink{g: g}
+			return link
+		}),
+	)
 	require.NoError(t, err)
 
-	err = h.Serve(t.Context())
-	require.ErrorIs(t, err, boom)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
 
-	kinds := func(l *recordingLink) []string {
-		var out []string
-		for _, call := range l.snapshot() {
-			out = append(out, call.kind)
+	go func() { done <- srv.Serve(ctx) }()
+
+	pubBase := "http://" + srv.Addr()
+	admBase := "http://" + srv.AdminAddr()
+
+	// Wait until /readyz returns 200 on public listener.
+	require.Eventually(t, func() bool {
+		resp, reqErr := http.Get(pubBase + "/readyz")
+		if reqErr != nil {
+			return false
 		}
 
-		return out
-	}
+		_ = resp.Body.Close()
 
-	assert.Equal(t, []string{"recovered", "close"}, kinds(first))
-	assert.Equal(t, []string{"recovered"}, kinds(second))
-	assert.Empty(t, kinds(third))
-}
+		return resp.StatusCode == http.StatusOK
+	}, 2*time.Second, 10*time.Millisecond)
 
-// -------------------------------------------------------------------------------------------------
-// The journal directory
-// -------------------------------------------------------------------------------------------------
-
-// start boots a host on dir, ticks it a little, stops it, and returns it.
-func start(t *testing.T, dir string, edit func(*server.Options)) *server.Server {
-	t.Helper()
-
-	mods := game(2)
-	link := &recordingLink{}
-
-	opts := options(t, dir, mods)
-	opts.Links = []server.Link{link}
-
-	if edit != nil {
-		edit(&opts)
-	}
-
-	r := serve(t, opts, mods)
-
-	require.Eventually(t, func() bool { return link.committed() >= 20 }, 30*time.Second, time.Millisecond)
-	require.NoError(t, r.stop())
-
-	return r.host
-}
-
-// TestHistoryIsTheJournals: a journal keeps its history across starts, and a journal started
-// again from nothing is another history.
-func TestHistoryIsTheJournals(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-
-	first := start(t, dir, nil)
-	second := start(t, dir, nil)
-
-	require.NotZero(t, first.History())
-	assert.Equal(t, first.History(), second.History(), "two starts on one journal are one history")
-	assert.False(t, second.Recovery().Fresh)
-	assert.GreaterOrEqual(t, uint64(second.Recovery().Tick), uint64(20))
-
-	// The journal is wiped, and host.json with it.
-	require.NoError(t, os.RemoveAll(dir))
-
-	third := start(t, dir, nil)
-	assert.True(t, third.Recovery().Fresh)
-	assert.NotEqual(t, first.History(), third.History(), "a wiped journal is another history")
-
-	// The journal is wiped and host.json is left behind: still another history.
-	entries, err := os.ReadDir(dir)
+	// /livez returns 200 on public listener; /debug/* does NOT exist on public listener.
+	resp, err := http.Get(pubBase + "/livez")
 	require.NoError(t, err)
 
-	for _, entry := range entries {
-		if entry.Name() != "host.json" {
-			require.NoError(t, os.Remove(filepath.Join(dir, entry.Name())))
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, err = http.Get(pubBase + "/debug/info")
+	require.NoError(t, err)
+
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	// /schema on admin listener returns valid schema.json.
+	resp, err = http.Get(admBase + "/schema")
+	require.NoError(t, err)
+	schemaRaw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	require.NoError(t, err)
+	parsedSchema, err := msgpack.ParseSchema(schemaRaw)
+	require.NoError(t, err)
+	assert.Equal(t, srv.SchemaHash(), parsedSchema.SchemaHash)
+
+	// POST /debug/command injects Add command and returns OK reply.
+	cmdBody := bytes.NewBufferString(`{"name":"game.Add","sender":"tester","body":{"Delta":42}}`)
+	resp, err = http.Post(admBase+"/debug/command", "application/json", cmdBody)
+	require.NoError(t, err)
+
+	var cmdResp map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&cmdResp))
+	_ = resp.Body.Close()
+
+	assert.Equal(t, true, cmdResp["ok"])
+
+	// GET /debug/state shows the updated SyncMap.
+	resp, err = http.Get(admBase + "/debug/state")
+	require.NoError(t, err)
+
+	var stateResp map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&stateResp))
+	_ = resp.Body.Close()
+	syncMaps := stateResp["syncMaps"].(map[string]any)
+	assert.Len(t, syncMaps["game.Score"], 1)
+
+	// WebSocket client connects cleanly on /ws.
+	cli, err := session.Dial(t.Context(), "ws://"+srv.Addr()+"/ws", session.ClientOptions{
+		SchemaHash: srv.SchemaHash(), SchemaRevision: 1, DevPlayer: "alice",
+	})
+	require.NoError(t, err)
+
+	defer func() { _ = cli.Close() }()
+
+	// Clean shutdown: Durable fires BEFORE Close!
+	cancel()
+	require.NoError(t, <-done)
+
+	link.mu.Lock()
+	assert.Equal(t, []string{"ack:boot-ok"}, link.committed)
+	assert.Positive(t, link.durable)
+	assert.Equal(t, []string{"recovered", "durable", "close"}, link.events)
+	link.mu.Unlock()
+
+	// Latest snapshot file exists on disk.
+	_, statErr := os.Stat(filepath.Join(snapDir, snapshot.LatestFilename))
+	require.NoError(t, statErr)
+}
+
+func TestServerMidTickPanicHaltsAndQuarantinesSnapshot(t *testing.T) {
+	t.Parallel()
+
+	snapDir := t.TempDir()
+
+	// Seed a snapshot on disk first so we can verify Quarantine renames it aside on panic.
+	wSeed, err := world.New(world.MakeFactory(newSrvGame))
+	require.NoError(t, err)
+	_, err = wSeed.Tick()
+	require.NoError(t, err)
+	seedBytes, err := snapshot.Encode(wSeed, "panic-build")
+	require.NoError(t, err)
+	require.NoError(t, snapshot.WriteAtomic(snapDir, seedBytes))
+
+	_ = wSeed.Close()
+
+	srv, err := server.New(
+		world.MakeFactory(newSrvGame),
+		server.WithAddr("127.0.0.1:0"),
+		server.WithAdminAddr("127.0.0.1:0"),
+		server.WithTickRate(50),
+		server.WithDevMode(true),
+		server.WithSnapshotDir(snapDir),
+		server.WithBuildStamp("panic-build"),
+	)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+
+	admBase := "http://" + srv.AdminAddr()
+
+	require.Eventually(t, func() bool {
+		resp, reqErr := http.Get("http://" + srv.Addr() + "/readyz")
+		if reqErr != nil {
+			return false
 		}
-	}
 
-	fourth := start(t, dir, nil)
-	assert.True(t, fourth.Recovery().Fresh)
-	assert.NotEqual(t, third.History(), fourth.History(), "a wiped journal is another history")
+		_ = resp.Body.Close()
+
+		return resp.StatusCode == http.StatusOK
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Trigger panic mid-tick via /debug/command.
+	_, _ = http.Post(admBase+"/debug/command", "application/json",
+		bytes.NewBufferString(`{"name":"game.Panic","sender":"tester","body":{}}`))
+
+	serveErr := <-done
+	require.ErrorIs(t, serveErr, server.ErrHalted)
+
+	// Active snapshot was quarantined aside so restart cannot CrashLoopBackOff.
+	_, statErr := os.Stat(filepath.Join(snapDir, snapshot.LatestFilename))
+	assert.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
-// TestJournalWithoutItsHistoryIsRefused: a journal that has a log and no host.json does not
-// start. A history invented for it would be one its peers never heard of.
-func TestJournalWithoutItsHistoryIsRefused(t *testing.T) {
+func TestDumpSchemaAndSnapshotRestoreRestart(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	start(t, dir, nil)
+	var buf bytes.Buffer
+	require.NoError(t, server.DumpSchema(world.MakeFactory(newSrvGame), &buf))
 
-	require.NoError(t, os.Remove(filepath.Join(dir, "host.json")))
+	parsed, err := msgpack.ParseSchema(buf.Bytes())
+	require.NoError(t, err)
+	assert.NotEmpty(t, parsed.SchemaHash)
+	assert.Len(t, parsed.Types, 3)
 
-	mods := game(2)
-	_, err := server.New(options(t, dir, mods), mods...)
-	require.ErrorContains(t, err, "host.json")
-	require.ErrorContains(t, err, "has a log")
+	snapDir := t.TempDir()
 
-	// Nothing was written for it: the refusal is the same the next time.
-	_, err = server.New(options(t, dir, mods), mods...)
-	require.ErrorContains(t, err, "host.json")
-}
-
-// TestStreamEpochGrowsWithEveryStart: every start is a new stream epoch, above the last, across a
-// wipe of the journal too as long as host.json is there to remember.
-func TestStreamEpochGrowsWithEveryStart(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-
-	first := start(t, dir, nil).StreamEpoch()
-	second := start(t, dir, nil).StreamEpoch()
-	third := start(t, dir, nil).StreamEpoch()
-
-	assert.NotZero(t, first)
-	assert.Greater(t, second, first)
-	assert.Greater(t, third, second)
-}
-
-// TestGenesisIsTheJournals: the genesis chosen at a journal's first start is kept, a configured
-// one is used, and a journal is not started under another genesis than its own.
-func TestGenesisIsTheJournals(t *testing.T) {
-	t.Parallel()
-
-	genesis := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	dir := t.TempDir()
-
-	start(t, dir, func(o *server.Options) { o.Genesis = genesis })
-	// The same genesis again, and none at all: both are the journal's own.
-	start(t, dir, func(o *server.Options) { o.Genesis = genesis })
-	start(t, dir, nil)
-
-	mods := game(2)
-	opts := options(t, dir, mods)
-	opts.Genesis = genesis.Add(time.Hour)
-
-	_, err := server.New(opts, mods...)
-	require.ErrorContains(t, err, "one genesis")
-
-	// With no genesis configured, the first start chooses one and the second keeps it: the
-	// journal would refuse a shard built with another.
-	chosen := t.TempDir()
-	start(t, chosen, nil)
-	start(t, chosen, nil)
-}
-
-// TestOneHostPerJournalDirectory: a second host on a directory in use does not start, and leaves
-// the first one's journal alone.
-func TestOneHostPerJournalDirectory(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	mods := game(2)
-
-	first, err := server.New(options(t, dir, mods), mods...)
+	// Boot 1: write state + clean shutdown persists snapshot.
+	srv1, err := server.New(
+		world.MakeFactory(newSrvGame),
+		server.WithAddr("127.0.0.1:0"),
+		server.WithAdminAddr("127.0.0.1:0"),
+		server.WithTickRate(50),
+		server.WithDevMode(true),
+		server.WithSnapshotDir(snapDir),
+		server.WithBuildStamp("build-v4"),
+	)
 	require.NoError(t, err)
 
-	_, err = server.New(options(t, dir, mods), mods...)
-	require.ErrorIs(t, err, server.ErrJournalInUse)
-	require.ErrorIs(t, err, journal.ErrLocked)
-	require.ErrorContains(t, err, dir)
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	done1 := make(chan error, 1)
 
-	require.NoError(t, first.Close())
+	go func() { done1 <- srv1.Serve(ctx1) }()
 
-	// Released: the directory can be taken again.
-	second, err := server.New(options(t, dir, mods), mods...)
+	require.Eventually(t, func() bool {
+		resp, reqErr := http.Get("http://" + srv1.Addr() + "/readyz")
+		if reqErr != nil {
+			return false
+		}
+
+		_ = resp.Body.Close()
+
+		return resp.StatusCode == http.StatusOK
+	}, 2*time.Second, 10*time.Millisecond)
+
+	resp, err := http.Post("http://"+srv1.AdminAddr()+"/debug/command", "application/json",
+		bytes.NewBufferString(`{"name":"game.Add","sender":"tester","body":{"Delta":99}}`))
 	require.NoError(t, err)
-	require.NoError(t, second.Close())
-}
 
-// TestBootRefusesAStaleLock: a build whose types do not match the lock it was given does not
-// start.
-func TestBootRefusesAStaleLock(t *testing.T) {
-	t.Parallel()
+	_ = resp.Body.Close()
 
-	mods := game(2)
-	opts := options(t, t.TempDir(), mods)
-	// The lock of a game without the debug module, for a game with it.
-	withDebug := append(mods, server.DebugModule()) //nolint:gocritic // a new slice on purpose
+	// Verify /metrics returns Prometheus text format.
+	mResp, err := http.Get("http://" + srv1.AdminAddr() + "/metrics")
+	require.NoError(t, err)
+	mBody, err := io.ReadAll(mResp.Body)
+	_ = mResp.Body.Close()
 
-	_, err := server.New(opts, withDebug...)
-	require.ErrorContains(t, err, "does not match its wire lock")
+	require.NoError(t, err)
+	assert.Contains(t, string(mBody), "world_ticks_total")
+
+	cancel1()
+	require.NoError(t, <-done1)
+
+	// Boot 2: matching build stamp restores the score row + tick counter.
+	srv2, err := server.New(
+		world.MakeFactory(newSrvGame),
+		server.WithAddr("127.0.0.1:0"),
+		server.WithAdminAddr("127.0.0.1:0"),
+		server.WithTickRate(50),
+		server.WithDevMode(true),
+		server.WithSnapshotDir(snapDir),
+		server.WithBuildStamp("build-v4"),
+	)
+	require.NoError(t, err)
+
+	defer func() { _ = srv2.World().Close() }()
+
+	g2 := srv2.World().Game().(*srvGame)
+	assert.Equal(t, 1, g2.Scores.Len())
+	assert.Positive(t, srv2.World().TickNum())
 }

@@ -3,241 +3,210 @@ package physics_test
 import (
 	"testing"
 
-	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/physics"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/bag"
+	"github.com/argus-labs/world-engine/world/physics"
+	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
-// The code README.md shows. The README prints the systems and the shapes below without the
-// "readme" in their names, and the tests here run them and check what the README says they do:
-// change the two together.
+// The code of README.md, compiled and run. Keep the two in step: a name here is the README's
+// with "readme" in front.
 
 const (
 	readmeCatWorld  uint64 = 1 << 0
 	readmeCatPlayer uint64 = 1 << 1
 )
 
-// readmeHero marks the entity a player controls, and holds what the systems below find out
-// about it.
 type readmeHero struct {
 	Grounded bool
 	Landings int
-	// Surface is the friction of the shape the hero last landed on.
-	Surface float64
+	Surface  float64
 }
 
-// readmeSpawn is an Init system: it builds the state a run starts from.
-type readmeSpawn struct {
-	Entities   world.Entities
-	Heroes     world.Write[readmeHero]
-	Transforms world.Write[physics.Transform2D]
-	Velocities world.Write[physics.Velocity2D]
-	Bodies     world.Write[physics.PhysicsBody2D]
+type readmeMatch struct {
+	Bag     *bag.Bag
+	Poses   world.SyncMap[world.ID, physics.Transform2D]
+	Physics *physics.Space
+	Heroes  bag.Table[readmeHero]
 }
 
-func (s readmeSpawn) Run(world.Tick) {
-	// A dynamic circle. An entity needs all three components to be simulated.
-	ball := s.Entities.Spawn(world.HostIdentity)
-	s.Heroes.Set(ball, readmeHero{})
-	s.Transforms.Set(ball, physics.Transform2D{Position: physics.Vec2{X: 0, Y: 10}})
-	s.Velocities.Set(ball, physics.Velocity2D{})
-	s.Bodies.Set(ball, physics.NewPhysicsBody2D(physics.BodyTypeDynamic, physics.ColliderShape{
-		ShapeType:    physics.ShapeTypeCircle,
-		Radius:       0.5,
-		Density:      1,
-		Friction:     0.3,
-		Restitution:  0.2,
-		CategoryBits: readmeCatPlayer,
-		MaskBits:     readmeCatWorld,
-	}))
+func readmeNewMatch(reg *world.Registry) *readmeMatch {
+	b := bag.New(reg)
+	poses := world.NewSyncMap[world.ID, physics.Transform2D](reg, "game.Pose")
+
+	return &readmeMatch{
+		Bag:   b,
+		Poses: poses,
+		Physics: physics.NewSpace(reg, b,
+			physics.WithGravity(physics.Vec2{Y: -10}),
+			physics.WithPublicTransforms(poses),
+		),
+		Heroes: bag.NewTable[readmeHero](b, "game.Hero"),
+	}
+}
+
+func (m *readmeMatch) Update(ctx *world.Context) {
+	contacts := m.Physics.Step(ctx)
+	m.land(contacts)
+	m.checkGround()
+}
+
+func (m *readmeMatch) Init(ctx *world.Context) {
+	// A dynamic circle.
+	ball := m.Bag.Spawn(ctx)
+	m.Heroes.Set(ball, readmeHero{})
+	m.Physics.Attach(ball, physics.Transform2D{Position: physics.Vec2{X: 0, Y: 10}}, physics.Velocity2D{},
+		physics.NewBody2D(physics.BodyTypeDynamic, physics.ColliderShape{
+			ShapeType:    physics.ShapeTypeCircle,
+			Radius:       0.5,
+			Density:      1,
+			Friction:     0.3,
+			Restitution:  0.2,
+			CategoryBits: readmeCatPlayer,
+			MaskBits:     readmeCatWorld,
+		}))
 
 	// A static box: world geometry. Its top is at y = 0.
-	floor := s.Entities.Spawn(world.HostIdentity)
-	s.Transforms.Set(floor, physics.Transform2D{Position: physics.Vec2{X: 0, Y: -1}})
-	s.Velocities.Set(floor, physics.Velocity2D{})
-	s.Bodies.Set(floor, physics.NewPhysicsBody2D(physics.BodyTypeStatic, physics.ColliderShape{
-		ShapeType:    physics.ShapeTypeBox,
-		HalfExtents:  physics.Vec2{X: 25, Y: 1},
-		Friction:     0.5,
-		CategoryBits: readmeCatWorld,
-		MaskBits:     readmeCatWorld | readmeCatPlayer,
-	}))
+	floor := m.Bag.Spawn(ctx)
+	m.Physics.Attach(floor, physics.Transform2D{Position: physics.Vec2{X: 0, Y: -1}}, physics.Velocity2D{},
+		physics.NewBody2D(physics.BodyTypeStatic, physics.ColliderShape{
+			ShapeType:    physics.ShapeTypeBox,
+			HalfExtents:  physics.Vec2{X: 25, Y: 1},
+			Friction:     0.5,
+			CategoryBits: readmeCatWorld,
+			MaskBits:     readmeCatWorld | readmeCatPlayer,
+		}))
 }
 
-// readmeGrip gives every hero a stickier first shape, once, on tick 30.
-type readmeGrip struct {
-	Heroes world.Read[readmeHero]
-	Bodies world.Write[physics.PhysicsBody2D]
-}
-
-func (s readmeGrip) Run(tick world.Tick) {
-	if tick.Number != 30 {
-		return
-	}
-
-	for hero := range s.Heroes.All() {
-		pb := s.Bodies.Mut(hero)
-		shape := pb.Shapes.At(0)
-		shape.Friction = 0.9
-		pb.Shapes.Set(0, shape)
+func (m *readmeMatch) grip(hero world.ID) {
+	if pb, ok := m.Physics.Bodies.Mut(hero); ok {
+		pb.Shapes[0].Friction = 0.9
 	}
 }
 
-// readmeGroundCheck asks, after the step, whether there is ground just under each hero.
-type readmeGroundCheck struct {
-	Physics    physics.Query
-	Heroes     world.Write[readmeHero]
-	Transforms world.Read[physics.Transform2D]
+var readmeWedge = physics.ColliderShape{
+	ShapeType:    physics.ShapeTypeConvexPolygon,
+	Density:      1,
+	Friction:     0.4,
+	CategoryBits: readmeCatWorld,
+	MaskBits:     readmeCatWorld | readmeCatPlayer,
+}.WithVertices(
+	physics.Vec2{X: 0, Y: 0},
+	physics.Vec2{X: 2, Y: 0},
+	physics.Vec2{X: 1, Y: 1.5},
+)
+
+var readmeLedge = physics.ColliderShape{
+	ShapeType:    physics.ShapeTypeStaticChain,
+	Friction:     0.6,
+	CategoryBits: readmeCatWorld,
+	MaskBits:     readmeCatWorld | readmeCatPlayer,
+	ChainPoints: []physics.Vec2{
+		{X: 6, Y: 0},
+		{X: 2, Y: 0},
+		{X: -2, Y: 0},
+		{X: -6, Y: 0},
+	},
 }
 
-func (s readmeGroundCheck) Run(world.Tick) {
-	// What a shape of category readmeCatPlayer would collide with among the readmeCatWorld shapes: the
+func (m *readmeMatch) checkGround() {
+	// What a shape of category catPlayer would collide with among the catWorld shapes: the
 	// hero's own circle is not one of them, so the ray does not hit it.
 	ground := physics.QueryFilter{CategoryBits: readmeCatPlayer, MaskBits: readmeCatWorld}
 
-	for hero := range s.Heroes.All() {
-		at, _ := s.Transforms.Get(hero)
+	for hero := range m.Heroes.All() {
+		at, _ := m.Physics.Transforms.Get(hero)
 		below := physics.Vec2{X: at.Position.X, Y: at.Position.Y - 0.6}
 
-		hit := s.Physics.Raycast(physics.RaycastRequest{Origin: at.Position, End: below, Filter: &ground})
-		s.Heroes.Mut(hero).Grounded = hit.Hit
+		hit := m.Physics.Raycast(physics.RaycastRequest{Origin: at.Position, End: below, Filter: &ground})
+		if row, ok := m.Heroes.Mut(hero); ok {
+			row.Grounded = hit.Hit
+		}
 	}
 }
 
-// readmeLandings receives the contacts that began in this tick's step.
-type readmeLandings struct {
-	Begin  world.Recv[physics.ContactBegin]
-	Heroes world.Write[readmeHero]
-	Bodies world.Read[physics.PhysicsBody2D]
-}
-
-func (s readmeLandings) Run(world.Tick) {
-	for hit := range s.Begin.All() {
-		// A is the lower entity of the two, whichever moved: look at both ends.
-		s.landed(hit.EntityA, hit.EntityB, hit.ShapeB)
-		s.landed(hit.EntityB, hit.EntityA, hit.ShapeA)
+func (m *readmeMatch) land(contacts physics.Contacts) {
+	for _, hit := range contacts.Begin {
+		// A is the lower entity ID of the two, whichever moved: look at both ends.
+		m.landed(hit.EntityA, hit.EntityB, hit.ShapeB)
+		m.landed(hit.EntityB, hit.EntityA, hit.ShapeA)
 	}
 }
 
 // landed records, if e is a hero, the shape of the other body it ran into.
-func (s readmeLandings) landed(e, other world.Entity, shape int) {
-	hero := s.Heroes.Mut(e)
-	if hero == nil {
+func (m *readmeMatch) landed(e, other world.ID, shape int) {
+	hero, ok := m.Heroes.Mut(e)
+	if !ok {
 		return
 	}
 
-	if pb, ok := s.Bodies.Get(other); ok {
+	if pb, found := m.Physics.Bodies.Get(other); found {
 		hero.Landings++
-		hero.Surface = pb.Shapes.At(shape).Friction
+		hero.Surface = pb.Shapes[shape].Friction
 	}
 }
 
-// readmeGame is the game's module. It is listed after the physics module, so its systems run after
-// the step: they see this tick's contacts, and what they write is applied by the next step.
-func readmeGame() world.ModuleDef {
-	return world.Module("game",
-		world.Component[readmeHero](),
-		world.Init(readmeSpawn{}),
-		world.System(readmeGrip{}),
-		world.System(readmeGroundCheck{}),
-		world.System(readmeLandings{}),
-	)
-}
-
+// TestReadme runs the README's match: the ball falls onto the floor, bounces on its surface of
+// friction 0.5, ends up grounded half a metre above it, and a grip changes its shape.
 func TestReadme(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.NewWithOptions(world.Options{TickRate: 60},
-		physics.Module(physics.Config{Gravity: physics.Vec2{Y: -10}}),
-		readmeGame(),
+	h := worldtest.New(t, readmeNewMatch, world.Options{TickRate: 60})
+	h.TickN(240)
+
+	m := h.Game()
+
+	var (
+		ball world.ID
+		hero readmeHero
+		ok   bool
 	)
-	require.NoError(t, err)
 
-	heroes := make([]world.Entity, 0, 1)
-
-	for hero := range w.OwnedBy(world.HostIdentity) {
-		if _, ok := world.Get[readmeHero](w, hero); ok {
-			heroes = append(heroes, hero)
-		}
+	for id, row := range m.Heroes.All() {
+		ball, hero, ok = id, row, true
+		break
 	}
 
-	require.Len(t, heroes, 1)
+	require.True(t, ok)
+	assert.GreaterOrEqual(t, hero.Landings, 1)
+	assert.InDelta(t, 0.5, hero.Surface, 0)
+	assert.True(t, hero.Grounded)
 
-	ball := heroes[0]
-	state := func() (readmeHero, physics.Transform2D, physics.PhysicsBody2D) {
-		hero, _ := world.Get[readmeHero](w, ball)
-		pose, _ := world.Get[physics.Transform2D](w, ball)
-		pb, _ := world.Get[physics.PhysicsBody2D](w, ball)
+	at, _ := m.Physics.Transforms.Get(ball)
+	assert.InDelta(t, 0.5, at.Position.Y, 0.02)
 
-		return hero, pose, pb
-	}
+	pubAt, ok := m.Poses.Get(ball)
+	require.True(t, ok)
+	assert.Equal(t, at, pubAt)
 
-	for range 29 {
-		_, err := w.Tick()
-		require.NoError(t, err)
-	}
+	h.Do(func(*world.Context) { m.grip(ball) })
 
-	hero, pose, pb := state()
-	require.False(t, hero.Grounded, "the ball is still in the air")
-	require.Zero(t, hero.Landings)
-	require.Less(t, pose.Position.Y, 10.0, "and falling")
-	require.InDelta(t, 0.3, pb.Shapes.At(0).Friction, 0)
-
-	for range 211 {
-		_, err := w.Tick()
-		require.NoError(t, err)
-	}
-
-	hero, pose, pb = state()
-	require.InDelta(t, 0.5, pose.Position.Y, 0.02, "the ball rests on the floor, a radius above its top")
-	require.True(t, hero.Grounded)
-	require.Positive(t, hero.Landings, "the landing was received")
-	require.InDelta(t, 0.5, hero.Surface, 0, "what it landed on is the floor's one shape")
-	require.InDelta(t, 0.9, pb.Shapes.At(0).Friction, 0, "the edit of tick 30 is in the table")
+	pb, _ := m.Physics.Bodies.Get(ball)
+	assert.InDelta(t, 0.9, pb.Shapes[0].Friction, 0)
 }
 
-// TestReadmeShapes checks the shapes README.md builds and the errors it quotes.
+// TestReadmeShapes checks what the README says of its shapes.
 func TestReadmeShapes(t *testing.T) {
 	t.Parallel()
 
-	wedge := physics.ColliderShape{
-		ShapeType:    physics.ShapeTypeConvexPolygon,
-		Density:      1,
-		Friction:     0.4,
-		CategoryBits: readmeCatWorld,
-		MaskBits:     readmeCatWorld | readmeCatPlayer,
-	}.WithVertices(
-		physics.Vec2{X: 0, Y: 0},
-		physics.Vec2{X: 2, Y: 0},
-		physics.Vec2{X: 1, Y: 1.5},
+	require.NoError(t, readmeWedge.Validate())
+	assert.Len(t, readmeWedge.PolygonVertices(), 3)
+	require.NoError(t, readmeLedge.Validate())
+
+	tooMany := make([]physics.Vec2, physics.MaxPolygonVertices+1)
+	require.EqualError(
+		t,
+		readmeWedge.WithVertices(tooMany...).Validate(),
+		"vertex_count: must be between 0 and 8, got 9",
 	)
-	require.NoError(t, wedge.Validate())
-	require.Len(t, wedge.PolygonVertices(), 3)
 
-	tooMany := wedge.WithVertices(make([]physics.Vec2, physics.MaxPolygonVertices+1)...)
-	require.EqualError(t, tooMany.Validate(), "vertex_count: must be between 0 and 8, got 9")
-	require.Nil(t, tooMany.PolygonVertices())
+	short := readmeLedge
+	short.ChainPoints = short.ChainPoints[:3]
+	require.EqualError(t, short.Validate(), "chain_points: a chain needs at least 4 points, got 3")
 
-	// A chain is one-sided. These points run right to left, which puts the solid side on top.
-	ledge := physics.ColliderShape{
-		ShapeType:    physics.ShapeTypeStaticChain,
-		Friction:     0.6,
-		CategoryBits: readmeCatWorld,
-		MaskBits:     readmeCatWorld | readmeCatPlayer,
-		ChainPoints: world.ListOf(
-			physics.Vec2{X: 6, Y: 0},
-			physics.Vec2{X: 2, Y: 0},
-			physics.Vec2{X: -2, Y: 0},
-			physics.Vec2{X: -6, Y: 0},
-		),
-	}
-	require.NoError(t, ledge.Validate())
-
-	ledge.ChainPoints.Delete(3, 4)
-	require.EqualError(t, ledge.Validate(), "chain_points: a chain needs at least 4 points, got 3")
-
-	// A shape with no category or no mask collides with nothing, and Validate does not object.
-	ghost := physics.ColliderShape{ShapeType: physics.ShapeTypeCircle, Radius: 0.5, Density: 1}
-	require.NoError(t, ghost.Validate())
-	require.Zero(t, ghost.Filter().CategoryBits|ghost.Filter().MaskBits)
+	assert.False(t, physics.Body2D{}.Active, "a struct literal is inactive")
+	assert.True(t, physics.NewBody2D(physics.BodyTypeDynamic).Active)
 }

@@ -1,11 +1,10 @@
-"""Build a World Engine UPM archive or install it into a Unity 6 project."""
+"""Build a zero-dependency World Engine Slim v4 UPM archive or install it into a Unity 6 project."""
 
 import argparse
 import gzip
 import io
 import json
 import shutil
-import subprocess
 import tarfile
 import tempfile
 import uuid
@@ -15,8 +14,40 @@ ROOT = Path(__file__).resolve().parent
 PACKAGE = json.loads((ROOT / "package.json").read_bytes())
 NAME = PACKAGE["name"]
 DEFAULT = f"{NAME}-{PACKAGE['version']}.tgz"
-HANDLER = "com.cysharp.yetanotherhttphandler"
-PIN = "https://github.com/Cysharp/YetAnotherHttpHandler.git?path=src/YetAnotherHttpHandler#c386c1cc48d2e56711c15286cf2769353fdccf07"
+
+WEBGL_PLUGIN_META = """fileFormatVersion: 2
+guid: {guid}
+PluginImporter:
+  externalObjects: {{}}
+  serializedVersion: 2
+  iconMap: {{}}
+  executionOrder: {{}}
+  defineConstraints: []
+  isPreloaded: 0
+  isOverridable: 0
+  isExplicitlyReferenced: 0
+  validateReferences: 1
+  platformData:
+  - first:
+      Any:
+    second:
+      enabled: 0
+      settings: {{}}
+  - first:
+      WebGL: WebGL
+    second:
+      enabled: 1
+      settings: {{}}
+  userData:
+  assetBundleName:
+  assetBundleVariant:
+"""
+
+
+def meta_contents(path: Path, guid: str) -> bytes:
+    if path.suffix == ".jslib":
+        return WEBGL_PLUGIN_META.format(guid=guid).encode()
+    return f"fileFormatVersion: 2\nguid: {guid}\n".encode()
 
 
 def stage(package: Path):
@@ -24,15 +55,16 @@ def stage(package: Path):
     for folder in ("Runtime", "Editor"):
         shutil.copytree(ROOT / folder, package / folder, ignore=shutil.ignore_patterns("*.meta"))
     shutil.copy(ROOT / "package.json", package)
-    for folder, project in (("Core", "WorldEngine.World"), ("Grpc", "WorldEngine.World.Grpc")):
-        for source in (ROOT.parent / "csharp/src" / project).glob("*.cs"):
-            shutil.copy(source, runtime / folder)
-    subprocess.run(["dotnet", "build", ROOT / "Build", f"-p:PluginsDir={runtime / 'Plugins'}"], check=True)
+
+    core_src = ROOT.parent / "csharp/src/WorldEngine.World"
+    core_dst = runtime / "Core"
+    for source in sorted(core_src.glob("*.cs")):
+        shutil.copy(source, core_dst)
 
     # Registry packages are read-only. Unity cannot create missing metadata on import.
     for path in sorted(package.rglob("*")):
         guid = uuid.uuid5(uuid.NAMESPACE_URL, NAME + "/" + path.relative_to(package).as_posix())
-        path.with_name(path.name + ".meta").write_bytes(f"fileFormatVersion: 2\nguid: {guid.hex}\n".encode())
+        path.with_name(path.name + ".meta").write_bytes(meta_contents(path, guid.hex))
 
 
 def normalize(entry: tarfile.TarInfo):
@@ -63,10 +95,6 @@ def install_paths(project: Path):
     if not isinstance(settings, dict) or not isinstance(settings.get("dependencies"), dict):
         raise TypeError(f"Missing dependencies object in {manifest}")
     deps = settings["dependencies"]
-    if deps.get(HANDLER, PIN) not in (PIN, PACKAGE["dependencies"][HANDLER]):
-        raise ValueError(
-            f"Existing {HANDLER} pin differs. Keep it and install the standalone archive manually."
-        )
     archive = f"{NAME}.tgz"
     if deps.get(NAME) == "file:" + DEFAULT:
         archive = DEFAULT
@@ -77,7 +105,6 @@ def install_paths(project: Path):
     if NAME not in deps and (manifest.parent / archive).exists():
         raise ValueError(f"Unreferenced {archive} already exists. Move it aside before installing.")
     original = deps.copy()
-    deps.setdefault(HANDLER, PIN)
     deps[NAME] = "file:" + archive
     updated = None if deps == original else (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode()
     return manifest.parent / archive, manifest, updated

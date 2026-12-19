@@ -1,395 +1,347 @@
 package world_test
 
 import (
+	"errors"
+	"io"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/msgpack"
 	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
-type posComp struct{ X, Y int32 }
-type velComp struct{ DX, DY int32 }
-type hpComp struct{ Current, Max int32 }
-type tagComp struct{ Label string }
-type listComp struct{ Items world.List[int] }
-type counterSingleton struct{ Value int }
-
-type damageReq struct {
-	Target world.Entity
-	Amount int32
+type playerRow struct {
+	Name  string
+	HP    int32
+	Items []string
 }
 
-type didDamage struct {
-	Target world.Entity
-	Amount int32
+type matchVar struct {
+	Round uint32
+	Tags  []string
 }
 
-type spawnAndFailCmd struct {
-	FailAfter bool
-	Victim    world.Entity
+type handData struct {
+	Cards []int32
 }
 
-type panicCmd struct {
-	ShouldPanic bool
+type (
+	cmdJoin   struct{ Name string }
+	cmdDamage struct {
+		ID     world.ID
+		Amount int32
+	}
+	cmdUnused   struct{ X int32 }
+	cmdAliasBug struct{ ID world.ID }
+	cmdReset    struct{}
+	hostAssign  struct{ Note string }
+	evNotice    struct{ Msg string }
+)
+
+type testGame struct {
+	privateOrder *world.Map[world.ID, int]
+	notes        []string
+	initCount    int
+	resetCount   int
+	restoreCount int
+	lastWall     time.Time
+
+	Players world.SyncMap[world.ID, playerRow]
+	Match   world.SyncVar[matchVar]
+	Hands   world.SyncPlayer[handData]
+
+	Join     world.Command[cmdJoin]
+	Damage   world.Command[cmdDamage]
+	Unused   world.Command[cmdUnused]
+	AliasBug world.Command[cmdAliasBug]
+	Reset    world.Command[cmdReset]
+	Assign   world.Input[hostAssign]
+	Notice   world.Event[evNotice]
 }
 
-type sliceMutCmd struct {
-	Target world.Entity
-	Fail   bool
+func newTestGame(reg *world.Registry) *testGame {
+	g := &testGame{
+		privateOrder: world.NewMap[world.ID, int](reg),
+		Players:      world.NewSyncMap[world.ID, playerRow](reg, "game.Player"),
+		Match:        world.NewSyncVar[matchVar](reg, "game.Match"),
+		Hands:        world.NewSyncPlayer[handData](reg, "game.Hand"),
+		Join:         world.NewCommand[cmdJoin](reg, "game.Join"),
+		Damage:       world.NewCommand[cmdDamage](reg, "game.Damage"),
+		Unused:       world.NewCommand[cmdUnused](reg, "game.Unused"),
+		AliasBug:     world.NewCommand[cmdAliasBug](reg, "game.AliasBug"),
+		Reset:        world.NewCommand[cmdReset](reg, "game.Reset"),
+		Assign:       world.NewInput[hostAssign](reg, "host.Assign"),
+		Notice:       world.NewEvent[evNotice](reg, "game.Notice"),
+	}
+
+	reg.OnReset(func(*world.Context) {
+		g.privateOrder.Clear()
+	})
+
+	return g
 }
 
-type moveSystem struct {
-	Pos world.Write[posComp]
-	Vel world.Read[velComp]
+func (g *testGame) Init(ctx *world.Context) {
+	g.initCount++
+	g.Match.Set(matchVar{Round: uint32(g.initCount), Tags: []string{"init"}})
+
+	_ = ctx.NextID() // reserve ID 1 on fresh init
 }
 
-func (s moveSystem) Run(world.Tick) {
-	for e, v := range s.Vel.All() {
-		p := s.Pos.Mut(e)
-		if p == nil {
+func (g *testGame) OnReset(*world.Context) {
+	g.resetCount++
+	g.notes = nil
+}
+
+func (g *testGame) OnRestore(*world.Context) {
+	g.restoreCount++
+}
+
+func (g *testGame) Snapshot(w io.Writer) error {
+	var b []byte
+
+	b = msgpack.AppendArrayHeader(b, len(g.notes))
+	for _, n := range g.notes {
+		b = msgpack.AppendString(b, n)
+	}
+
+	_, err := w.Write(b)
+
+	return err
+}
+
+func (g *testGame) Restore(r io.Reader) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+
+	rd := msgpack.NewReader(raw)
+
+	n, err := rd.ReadArrayLen()
+	if err != nil {
+		return err
+	}
+
+	g.notes = make([]string, 0, n)
+	for range n {
+		s, err := rd.ReadString()
+		if err != nil {
+			return err
+		}
+
+		g.notes = append(g.notes, s)
+	}
+
+	return nil
+}
+
+func (g *testGame) Update(ctx *world.Context) {
+	g.lastWall = ctx.WallTime()
+
+	for in := range g.Assign.All(ctx) {
+		g.notes = append(g.notes, in.Note)
+	}
+
+	for cmd := range g.Join.All(ctx) {
+		if cmd.Body.Name == "" {
+			cmd.Reject("empty name")
+			cmd.Reject("second reject ignored")
+
 			continue
 		}
 
-		p.X += v.DX
-		p.Y += v.DY
+		id := ctx.NextID()
+		g.Players.Set(id, playerRow{Name: cmd.Body.Name, HP: 100, Items: []string{"sword"}})
+		g.Hands.Set(cmd.Sender, handData{Cards: []int32{1, 2}})
+		g.privateOrder.Set(id, int(id))
+
+		g.Notice.Broadcast(ctx, evNotice{Msg: "joined:" + cmd.Body.Name})
+		g.Notice.To(ctx, cmd.Sender, evNotice{Msg: "welcome:" + cmd.Body.Name})
 	}
-}
 
-type regenSystem struct {
-	HP   world.Write[hpComp]
-	Tags world.Read[tagComp]
-	Done world.Emit[didDamage]
-}
-
-func (s regenSystem) Run(world.Tick) {
-	for e := range s.Tags.All() {
-		cur, ok := s.HP.Get(e)
-		if !ok || cur.Current >= cur.Max {
+	for cmd := range g.Damage.All(ctx) {
+		if cmd.Body.Amount < 0 {
+			cmd.Fail(errors.New("secret db error"))
 			continue
 		}
 
-		hp := s.HP.Mut(e)
-		hp.Current++
+		p, ok := g.Players.Mut(cmd.Body.ID)
+		if !ok {
+			cmd.Reject("not found")
+			continue
+		}
 
-		s.Done.Send(didDamage{Target: e, Amount: -1})
+		p.HP -= cmd.Body.Amount
+		if p.HP <= 0 {
+			g.Players.Delete(cmd.Body.ID)
+			g.privateOrder.Delete(cmd.Body.ID)
+		}
+	}
+
+	for cmd := range g.AliasBug.All(ctx) {
+		// Intentional bug: mutate slice obtained via Get without Set/Mut.
+		row, ok := g.Players.Get(cmd.Body.ID)
+		if ok && len(row.Items) > 0 {
+			row.Items[0] = "hacked"
+		}
+	}
+
+	for range g.Reset.All(ctx) {
+		ctx.RequestReset()
 	}
 }
 
-type spawnRollbackSystem struct {
-	Cmds    world.Cmds[spawnAndFailCmd]
-	HP      world.Write[hpComp]
-	Tags    world.Write[tagComp]
-	Counter world.WriteSingleton[counterSingleton]
-	Reqs    world.Send[damageReq]
-	Events  world.Emit[didDamage]
-	World   world.Entities
-}
+func TestPagedMapPointerStabilityAndInsertionOrder(t *testing.T) {
+	t.Parallel()
 
-func (s spawnRollbackSystem) Run(world.Tick) {
-	s.Cmds.Each(func(c world.Cmd[spawnAndFailCmd]) error {
-		spawned := s.World.Spawn(c.Sender)
-		s.HP.Set(spawned, hpComp{Current: 42, Max: 42})
-		s.Tags.Set(spawned, tagComp{Label: "temp"})
-		s.Counter.Mut().Value += 10
-		s.Reqs.Send(damageReq{Target: spawned, Amount: 5})
-		s.Events.Send(didDamage{Target: spawned, Amount: 5})
+	m := world.NewMap[int, int](nil)
+	m.Set(1, 10)
 
-		if !c.Body.Victim.IsZero() {
-			if hp := s.HP.Mut(c.Body.Victim); hp != nil {
-				hp.Current -= 10
-			}
-
-			s.World.Destroy(c.Body.Victim)
-		}
-
-		if c.Body.FailAfter {
-			return world.Reject("rolled back")
-		}
-
-		return nil
-	})
-}
-
-type panicSystem struct {
-	Cmds world.Cmds[panicCmd]
-}
-
-func (s panicSystem) Run(world.Tick) {
-	s.Cmds.Each(func(c world.Cmd[panicCmd]) error {
-		if c.Body.ShouldPanic {
-			panic("boom")
-		}
-
-		return nil
-	})
-}
-
-type sliceMutSystem struct {
-	Cmds   world.Cmds[sliceMutCmd]
-	Slices world.Write[listComp]
-}
-
-func (s sliceMutSystem) Run(world.Tick) {
-	s.Cmds.Each(func(c world.Cmd[sliceMutCmd]) error {
-		sc := s.Slices.Mut(c.Body.Target)
-		if sc == nil {
-			return world.Reject("missing")
-		}
-
-		sc.Items.Set(0, 999)
-		sc.Items.Append(888)
-
-		if c.Body.Fail {
-			return world.Reject("undo slice mutation")
-		}
-
-		return nil
-	})
-}
-
-type countReqSystem struct {
-	Reqs    world.Recv[damageReq]
-	Counter world.WriteSingleton[counterSingleton]
-}
-
-func (s countReqSystem) Run(world.Tick) {
-	for range s.Reqs.All() {
-		s.Counter.Mut().Value++
-	}
-}
-
-func TestCommandSavepointRollsBackEverything(t *testing.T) {
-	mod := world.Module("sp",
-		world.Component[hpComp](world.Public),
-		world.Component[tagComp](world.Private),
-		world.Singleton[counterSingleton](world.Private),
-		world.Signal[damageReq](),
-		world.Command[spawnAndFailCmd](),
-		world.Event[didDamage](),
-		world.System(spawnRollbackSystem{}),
-		world.System(countReqSystem{}),
-	)
-
-	w := worldtest.New(t, mod)
-	victim := w.Spawn("bob", hpComp{Current: 100, Max: 100})
-
-	// Failing command spawns, writes, mutates singleton, emits signal & event, destroys victim.
-	resFail := w.Send(w.Player("alice"), spawnAndFailCmd{FailAfter: true, Victim: victim})
-	w.Tick()
-
-	require.Error(t, resFail.Err())
-	assert.True(t, world.IsRejection(resFail.Err()))
-
-	// Victim is untouched and still alive.
-	assert.True(t, w.Alive(victim))
-	hp, ok := worldtest.Get[hpComp](w, victim)
+	ptr, ok := m.Mut(1)
 	require.True(t, ok)
-	assert.Equal(t, int32(100), hp.Current)
 
-	// Singleton, signal downstream counter, emitted events, and ChangeSet all show zero trace.
-	assert.Equal(t, 0, worldtest.GetSingleton[counterSingleton](w).Value)
-	assert.Empty(t, worldtest.Events[didDamage](w))
-	assert.Empty(t, w.Changes().Tables)
-	assert.Empty(t, w.Changes().Singletons)
-	assert.Empty(t, w.Changes().Events)
+	// Insert 200 more keys across multiple 64-entry pages; ptr must remain valid!
+	for i := 2; i <= 201; i++ {
+		m.Set(i, i*10)
+	}
 
-	// Now send a succeeding command in the next tick to prove state remained completely consistent.
-	resOK := w.Send(w.Player("alice"), spawnAndFailCmd{FailAfter: false, Victim: victim})
-	w.Tick()
+	*ptr = 999
 
-	require.NoError(t, resOK.Err())
-	assert.False(t, w.Alive(victim))
-	assert.Equal(t, 11, worldtest.GetSingleton[counterSingleton](w).Value)
-	assert.Len(t, worldtest.Events[didDamage](w), 1)
-}
-
-func TestCommandSavepointRollsBackSliceFields(t *testing.T) {
-	mod := world.Module("slices",
-		world.Component[listComp](world.Private),
-		world.Command[sliceMutCmd](),
-		world.System(sliceMutSystem{}),
-	)
-
-	w := worldtest.New(t, mod)
-	e := w.Spawn("p1", listComp{Items: world.ListOf(1, 2, 3)})
-
-	res := w.Send(w.Player("p1"), sliceMutCmd{Target: e, Fail: true})
-	w.Tick()
-
-	require.Error(t, res.Err())
-
-	got, ok := worldtest.Get[listComp](w, e)
+	got, ok := m.Get(1)
 	require.True(t, ok)
-	assert.Equal(t, []int{1, 2, 3}, slices.Collect(got.Items.Values()))
-}
+	assert.Equal(t, 999, got)
 
-func TestPanicRollsBackWholeTickAcrossSystems(t *testing.T) {
-	mod := world.Module("panicmod",
-		world.Component[hpComp](world.Public),
-		world.Component[tagComp](world.Private),
-		world.Singleton[counterSingleton](world.Private),
-		world.Signal[damageReq](),
-		world.Command[spawnAndFailCmd](),
-		world.Command[panicCmd](),
-		world.Event[didDamage](),
-		world.System(spawnRollbackSystem{}),
-		world.System(countReqSystem{}),
-		world.System(panicSystem{}),
-	)
-
-	w := worldtest.New(t, mod)
-	victim := w.Spawn("bob", hpComp{Current: 100, Max: 100}, tagComp{Label: "keep"})
-
-	// System 1 succeeds (spawns an entity, destroys victim, flushes cascade!), System 2 runs,
-	// and System 3 panics: the ENTIRE tick must roll back.
-	r1 := w.Send(w.Player("alice"), spawnAndFailCmd{FailAfter: false, Victim: victim})
-	r2 := w.Send(w.Player("alice"), panicCmd{ShouldPanic: true})
-	_, err := w.TickErr()
-
-	require.ErrorIs(t, err, world.ErrTickAborted)
-	require.ErrorIs(t, r1.Err(), world.ErrTickAborted)
-	require.ErrorIs(t, r2.Err(), world.ErrTickAborted)
-	assert.Equal(t, world.TickNum(0), w.TickNum())
-
-	// Victim and BOTH its components are fully restored after the flushed cascade was rolled back.
-	assert.True(t, w.Alive(victim))
-	hp, okHP := worldtest.Get[hpComp](w, victim)
-	require.True(t, okHP)
-	assert.Equal(t, int32(100), hp.Current)
-
-	tag, okTag := worldtest.Get[tagComp](w, victim)
-	require.True(t, okTag)
-	assert.Equal(t, "keep", tag.Label)
-
-	assert.Equal(t, 0, worldtest.GetSingleton[counterSingleton](w).Value)
-	assert.Empty(t, worldtest.Events[didDamage](w))
-
-	// A subsequent normal tick works cleanly after the panic rollback.
-	w.Tick()
-	assert.Equal(t, world.TickNum(1), w.TickNum())
-	assert.True(t, w.Alive(victim))
-}
-
-func TestRegistrationErrors(t *testing.T) {
-	t.Run("undeclared component", func(t *testing.T) {
-		mod := world.Module("bad",
-			world.Component[posComp](),
-			// velComp missing from manifest
-			world.System(moveSystem{}),
-		)
-
-		_, err := world.New(mod)
-		require.ErrorIs(t, err, world.ErrUndeclaredType)
-	})
-
-	t.Run("duplicate type across modules", func(t *testing.T) {
-		m1 := world.Module("m1", world.Component[hpComp]())
-		m2 := world.Module("m2", world.Component[hpComp]())
-
-		_, err := world.NewWithOptions(world.Options{}, m1, m2)
-		require.ErrorIs(t, err, world.ErrDuplicateType)
-	})
-
-	t.Run("duplicate module name", func(t *testing.T) {
-		m1 := world.Module("dup", world.Component[hpComp]())
-		m2 := world.Module("dup", world.Component[tagComp]())
-
-		_, err := world.NewWithOptions(world.Options{}, m1, m2)
-		require.ErrorIs(t, err, world.ErrDuplicateModule)
-	})
-
-	t.Run("unexported system handle field", func(t *testing.T) {
-		mod := world.Module("unexp",
-			world.Component[hpComp](),
-			world.System(badUnexportedSys{}),
-		)
-
-		_, err := world.New(mod)
-		require.ErrorIs(t, err, world.ErrUnexportedField)
-	})
-
-	t.Run("duplicate command handler", func(t *testing.T) {
-		mod := world.Module("dupcmd",
-			world.Command[panicCmd](),
-			world.System(panicSystem{}),
-			world.System(secondPanicSystem{}),
-		)
-
-		_, err := world.New(mod)
-		require.ErrorIs(t, err, world.ErrDuplicateCommandHandler)
-	})
-
-	t.Run("pointer component rejected", func(t *testing.T) {
-		mod := world.Module("ptr", world.Component[*hpComp]())
-		_, err := world.New(mod)
-		require.ErrorIs(t, err, world.ErrInvalidType)
-	})
-}
-
-type badUnexportedSys struct {
-	hp world.Read[hpComp]
-}
-
-func (s badUnexportedSys) Run(world.Tick) { _ = s.hp.Len() }
-
-type secondPanicSystem struct {
-	Cmds world.Cmds[panicCmd]
-}
-
-func (secondPanicSystem) Run(world.Tick) {}
-
-func rowEntities(rows []world.Row) []world.Entity {
-	out := make([]world.Entity, len(rows))
-	for i, row := range rows {
-		out[i] = row.Entity
+	// Delete even keys inside All() loop; insertion order must survive compaction.
+	for k := range m.All() {
+		if k%2 == 0 {
+			m.Delete(k)
+		}
 	}
 
-	return out
-}
+	assert.Equal(t, 101, m.Len())
+	m.Compact()
 
-func TestDirtyChangeSetAndWireIdentity(t *testing.T) {
-	mod := world.Module("arena",
-		world.Component[hpComp](world.Public),
-		world.Component[tagComp](world.Owner),
-		world.Event[didDamage](),
-		world.System(regenSystem{}),
-	)
-
-	w := worldtest.New(t, mod)
-	e1 := w.Spawn("alice", hpComp{Current: 10, Max: 20}, tagComp{Label: "hurt"})
-	e2 := w.Spawn("bob", hpComp{Current: 20, Max: 20}, tagComp{Label: "full"})
-
-	// Check wire identity formatting.
-	schema := w.Schema()
-
-	names := make([]string, len(schema))
-	for i, s := range schema {
-		names[i] = s.Name
+	var keys []int
+	for k := range m.All() {
+		keys = append(keys, k)
 	}
 
-	assert.True(t, slices.Contains(names, "arena.hpComp"))
-	assert.True(t, slices.Contains(names, "arena.tagComp"))
-	assert.True(t, slices.Contains(names, "arena.didDamage"))
+	require.Len(t, keys, 101)
+	assert.True(t, slices.IsSorted(keys))
+	assert.Equal(t, 1, keys[0])
+	assert.Equal(t, 201, keys[len(keys)-1])
+}
 
-	w.Tick()
+func TestWorldTickCommandsInputsEventsAndOrderIdx(t *testing.T) {
+	t.Parallel()
 
-	changes := w.Changes()
-	assert.Equal(t, world.TickNum(1), changes.Tick)
-	require.Len(t, changes.Tables, 1)
-	assert.Equal(t, "arena.hpComp", changes.Tables[0].Name)
-	assert.Equal(t, world.Public, changes.Tables[0].Visibility)
-	assert.NotEqual(t, e1, e2)
-	assert.Empty(t, changes.Tables[0].Inserted)
-	assert.Equal(t, []world.Entity{e1}, rowEntities(changes.Tables[0].Updated))
-	assert.Equal(t, hpComp{Current: 11, Max: 20}, *(*hpComp)(changes.Tables[0].Updated[0].Ptr))
-	assert.Empty(t, changes.Tables[0].Deleted)
+	h := worldtest.New(t, newTestGame)
+	alice := h.Player("alice")
+	bob := h.Player("bob")
 
-	require.Len(t, changes.Events, 1)
-	assert.Equal(t, "arena.didDamage", changes.Events[0].Name)
-	assert.Equal(t, 1, changes.Events[0].Count)
-	assert.Equal(t, []any{didDamage{Target: e1, Amount: -1}}, changes.Events[0].Values())
+	h.Inject(hostAssign{Note: "match-1"})
+	h.Send(alice, cmdJoin{Name: ""})
+	h.Send(alice, cmdJoin{Name: "Alice"})
+	h.Send(bob, cmdJoin{Name: "Bob"})
+	h.Send(alice, cmdUnused{X: 5})
+	h.Send(bob, cmdDamage{ID: 2, Amount: -1})
+
+	res := h.Tick()
+
+	assert.Equal(t, world.TickNum(1), res.Tick)
+	assert.Equal(t, []string{"match-1"}, h.Game().notes)
+	assert.False(t, h.Game().lastWall.IsZero())
+
+	// Replies: 5 player commands (host input produces no reply).
+	require.Len(t, res.Replies, 5)
+	assert.Equal(t, world.ReplyRejected, res.Replies[0].Code)
+	assert.Equal(t, "empty name", res.Replies[0].Message, "first verdict is final")
+	assert.True(t, res.Replies[1].OK())
+	assert.True(t, res.Replies[2].OK())
+	assert.Equal(t, world.ReplyUnhandled, res.Replies[3].Code)
+	assert.Equal(t, world.ReplyInternal, res.Replies[4].Code)
+	assert.Equal(t, "internal error", res.Replies[4].Message, "internal error must be redacted")
+
+	// Ordered events: 4 events stamped 0, 1, 2, 3 interleaving Broadcast and To.
+	require.Len(t, res.Events, 4)
+
+	for i, ev := range res.Events {
+		assert.Equal(t, uint32(i), ev.OrderIdx)
+	}
+
+	assert.Equal(t, world.HostIdentity, res.Events[0].Target)
+	assert.Equal(t, alice, res.Events[1].Target)
+	assert.Equal(t, world.HostIdentity, res.Events[2].Target)
+	assert.Equal(t, bob, res.Events[3].Target)
+
+	decoded := worldtest.Events(h, h.Game().Notice)
+	assert.Equal(t, []evNotice{
+		{Msg: "joined:Alice"},
+		{Msg: "welcome:Alice"},
+		{Msg: "joined:Bob"},
+		{Msg: "welcome:Bob"},
+	}, decoded)
+}
+
+func TestWorldTestAliasingAuditorCatchesMutatedGet(t *testing.T) {
+	t.Parallel()
+
+	h := worldtest.New(t, newTestGame)
+	alice := h.Player("alice")
+
+	h.Send(alice, cmdJoin{Name: "Alice"})
+	h.Tick()
+
+	// ID 1 was reserved by Init; Alice is ID 2.
+	h.Send(alice, cmdAliasBug{ID: 2})
+	_, err := h.TickErr()
+	require.ErrorIs(t, err, world.ErrAliasedMutation)
+}
+
+func TestResetNextIDNeverResetsAndSnapshotRestoresInitPending(t *testing.T) {
+	t.Parallel()
+
+	h := worldtest.New(t, newTestGame)
+	alice := h.Player("alice")
+
+	h.Inject(hostAssign{Note: "persisted-note"})
+	h.Send(alice, cmdJoin{Name: "Alice"})
+	h.Tick()
+
+	idBefore := h.World().NextID()
+	assert.Equal(t, world.ID(2), idBefore)
+
+	// Snapshot & restore mid-run preserves tick, nextID, sync stores, and custom Snapshotter state.
+	restored := h.SnapshotAndRestore()
+	assert.Equal(t, world.TickNum(1), restored.World().TickNum())
+	assert.Equal(t, idBefore, restored.World().NextID())
+	assert.Equal(t, 1, restored.Game().restoreCount)
+	assert.Equal(t, []string{"persisted-note"}, restored.Game().notes)
+
+	row, ok := restored.Game().Players.Get(2)
+	require.True(t, ok)
+	assert.Equal(t, "Alice", row.Name)
+
+	// Request reset: OnReset runs, NextID stays monotonic, initPending survives snapshot!
+	restored.Send(alice, cmdReset{})
+	res := restored.Tick()
+	assert.True(t, res.Reset)
+	assert.Equal(t, 1, restored.Game().resetCount)
+	assert.True(t, restored.World().InitPending())
+	assert.Equal(t, 0, restored.Game().Players.Len())
+	assert.Equal(t, idBefore, restored.World().NextID())
+
+	// Crash right after reset before Init runs: restore must still have initPending == true.
+	afterCrash := restored.SnapshotAndRestore()
+	assert.True(t, afterCrash.World().InitPending())
+
+	afterCrash.Tick()
+	assert.Equal(t, 1, afterCrash.Game().initCount)
+	assert.Equal(t, idBefore+1, afterCrash.World().NextID(), "NextID never resets")
 }

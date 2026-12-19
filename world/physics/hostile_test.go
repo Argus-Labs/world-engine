@@ -9,15 +9,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/bag"
 	"github.com/argus-labs/world-engine/world/physics"
-	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
-// Hostile component values. The module's contract is that Validate is its only guard: an entity
+// Hostile component values. The space's contract is that Validate is its only guard: an entity
 // whose components fail it has no body, and no value that passes it makes a tick abort, leaves a
 // collider slot without a shape, or puts a number that is not finite into Box2D or into the
 // tables. Every case here gives one entity such a value, three ways (spawned into a live world,
-// written over a live body, and read by a rebuild), and holds the module to that.
+// written over a live body, and read by a restore), and holds the space to that.
 
 // hostileExpect is what the contract says about one hostile value.
 type hostileExpect uint8
@@ -41,7 +41,7 @@ type hostileCase struct {
 	name string
 	tr   physics.Transform2D
 	vel  physics.Velocity2D
-	pb   physics.PhysicsBody2D
+	pb   physics.Body2D
 	want hostileExpect
 }
 
@@ -52,7 +52,7 @@ func hostileHome() physics.Transform2D {
 }
 
 // hostileBody is a case that is hostile in its PhysicsBody2D alone.
-func hostileBody(name string, want hostileExpect, pb physics.PhysicsBody2D) hostileCase {
+func hostileBody(name string, want hostileExpect, pb physics.Body2D) hostileCase {
 	return hostileCase{name: name, tr: hostileHome(), pb: pb, want: want}
 }
 
@@ -70,7 +70,7 @@ func (c hostileCase) invalid() bool {
 // with a ball dropped on it.
 type hostileScene struct {
 	h       *worldHelper
-	witness world.Entity
+	witness world.ID
 }
 
 func newHostileScene(t *testing.T) *hostileScene {
@@ -103,10 +103,10 @@ type hostileView struct {
 	sweep   physics.CircleSweepResult
 }
 
-func (sc *hostileScene) view(victim world.Entity) []hostileView {
+func (sc *hostileScene) view(victim world.ID) []hostileView {
 	sc.h.t.Helper()
 
-	return miscPerShard(sc.h, func(q physics.Query) hostileView {
+	return miscPerShard(sc.h, func(q *physics.Space) hostileView {
 		return hostileView{
 			victim:  miscReadBody(q, victim),
 			witness: miscReadBody(q, sc.witness),
@@ -129,7 +129,7 @@ func hostileFinite(values ...float64) bool {
 
 // rowsError is what Validate says about the entity's three components as the tables hold them
 // now, or nil.
-func (sc *hostileScene) rowsError(victim world.Entity) error {
+func (sc *hostileScene) rowsError(victim world.ID) error {
 	sc.h.t.Helper()
 
 	if err := sc.h.transform(victim).Validate(); err != nil {
@@ -143,11 +143,11 @@ func (sc *hostileScene) rowsError(victim world.Entity) error {
 	return sc.h.body(victim).Validate()
 }
 
-// check holds the module to its contract for one hostile entity: it is simulated exactly while
+// check holds the space to its contract for one hostile entity: it is simulated exactly while
 // its components pass Validate, a body that is simulated has a shape for every collider slot and
 // holds finite numbers only, the rows of one that is not are left alone, and neither disturbs the
 // witness or a query.
-func (sc *hostileScene) check(t *testing.T, phase string, victim world.Entity) {
+func (sc *hostileScene) check(t *testing.T, phase string, victim world.ID) {
 	t.Helper()
 
 	rowsErr := sc.rowsError(victim)
@@ -197,7 +197,7 @@ func (sc *hostileScene) check(t *testing.T, phase string, victim world.Entity) {
 
 // checkQueries requires the answers of one shard to be finite and to leave out a body that does
 // not exist.
-func (*hostileScene) checkQueries(t *testing.T, phase string, victim world.Entity, view hostileView) {
+func (*hostileScene) checkQueries(t *testing.T, phase string, victim world.ID, view hostileView) {
 	t.Helper()
 
 	rejected := view.victim.Rejected != ""
@@ -220,7 +220,7 @@ func (*hostileScene) checkQueries(t *testing.T, phase string, victim world.Entit
 func hostileRun(t *testing.T, c hostileCase) {
 	t.Helper()
 
-	// What Validate itself says about the value, before the module sees it.
+	// What Validate itself says about the value, before the space sees it.
 	switch c.want {
 	case hostileRejected:
 		require.True(t, c.invalid(), "Validate must refuse the value")
@@ -229,16 +229,16 @@ func hostileRun(t *testing.T, c hostileCase) {
 	case hostileEither:
 	}
 
-	// Spawned into a live world, and then read by a rebuild.
+	// Spawned into a live world, and then read by a restore.
 	sc := newHostileScene(t)
 	victim := miscSpawnUnwatched(sc.h, "victim", c.tr, c.vel, c.pb)
 
 	sc.run("stepping after a hostile body was spawned")
 	sc.check(t, "spawned", victim)
 
-	sc.h.invalidate()
-	miscTickNNoAbort(sc.h, 10, "stepping a world rebuilt with a hostile body in the tables")
-	sc.check(t, "spawned and rebuilt", victim)
+	sc.h.restore()
+	miscTickNNoAbort(sc.h, 10, "stepping a world restored with a hostile body in the tables")
+	sc.check(t, "spawned and restored", victim)
 
 	// Written over the components of a live body.
 	sc = newHostileScene(t)
@@ -246,19 +246,18 @@ func hostileRun(t *testing.T, c hostileCase) {
 		body(physics.BodyTypeDynamic, circle(0.5)))
 	miscTickNNoAbort(sc.h, 3, "stepping the body before the hostile edit")
 
-	worldtest.Set(sc.h.w, victim, c.tr)
-	worldtest.Set(sc.h.w, victim, c.vel)
-	worldtest.Set(sc.h.w, victim, c.pb)
+	hset(sc.h, victim, c.tr)
+	hset(sc.h, victim, c.vel)
+	hset(sc.h, victim, c.pb)
 
 	sc.run("stepping after a hostile edit of a live body")
 	sc.check(t, "edited", victim)
 
 	// A change of material alone is set on the shapes Box2D already holds for the body.
 	if sc.rowsError(victim) == nil {
-		sc.h.editBody(victim, func(pb *physics.PhysicsBody2D) {
-			for slot, sh := range pb.Shapes.All() {
-				sh.Friction += 0.125
-				pb.Shapes.Set(slot, sh)
+		sc.h.editBody(victim, func(pb *physics.Body2D) {
+			for slot := range pb.Shapes {
+				pb.Shapes[slot].Friction += 0.125
 			}
 		})
 		miscTickNNoAbort(sc.h, 3, "stepping after a change of friction on a hostile body")
@@ -266,9 +265,9 @@ func hostileRun(t *testing.T, c hostileCase) {
 	}
 
 	// Whatever the hostile value did, valid components bring the entity back.
-	worldtest.Set(sc.h.w, victim, hostileHome())
-	worldtest.Set(sc.h.w, victim, physics.Velocity2D{})
-	worldtest.Set(sc.h.w, victim, body(physics.BodyTypeDynamic, circle(0.5)))
+	hset(sc.h, victim, hostileHome())
+	hset(sc.h, victim, physics.Velocity2D{})
+	hset(sc.h, victim, body(physics.BodyTypeDynamic, circle(0.5)))
 	miscTickNNoAbort(sc.h, 3, "stepping after the hostile body was repaired")
 
 	for shard, view := range sc.view(victim) {
@@ -294,7 +293,7 @@ func hostileOldCases() []hostileCase {
 			polygon(vec(-1, 0), vec(1, 0))),
 		hostileShape("polygon-no-vertices", hostileRejected, physics.BodyTypeDynamic, polygon()),
 		// Box2D builds nothing for a capsule shorter than its linear slop. Whether such a capsule
-		// is refused or built as a circle is the module's to decide; it may not be half accepted.
+		// is refused or built as a circle is the space's to decide; it may not be half accepted.
 		hostileShape("degenerate-capsule", hostileEither, physics.BodyTypeDynamic,
 			capsule(vec(0, 0), vec(0, 0), 0.5)),
 		// A chain has no mass: if it is simulated, the body is dynamic in name and moved by nothing.
@@ -379,7 +378,7 @@ func hostileRejectedCases() []hostileCase {
 		// Empty shape lists.
 		hostileBody("no-shapes-dynamic", hostileRejected, body(dynamic)),
 		hostileBody("no-shapes-static", hostileRejected, body(static)),
-		hostileBody("zero-value-body", hostileRejected, physics.PhysicsBody2D{}),
+		hostileBody("zero-value-body", hostileRejected, physics.Body2D{}),
 		hostileBody("zero-value-shape", hostileRejected, body(dynamic, physics.ColliderShape{})),
 		hostileBody("valid-shape-then-zero-value-shape", hostileRejected,
 			body(dynamic, circle(0.5), physics.ColliderShape{})),
@@ -429,13 +428,13 @@ func hostileRejectedCases() []hostileCase {
 		hostileShape("negative-friction", hostileRejected, dynamic, withFriction(circle(0.5), -0.5)),
 		hostileShape("negative-restitution", hostileRejected, dynamic, withRestitution(circle(0.5), -0.5)),
 		hostileShape("negative-density", hostileRejected, dynamic, withDensity(circle(0.5), -1)),
-		hostileBody("negative-linear-damping", hostileRejected, func() physics.PhysicsBody2D {
+		hostileBody("negative-linear-damping", hostileRejected, func() physics.Body2D {
 			pb := body(dynamic, circle(0.5))
 			pb.LinearDamping = -1
 
 			return pb
 		}()),
-		hostileBody("negative-angular-damping", hostileRejected, func() physics.PhysicsBody2D {
+		hostileBody("negative-angular-damping", hostileRejected, func() physics.Body2D {
 			pb := body(dynamic, circle(0.5))
 			pb.AngularDamping = -math.SmallestNonzeroFloat64
 
@@ -688,8 +687,8 @@ func hostileExtremeCases() []hostileCase {
 	}
 }
 
-// TestHostile gives the module component values chosen to break it. The old test ran each case
-// in a child process, because a bad shape could take the process down. The module's contract makes
+// TestHostile gives the space component values chosen to break it. The old test ran each case
+// in a child process, because a bad shape could take the process down. The space's contract makes
 // that unnecessary: every case is an ordinary subtest, and a tick that aborts fails it.
 func TestHostile(t *testing.T) {
 	t.Parallel()
@@ -706,7 +705,7 @@ func TestHostile(t *testing.T) {
 			"the ball must be in contact before it is destroyed")
 		require.True(t, h.destroy(ball))
 
-		destroyedAt := h.w.TickNum()
+		destroyedAt := h.tickNum()
 
 		miscTickNNoAbort(h, 5, "stepping after a body in contact was destroyed")
 
@@ -759,7 +758,7 @@ func TestHostile(t *testing.T) {
 func TestHostileQueriesAndGravity(t *testing.T) {
 	t.Parallel()
 
-	t.Run("non-finite gravity fails world creation", func(t *testing.T) {
+	t.Run("non-finite gravity panics in NewSpace", func(t *testing.T) {
 		t.Parallel()
 
 		for _, g := range []physics.Vec2{
@@ -768,10 +767,12 @@ func TestHostileQueriesAndGravity(t *testing.T) {
 			vec(math.Inf(1), 0),
 			vec(0, math.Inf(-1)),
 		} {
-			_, err := world.New(physics.Module(physics.Config{Gravity: g}))
-			require.ErrorIs(t, err, world.ErrInvalidOption, "gravity %v", g)
-			assert.Contains(t, err.Error(), "Config.Gravity must be finite")
-			assert.NotContains(t, err.Error(), "returned nil")
+			assert.PanicsWithValue(t, fmt.Sprintf("physics: gravity must be finite, got (%v, %v)", g.X, g.Y), func() {
+				_, _ = world.New(func(reg *world.Registry) world.Game {
+					physics.NewSpace(reg, bag.New(reg), physics.WithGravity(g))
+					return &testGame{}
+				})
+			}, "gravity %v", g)
 		}
 	})
 
@@ -784,7 +785,7 @@ func TestHostileQueriesAndGravity(t *testing.T) {
 
 		all := &physics.QueryFilter{CategoryBits: catAll, MaskBits: maskAll}
 
-		h.query(func(q physics.Query) {
+		h.query(func(q *physics.Space) {
 			for _, req := range []physics.RaycastRequest{
 				{Origin: vec(math.NaN(), 0), End: vec(10, 0), Filter: all},
 				{Origin: vec(0, 0), End: vec(math.NaN(), 0), Filter: all},

@@ -2,24 +2,22 @@ package immutable_test
 
 import (
 	"go/format"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/worldtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// What README.md says about World is checked here, so that it cannot fall behind the framework:
-// its two full examples are files this package compiles and these tests run, and the rules it
-// states (what a shard refuses, when an edit is stored) each have a test.
+// What README.md says is checked here so it cannot fall behind the library: its two full examples
+// are files this package compiles and these tests run, and the copy-on-write rules each have a
+// test.
 
 const (
 	// readmeExampleHeading opens the section that holds a full example. The README has one in its
@@ -56,11 +54,13 @@ func readmeFullExamples(t *testing.T) []string {
 	return blocks
 }
 
+func discardLogger() *slog.Logger {
+	return slog.New(slog.DiscardHandler)
+}
+
 // TestReadme_FullExamplesAreTheCompiledFiles: each full example in the README is the code of a
-// file of this package, so it compiles against the framework it imports and the tests below run
-// it. Both sides go through gofmt first. That leaves the README free in what gofmt decides and
-// nothing else: spacing, and the order of the imports, which moves when an import path is renamed
-// and the Go files are reformatted.
+// file of this package, so it compiles and the tests below run it. Both sides go through gofmt
+// first.
 func TestReadme_FullExamplesAreTheCompiledFiles(t *testing.T) {
 	t.Parallel()
 
@@ -91,367 +91,159 @@ func TestReadme_FullExamplesAreTheCompiledFiles(t *testing.T) {
 func TestReadme_InventoryExample(t *testing.T) {
 	t.Parallel()
 
-	w := worldtest.New(t, InventoryModule())
-	alice := w.Player("alice")
-	bag := w.Spawn(alice, NewInventory())
+	inv := NewInventory()
+	log := discardLogger()
 
-	inventory := func() ([]Item, []string) {
-		inv, ok := worldtest.Get[Inventory](w, bag)
-		require.True(t, ok)
-
+	snapshot := func() ([]Item, []string) {
 		return slices.Collect(inv.Items.Values()), slices.Collect(inv.Recent.Values())
 	}
-	pickup := func(id string, qty int) {
-		w.Send(alice, Pickup{Item: Item{ID: id, Qty: qty}})
-	}
-
-	// The example says how its types are named.
-	names := make([]string, 0, 3)
-	for _, entry := range w.Schema() {
-		names = append(names, entry.Name)
-	}
-
-	require.Equal(t, []string{"inventory.Inventory", "inventory.Pickup", "inventory.InventoryChanged"}, names)
 
 	// Two pickups of one item make one stack, and the biggest stack goes first. Of the two stacks
 	// of one, the map was there first and stays ahead: the sort is stable.
-	pickup("potion", 2)
-	pickup("golden-key", 1)
-	pickup("potion", 3)
-	w.Tick()
+	ev, changed := ApplyPickups(&inv, []Item{
+		{ID: "potion", Qty: 2},
+		{ID: "golden-key", Qty: 1},
+		{ID: "potion", Qty: 3},
+	}, log)
+	require.True(t, changed)
 
-	items, recent := inventory()
+	items, recent := snapshot()
 	require.Equal(t, []Item{{ID: "potion", Qty: 5}, {ID: "map", Qty: 1}, {ID: "golden-key", Qty: 1}}, items)
 	require.Equal(t, []string{"potion", "golden-key", "potion"}, recent)
 
 	// The event's three lists were built from copies of one another, and each kept its own order.
-	require.Equal(t, []InventoryChanged{{
+	require.Equal(t, InventoryChanged{
 		IDs:    immutable.SliceOf("potion", "map", "golden-key"),
 		Sorted: immutable.SliceOf("golden-key", "map", "potion"),
 		Newest: immutable.SliceOf("potion", "golden-key", "potion"),
 		Total:  7,
-	}}, worldtest.Events[InventoryChanged](w))
+	}, ev)
 
 	// A quiet tick clears the recent pickups, which is a change.
-	w.Tick()
+	ev, changed = ApplyPickups(&inv, nil, log)
+	require.True(t, changed)
 
-	items, recent = inventory()
+	items, recent = snapshot()
 	require.Len(t, items, 3)
 	require.Empty(t, recent)
+	require.Zero(t, ev.Newest.Len())
+	require.Equal(t, 7, ev.Total)
 
-	changed := worldtest.Events[InventoryChanged](w)
-	require.Len(t, changed, 1)
-	require.Zero(t, changed[0].Newest.Len())
-	require.Equal(t, 7, changed[0].Total)
-
-	// The next one changes nothing: the system stores nothing and sends nothing.
-	w.Tick()
-	require.Empty(t, worldtest.Events[InventoryChanged](w))
-	require.Empty(t, w.Changes().Tables)
+	// The next one changes nothing.
+	_, changed = ApplyPickups(&inv, nil, log)
+	require.False(t, changed)
 
 	// Giving the map away empties its stack, which is dropped. The tick after, the map is back,
 	// inserted in the first slot and then sorted behind the bigger stack.
-	pickup("map", -1)
-	w.Tick()
+	_, changed = ApplyPickups(&inv, []Item{{ID: "map", Qty: -1}}, log)
+	require.True(t, changed)
 
-	items, recent = inventory()
+	items, recent = snapshot()
 	require.Equal(t, []Item{{ID: "potion", Qty: 5}, {ID: "golden-key", Qty: 1}}, items)
 	require.Equal(t, []string{"map"}, recent)
 
-	w.Tick()
+	_, changed = ApplyPickups(&inv, nil, log)
+	require.True(t, changed)
 
-	items, _ = inventory()
+	items, _ = snapshot()
 	require.Equal(t, []Item{{ID: "potion", Qty: 5}, {ID: "map", Qty: 1}, {ID: "golden-key", Qty: 1}}, items)
 
 	// Only the five newest pickups are kept: the sixth pushes the oldest out.
+	var batch []Item
 	for _, id := range []string{"a", "b", "c", "d", "e", "f"} {
-		pickup(id, 1)
+		batch = append(batch, Item{ID: id, Qty: 1})
 	}
 
-	w.Tick()
+	ev, changed = ApplyPickups(&inv, batch, log)
+	require.True(t, changed)
 
-	items, recent = inventory()
+	items, recent = snapshot()
 	require.Len(t, items, 9)
 	require.Equal(t, []string{"b", "c", "d", "e", "f"}, recent)
-
-	changed = worldtest.Events[InventoryChanged](w)
-	require.Len(t, changed, 1)
-	require.Equal(t, []string{"f", "e", "d", "c", "b"}, slices.Collect(changed[0].Newest.Values()))
-	require.Equal(t, 13, changed[0].Total)
+	require.Equal(t, []string{"f", "e", "d", "c", "b"}, slices.Collect(ev.Newest.Values()))
+	require.Equal(t, 13, ev.Total)
 }
 
 // TestReadme_ThreatExample runs the README's Map example.
 func TestReadme_ThreatExample(t *testing.T) {
 	t.Parallel()
 
-	w := worldtest.New(t, ThreatModule())
-	alice := w.Player("alice")
-	boss := w.Spawn(world.HostIdentity, NewThreat())
+	th := NewThreat()
+	log := discardLogger()
 
-	threat := func() (map[string]int64, []string) {
-		th, ok := worldtest.Get[Threat](w, boss)
-		require.True(t, ok)
-
+	snapshot := func() (map[string]int64, []string) {
 		return maps.Collect(th.Table.All()), slices.Collect(th.Bans.Keys())
-	}
-	top := func() (string, map[string]int64) {
-		sent := worldtest.Events[TopThreat](w)
-		require.Len(t, sent, 1)
-
-		return sent[0].Player, maps.Collect(sent[0].Table.All())
 	}
 
 	// A banned attacker is ignored, and damage that healing cancels out leaves no entry. Alice and
 	// Bob tie: the smaller key is on top, whatever order the hits came in.
-	w.Send(alice, Hit{Attacker: "bob", Damage: 30})
-	w.Send(alice, Hit{Attacker: "alice", Damage: 30})
-	w.Send(alice, Hit{Attacker: "tester-1", Damage: 99})
-	w.Send(alice, Hit{Attacker: "carol", Damage: 10})
-	w.Send(alice, Hit{Attacker: "carol", Damage: -10})
-	w.Tick()
+	top, changed := ApplyHits(&th, 1, []Hit{
+		{Attacker: "bob", Damage: 30},
+		{Attacker: "alice", Damage: 30},
+		{Attacker: "tester-1", Damage: 99},
+		{Attacker: "carol", Damage: 10},
+		{Attacker: "carol", Damage: -10},
+	}, log)
+	require.True(t, changed)
 
-	table, bans := threat()
+	table, bans := snapshot()
 	require.Equal(t, map[string]int64{"alice": 30, "bob": 30}, table)
 	require.Equal(t, []string{"tester-1", "tester-2"}, bans)
+	require.Equal(t, "alice", top.Player)
+	require.Equal(t, table, maps.Collect(top.Table.All()))
 
-	player, sent := top()
-	require.Equal(t, "alice", player)
-	require.Equal(t, table, sent)
-
-	// A quiet tick changes nothing: the system stores nothing and sends nothing.
-	w.Tick()
-	require.Empty(t, worldtest.Events[TopThreat](w))
-	require.Empty(t, w.Changes().Tables)
+	// A quiet tick changes nothing.
+	_, changed = ApplyHits(&th, 2, nil, log)
+	require.False(t, changed)
 
 	// The bans end at tick 1000, and a hit from a test account counts from then on.
-	w.TickN(997)
-	require.EqualValues(t, 999, w.TickNum())
-	require.Empty(t, worldtest.Events[TopThreat](w))
+	_, changed = ApplyHits(&th, 999, nil, log)
+	require.False(t, changed)
 
-	w.Tick()
+	_, changed = ApplyHits(&th, 1000, nil, log)
+	require.True(t, changed)
 
-	_, bans = threat()
+	_, bans = snapshot()
 	require.Empty(t, bans)
-	require.Len(t, worldtest.Events[TopThreat](w), 1)
 
-	w.Send(alice, Hit{Attacker: "tester-1", Damage: 99})
-	w.Tick()
-
-	player, sent = top()
-	require.Equal(t, "tester-1", player)
-	require.Equal(t, map[string]int64{"alice": 30, "bob": 30, "tester-1": 99}, sent)
+	top, changed = ApplyHits(&th, 1001, []Hit{{Attacker: "tester-1", Damage: 99}}, log)
+	require.True(t, changed)
+	require.Equal(t, "tester-1", top.Player)
+	require.Equal(t, map[string]int64{"alice": 30, "bob": 30, "tester-1": 99}, maps.Collect(top.Table.All()))
 
 	// More than a hundred attackers reset the table.
-	for i := range 98 {
-		w.Send(alice, Hit{Attacker: "raider-" + strconv.Itoa(i), Damage: 1})
+	hits := make([]Hit, 98)
+	for i := range hits {
+		hits[i] = Hit{Attacker: "raider-" + strconv.Itoa(i), Damage: 1}
 	}
 
-	w.Tick()
+	top, changed = ApplyHits(&th, 1002, hits, log)
+	require.True(t, changed)
 
-	table, _ = threat()
+	table, _ = snapshot()
 	require.Empty(t, table)
-
-	player, sent = top()
-	require.Empty(t, player)
-	require.Empty(t, sent)
+	require.Empty(t, top.Player)
+	require.Empty(t, maps.Collect(top.Table.All()))
 }
 
-type readmePlainSlice struct{ Items []Item }
-
-type readmePlainMap struct{ Table map[string]int64 }
-
-type readmePointers struct{ Items immutable.Slice[*Item] }
-
-type readmeTimes struct{ Seen immutable.Slice[time.Time] }
-
-// TestReadme_WhatAShardRefuses: the README's "When to use it" sections say a registered type may
-// not hold a plain slice or map, nor a Slice of something that is not a value, and that New
-// is what says so.
-func TestReadme_WhatAShardRefuses(t *testing.T) {
+// TestReadme_CopyIsolation verifies the value-semantics guarantee: plain assignment makes a free
+// independent copy of both Slice and Map, and editing either side never mutates the other.
+func TestReadme_CopyIsolation(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		part world.Part
-		why  string
-	}{
-		{world.Component[readmePlainSlice](), "readmePlainSlice.Items is a raw slice; use world.List"},
-		{world.Event[readmePlainSlice](), "readmePlainSlice.Items is a raw slice; use world.List"},
-		{world.Component[readmePlainMap](), "readmePlainMap.Table is a raw map; use world.Map"},
-		{world.Singleton[readmePlainMap](), "readmePlainMap.Table is a raw map; use world.Map"},
-		{world.Component[readmePointers](), "readmePointers.Items[] is a pointer"},
-	} {
-		_, err := world.New(world.Module("readme", tc.part))
-		require.ErrorIs(t, err, world.ErrNotValueClosed, tc.why)
-		require.ErrorContains(t, err, tc.why)
-	}
+	origSlice := immutable.SliceOf(Item{ID: "map", Qty: 1})
+	copySlice := origSlice
+	copySlice.Append(Item{ID: "potion", Qty: 2})
+	copySlice.Set(0, Item{ID: "edited", Qty: 9})
 
-	// time.Time holds a pointer behind fields no codec can read, and the unexported field is
-	// found first.
-	_, err := world.New(world.Module("readme", world.Component[readmeTimes]()))
-	require.ErrorIs(t, err, world.ErrUnexportedStateField)
+	assert.Equal(t, []Item{{ID: "map", Qty: 1}}, slices.Collect(origSlice.Values()))
+	assert.Equal(t, []Item{{ID: "edited", Qty: 9}, {ID: "potion", Qty: 2}}, slices.Collect(copySlice.Values()))
 
-	// The same lists and tables as List and Map are accepted, under either name.
-	_, err = world.New(world.Module("readme",
-		world.Component[Inventory](),
-		world.Component[Threat](),
-		world.Singleton[world.List[Item]](),
-		world.Event[world.Map[string, int64]](),
-	))
-	require.NoError(t, err)
+	origMap := immutable.MapFrom(maps.All(map[string]int64{"alice": 10}))
+	copyMap := origMap
+	copyMap.Set("alice", 99)
+	copyMap.Set("bob", 20)
 
-	var (
-		list  world.List[Item]
-		table world.Map[string, int64]
-	)
-
-	assert.IsType(t, immutable.Slice[Item]{}, list)
-	assert.IsType(t, immutable.Map[string, int64]{}, table)
-	assert.Equal(t, immutable.SliceOf(Item{ID: "map"}), world.ListOf(Item{ID: "map"}))
-}
-
-// readmeEdits makes the edits the README's "edit, then Set" rule is about, each on the inventory
-// whose first item names it.
-type readmeEdits struct {
-	Inventories world.Write[Inventory]
-}
-
-func (s readmeEdits) Run(world.Tick) {
-	stored, late := Item{ID: "stored"}, Item{ID: "late"}
-
-	for e, inv := range s.Inventories.All() {
-		switch inv.Items.At(0).ID {
-		case "never set":
-			inv.Items.Append(late)
-		case "get, never set":
-			got, _ := s.Inventories.Get(e)
-			got.Items.Append(late)
-		case "set":
-			inv.Items.Append(stored)
-			s.Inventories.Set(e, inv)
-			inv.Items.Append(late)
-		case "mut":
-			s.Inventories.Mut(e).Items.Append(stored)
-		}
-	}
-}
-
-// TestReadme_EditThenSet: an edit of a copy is stored by Set and not before, an edit after Set
-// is not stored, and an edit through Mut is the row.
-func TestReadme_EditThenSet(t *testing.T) {
-	t.Parallel()
-
-	w := worldtest.New(t, world.Module("readme",
-		world.Component[Inventory](),
-		world.System(readmeEdits{}),
-	))
-
-	rows := make(map[string]world.Entity)
-	for _, name := range []string{"never set", "get, never set", "set", "mut"} {
-		rows[name] = w.Spawn(world.HostIdentity, Inventory{Items: immutable.SliceOf(Item{ID: name})})
-	}
-
-	w.Tick()
-
-	for name, want := range map[string][]Item{
-		"never set":      {{ID: "never set"}},
-		"get, never set": {{ID: "get, never set"}},
-		"set":            {{ID: "set"}, {ID: "stored"}},
-		"mut":            {{ID: "mut"}, {ID: "stored"}},
-	} {
-		inv, ok := worldtest.Get[Inventory](w, rows[name])
-		require.True(t, ok)
-		assert.Equal(t, want, slices.Collect(inv.Items.Values()), name)
-	}
-}
-
-// A signal, a queue item, a message to another shard, and what the last reader of the signal saw.
-type (
-	readmeNote struct{ Tags immutable.Slice[string] }
-	readmeJob  struct{ Tags immutable.Slice[string] }
-	readmeMail struct{ Tags immutable.Slice[string] }
-	readmeSeen struct{ Tags immutable.Slice[string] }
-)
-
-// readmeSender sends a value each way a system can, and edits its own copy afterwards. It
-// replaces the first element, which is the edit a Go slice would share with what was sent.
-type readmeSender struct {
-	Events world.Emit[InventoryChanged]
-	Notes  world.Send[readmeNote]
-	Jobs   world.Push[readmeJob]
-	Mail   world.Post[readmeMail]
-}
-
-func (s readmeSender) Run(world.Tick) {
-	const edited = "edited after sending"
-
-	event := InventoryChanged{IDs: immutable.SliceOf("sent")}
-	s.Events.Send(event)
-	event.IDs.Set(0, edited)
-
-	note := readmeNote{Tags: immutable.SliceOf("sent")}
-	s.Notes.Send(note)
-	note.Tags.Set(0, edited)
-
-	job := readmeJob{Tags: immutable.SliceOf("sent")}
-	s.Jobs.Push(job)
-	job.Tags.Set(0, edited)
-
-	mail := readmeMail{Tags: immutable.SliceOf("sent")}
-	s.Mail.To(world.ShardAddress("project", "elsewhere"), mail)
-	mail.Tags.Set(0, edited)
-}
-
-// readmeFirstReader edits its copy of every note. It is also the system a queue must have to
-// drain it, and takes nothing.
-type readmeFirstReader struct {
-	Notes world.Recv[readmeNote]
-	Jobs  world.Drain[readmeJob]
-}
-
-func (s readmeFirstReader) Run(world.Tick) {
-	for note := range s.Notes.All() {
-		note.Tags.Set(0, "edited by a reader")
-	}
-}
-
-// readmeSecondReader keeps what it reads after the first reader's edit.
-type readmeSecondReader struct {
-	Notes world.Recv[readmeNote]
-	Seen  world.WriteSingleton[readmeSeen]
-}
-
-func (s readmeSecondReader) Run(world.Tick) {
-	for note := range s.Notes.All() {
-		s.Seen.Set(readmeSeen(note))
-	}
-}
-
-// TestReadme_WhatIsSentIsSafe: editing a value after Emit.Send, Send.Send, Push.Push or Post.To
-// does not change what was sent, and one Recv reader's edit does not reach the next reader.
-func TestReadme_WhatIsSentIsSafe(t *testing.T) {
-	t.Parallel()
-
-	w := worldtest.New(t, world.Module("readme",
-		world.Singleton[readmeSeen](),
-		world.Event[InventoryChanged](),
-		world.Signal[readmeNote](),
-		world.Queue[readmeJob](),
-		world.Outbox[readmeMail](),
-		world.System(readmeSender{}),
-		world.System(readmeFirstReader{}),
-		world.System(readmeSecondReader{}),
-	))
-
-	w.Tick()
-
-	sent := immutable.SliceOf("sent")
-
-	assert.Equal(t, []InventoryChanged{{IDs: sent}}, worldtest.Events[InventoryChanged](w))
-	assert.Equal(t, []readmeNote{{Tags: sent}}, worldtest.Signals[readmeNote](w))
-	assert.Equal(t, readmeSeen{Tags: sent}, worldtest.GetSingleton[readmeSeen](w))
-	assert.Equal(t, []readmeJob{{Tags: sent}}, worldtest.QueueItems[readmeJob](w))
-
-	posted := worldtest.Posted[readmeMail](w)
-	require.Len(t, posted, 1)
-	assert.Equal(t, readmeMail{Tags: sent}, posted[0].Body)
+	assert.Equal(t, map[string]int64{"alice": 10}, maps.Collect(origMap.All()))
+	assert.Equal(t, map[string]int64{"alice": 99, "bob": 20}, maps.Collect(copyMap.All()))
 }

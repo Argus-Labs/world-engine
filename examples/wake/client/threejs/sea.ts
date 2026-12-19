@@ -8,7 +8,7 @@ export function ocean(chart: Lagoon) {
     new T.ShaderMaterial({
       uniforms: {
         tide,
-        islands: { value: chart.Islands.map((i) => new T.Vector3(i.X / 100, i.Z / 100, i.Radius / 100)) },
+        islands: { value: chart.islands.map((i) => new T.Vector3(i.x / 100, i.z / 100, i.radius / 100)) },
       },
       vertexShader: `
       varying vec2 spot;

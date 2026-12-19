@@ -16,38 +16,10 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
     <PackageReference Include="NUnit" Version="3.14.0" />
     <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
-    <!-- For the allocation comparison only: the runtime library and the generated code do not use it. -->
-    <PackageReference Include="Google.Protobuf" Version="3.31.1" />
-    <!-- For the live tests' gRPC-Web carrier: the session over HTTP/1.1, as a client without HTTP/2 has it. -->
-    <PackageReference Include="Grpc.Net.Client.Web" Version="2.71.0" />
-  </ItemGroup>
-
-  <!-- The frame classes stock protoc generates, which the allocation comparison decodes with. -->
-  <ItemGroup>
-    <Compile Include="../../../../proto/gen/csharp/WorldEngine/Proto/World/V2/Frame.cs" Link="Protoc/Frame.cs" />
-  </ItemGroup>
-
-  <!--
-    The bench the Unity sample runs in its IL2CPP player. The tests run the same file on .NET, so
-    that the two runtimes' numbers are of the same cases.
-  -->
-  <ItemGroup>
-    <Compile Include="../../../../tests/conformance/csharp/Tests/**/*.cs" LinkBase="Conformance" />
-    <Compile Include="../../../../tests/unity/Assets/Sample/FrameBench.cs" Link="Unity/FrameBench.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../../src/WorldEngine.World/WorldEngine.World.csproj" />
-    <ProjectReference Include="../../src/WorldEngine.World.Grpc/WorldEngine.World.Grpc.csproj" />
-    <ProjectReference Include="../../../../tests/conformance/csharp/WorldEngine.World.Samples/WorldEngine.World.Samples.csproj" />
   </ItemGroup>
-
-  <!--
-    The tests read the golden corpus Go writes from tests/conformance/corpus itself: see Corpus.cs.
-    The live tests (Live/, category "Live") build tests/conformance/cmd/livehost with the Go toolchain
-    and run it: see Live/LiveHost.cs.
-    The Unity tests (Unity/, category "Unity") run a built player of tests/unity, which
-    WORLD_UNITY_PLAYER names, and are ignored without one: see Unity/UnityPlayerTests.cs.
-  -->
 
 </Project>

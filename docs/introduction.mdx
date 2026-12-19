@@ -7,26 +7,28 @@ description: Build a multiplayer game in Go, test its rules in memory and connec
 
 World Engine runs a multiplayer game on a Go server. The server owns game state.
 Players send commands, such as joining a race or moving one step. On each tick,
-the server runs the rules and sends each player the changes they can see.
+the server runs `Update` and sends each player the changes they can see.
 
-Try the [quickstart](/quickstart) to build a scoring system, or
+Try the [quickstart](/quickstart) to build a scoring game, or
 [play the Three.js examples](/world/clients#play-the-threejs-examples) from a checkout.
 
 ## A world and a shard
 
-A **world** is a simulation. It contains the entities and components that hold
-state and the systems that update them. A **shard** is a running server for
-one world. Most games start with one shard. Add another when part of the game
-needs an independent clock, state or deployment.
+A **world** is a simulation. It contains the entities and stores (`Table`, `Var`,
+`Timers`, `Outbox`) that hold state and a `Game` whose `Update` method advances
+them each tick. A **shard** is a running server for one world. Most games start
+with one shard. Add another when part of the game needs an independent clock,
+state or deployment.
 
-Define the rules once in [Go modules](/world/systems). Run `world gen` to
-generate the game definition, wire schema, codecs and optional client bindings.
-The same definition supports different ways to run the game.
+Register the stores and messages once in a [Go game package](/world/systems). Run
+`world gen` to statically scan registrations and generate `world.lock`, wire codecs,
+`game.Definition()` and optional client bindings. The same game supports different
+ways to run.
 
 | Task | Entry point |
 | --- | --- |
-| Test a rule with a manual clock | `worldtest.New(t, game.Definition())` |
-| Advance a simulation in your program | `world.New(game.Definition())` and `w.Tick()` |
+| Test a rule with a manual clock | `worldtest.New(t, world.MakeFactory(game.New))` |
+| Advance a simulation in your program | `world.NewDefinition(game.Definition())` and `w.Tick()` |
 | Start a development server | `world dev` in the project directory |
 | Serve the game as a standalone binary | `world.Main(game.Definition())` |
 
@@ -37,7 +39,7 @@ uses the basic starter's `CreatePlayer` command and `NewPlayer` event.
 
 ```go
 func TestJoin(t *testing.T) {
-    w := worldtest.New(t, game.Definition())
+    w := worldtest.New(t, world.MakeFactory(game.New))
     result := w.Send(w.Player("lee"), game.CreatePlayer{Nickname: "Lee"})
     w.Tick()
 
@@ -46,8 +48,8 @@ func TestJoin(t *testing.T) {
 }
 ```
 
-The test runs in memory without a port or journal. The harness advances a
-second copy of the world with the same inputs and checks that both agree.
+The test runs in memory without a port or snapshot directory. Call `w.Restore()`
+or `worldtest.FuzzRestore` to exercise snapshot save and restore hooks in tests.
 
 ## Serve the same game
 
@@ -60,9 +62,9 @@ func main() {
 ```
 
 The server handles connections, advances the world at a fixed tick rate and
-keeps a [journal](/world/journal) for recovery and replay. A crash can roll back
-ticks a client has already seen. Keep operations that require permanent
-confirmation outside the simulation.
+writes [snapshots](/world/snapshots) for recovery. A crash can roll back ticks
+since the last durable snapshot, including ticks a client has already seen. Keep
+operations that require permanent confirmation outside the simulation.
 
 ## Connect a client
 

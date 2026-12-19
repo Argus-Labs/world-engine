@@ -1,239 +1,182 @@
 using System;
 using System.Collections.Generic;
-using System.Threading.Tasks;
 
 namespace WorldEngine.World
 {
-    /// <summary>Reads one value of a generated type from its payload.</summary>
-    public delegate T WireDecoder<T>(ref WireReader reader);
+    /// <summary>Decodes one value from a <see cref="MsgPackReader"/>.</summary>
+    public delegate T WireReader<T>(ref MsgPackReader reader);
 
-    /// <summary>Writes one value of a generated type as a payload.</summary>
-    public delegate void WireEncoder<T>(WireWriter writer, in T value);
+    /// <summary>Encodes one value into a <see cref="MsgPackWriter"/>.</summary>
+    public delegate void WireWriter<T>(MsgPackWriter writer, in T value);
 
-    /// <summary>Writes one value of a generated type as canonical JSON.</summary>
-    public delegate void JsonEncoder<T>(JsonWriter writer, in T value);
-
-    /// <summary>What a registered type is to the shard.</summary>
-    public enum SchemaKind
+    /// <summary>Metadata for one client-facing store, command, or event type in a <see cref="WorldSchema"/>.</summary>
+    public interface ITypeDescriptor
     {
-        Component,
-        Singleton,
-        Event,
-        Command,
+        uint TypeId { get; }
+        string Name { get; }
     }
 
-    /// <summary>
-    /// One registered type of a shard's schema, as generated code declares it: the type ID and wire
-    /// name its world.lock pins, and the functions that read and write it.
-    /// </summary>
-    public abstract class SchemaType
+    internal interface ISyncMapDescriptor : ITypeDescriptor
     {
-        private protected SchemaType(uint id, string name, SchemaKind kind, Type clrType)
+        ISyncMapStore CreateStore();
+    }
+
+    internal interface ISyncVarDescriptor : ITypeDescriptor
+    {
+        ISyncVarStore CreateStore();
+    }
+
+    internal interface ISyncPlayerDescriptor : ITypeDescriptor
+    {
+        ISyncPlayerStore CreateStore();
+    }
+
+    internal interface IEventDescriptor : ITypeDescriptor
+    {
+        IEventDispatcher CreateStream();
+    }
+
+    /// <summary>Describes a replicated <c>world.SyncMap[K, V]</c>.</summary>
+    public sealed class SyncMapType<TKey, TValue> : ISyncMapDescriptor
+    {
+        public SyncMapType(uint typeId, string name, WireReader<TKey> readKey, WireReader<TValue> readValue)
         {
-            Id = id;
-            Name = name;
-            Kind = kind;
-            ClrType = clrType;
+            TypeId = typeId;
+            Name = name ?? throw new ArgumentNullException(nameof(name));
+            ReadKey = readKey ?? throw new ArgumentNullException(nameof(readKey));
+            ReadValue = readValue ?? throw new ArgumentNullException(nameof(readValue));
         }
 
-        /// <summary>The type ID. Frames name the type by it.</summary>
-        public uint Id { get; }
-
-        /// <summary>The wire name, <c>module.TypeName</c>.</summary>
+        public uint TypeId { get; }
         public string Name { get; }
+        public WireReader<TKey> ReadKey { get; }
+        public WireReader<TValue> ReadValue { get; }
 
-        public SchemaKind Kind { get; }
-
-        /// <summary>The generated C# type.</summary>
-        public Type ClrType { get; }
-
-        /// <summary>Decodes a payload of this type and writes it as canonical JSON.</summary>
-        public abstract void WriteJson(JsonWriter writer, ReadOnlySpan<byte> payload);
-
-        public override string ToString() => Name;
-
-        internal virtual Table CreateTable() => throw new InvalidOperationException(Name + " is not a component");
-
-        internal virtual Singleton CreateSingleton() => throw new InvalidOperationException(Name + " is not a singleton");
-
-        internal virtual EventStream CreateStream() => throw new InvalidOperationException(Name + " is not an event");
-
-        internal virtual Task<Result> SendPayload(ShardSession session, ReadOnlySpan<byte> payload)
-        {
-            throw new InvalidOperationException(Name + " is not a command");
-        }
+        ISyncMapStore ISyncMapDescriptor.CreateStore() => new SyncMap<TKey, TValue>(this);
     }
 
-    /// <summary>A component: a table of rows of <typeparamref name="T"/>, keyed by entity.</summary>
-    public sealed class TableType<T> : SchemaType
-        where T : struct
+    /// <summary>Describes a replicated <c>world.SyncVar[T]</c>.</summary>
+    public sealed class SyncVarType<T> : ISyncVarDescriptor
     {
-        public TableType(uint id, string name, WireDecoder<T> read, JsonEncoder<T> json)
-            : base(id, name, SchemaKind.Component, typeof(T))
+        public SyncVarType(uint typeId, string name, WireReader<T> readValue)
         {
-            Read = read;
-            Json = json;
+            TypeId = typeId;
+            Name = name ?? throw new ArgumentNullException(nameof(name));
+            ReadValue = readValue ?? throw new ArgumentNullException(nameof(readValue));
         }
 
-        public WireDecoder<T> Read { get; }
+        public uint TypeId { get; }
+        public string Name { get; }
+        public WireReader<T> ReadValue { get; }
 
-        public JsonEncoder<T> Json { get; }
-
-        public override void WriteJson(JsonWriter writer, ReadOnlySpan<byte> payload)
-        {
-            var reader = new WireReader(payload);
-            T value = Read(ref reader);
-            Json(writer, in value);
-        }
-
-        internal override Table CreateTable() => new Table<T>(this);
+        ISyncVarStore ISyncVarDescriptor.CreateStore() => new SyncVar<T>(this);
     }
 
-    /// <summary>A singleton: one value of <typeparamref name="T"/> for the whole shard.</summary>
-    public sealed class SingletonType<T> : SchemaType
-        where T : struct
+    /// <summary>Describes a per-player <c>world.SyncPlayer[T]</c>.</summary>
+    public sealed class SyncPlayerType<T> : ISyncPlayerDescriptor
     {
-        public SingletonType(uint id, string name, WireDecoder<T> read, JsonEncoder<T> json)
-            : base(id, name, SchemaKind.Singleton, typeof(T))
+        public SyncPlayerType(uint typeId, string name, WireReader<T> readValue)
         {
-            Read = read;
-            Json = json;
+            TypeId = typeId;
+            Name = name ?? throw new ArgumentNullException(nameof(name));
+            ReadValue = readValue ?? throw new ArgumentNullException(nameof(readValue));
         }
 
-        public WireDecoder<T> Read { get; }
+        public uint TypeId { get; }
+        public string Name { get; }
+        public WireReader<T> ReadValue { get; }
 
-        public JsonEncoder<T> Json { get; }
-
-        public override void WriteJson(JsonWriter writer, ReadOnlySpan<byte> payload)
-        {
-            var reader = new WireReader(payload);
-            T value = Read(ref reader);
-            Json(writer, in value);
-        }
-
-        internal override Singleton CreateSingleton() => new Singleton<T>(this);
+        ISyncPlayerStore ISyncPlayerDescriptor.CreateStore() => new SyncPlayer<T>(this);
     }
 
-    /// <summary>An event the shard emits.</summary>
-    public sealed class EventType<T> : SchemaType
-        where T : struct
+    /// <summary>Describes a client-to-server <c>world.Command[T]</c>.</summary>
+    public sealed class CommandType<T> : ITypeDescriptor
     {
-        public EventType(uint id, string name, WireDecoder<T> read, JsonEncoder<T> json)
-            : base(id, name, SchemaKind.Event, typeof(T))
+        public CommandType(uint typeId, string name, WireReader<T> readValue, WireWriter<T> writeValue)
         {
-            Read = read;
-            Json = json;
+            TypeId = typeId;
+            Name = name ?? throw new ArgumentNullException(nameof(name));
+            ReadValue = readValue ?? throw new ArgumentNullException(nameof(readValue));
+            WriteValue = writeValue ?? throw new ArgumentNullException(nameof(writeValue));
         }
 
-        public WireDecoder<T> Read { get; }
-
-        public JsonEncoder<T> Json { get; }
-
-        public override void WriteJson(JsonWriter writer, ReadOnlySpan<byte> payload)
-        {
-            var reader = new WireReader(payload);
-            T value = Read(ref reader);
-            Json(writer, in value);
-        }
-
-        internal override EventStream CreateStream() => new EventStream<T>(this);
+        public uint TypeId { get; }
+        public string Name { get; }
+        public WireReader<T> ReadValue { get; }
+        public WireWriter<T> WriteValue { get; }
     }
 
-    /// <summary>A command a client sends.</summary>
-    public sealed class CommandType<T> : SchemaType
-        where T : struct
+    /// <summary>Describes a server-to-client <c>world.Event[T]</c>.</summary>
+    public sealed class EventType<T> : IEventDescriptor
     {
-        public CommandType(uint id, string name, WireDecoder<T> read, WireEncoder<T> write, JsonEncoder<T> json)
-            : base(id, name, SchemaKind.Command, typeof(T))
+        public EventType(uint typeId, string name, WireReader<T> readValue)
         {
-            Read = read;
-            Write = write;
-            Json = json;
+            TypeId = typeId;
+            Name = name ?? throw new ArgumentNullException(nameof(name));
+            ReadValue = readValue ?? throw new ArgumentNullException(nameof(readValue));
         }
 
-        public WireDecoder<T> Read { get; }
+        public uint TypeId { get; }
+        public string Name { get; }
+        public WireReader<T> ReadValue { get; }
 
-        public WireEncoder<T> Write { get; }
-
-        public JsonEncoder<T> Json { get; }
-
-        public override void WriteJson(JsonWriter writer, ReadOnlySpan<byte> payload)
-        {
-            var reader = new WireReader(payload);
-            T value = Read(ref reader);
-            Json(writer, in value);
-        }
-
-        internal override Task<Result> SendPayload(ShardSession session, ReadOnlySpan<byte> payload)
-        {
-            var reader = new WireReader(payload);
-            T value = Read(ref reader);
-            return session.Send(this, in value);
-        }
+        IEventDispatcher IEventDescriptor.CreateStream() => new EventStream<T>(this);
     }
 
     /// <summary>
-    /// A shard's schema as one generated file declares it: every type a client can receive or send,
-    /// with the protocol epoch and schema hash of the world.lock it was generated from.
+    /// Immutable client schema generated from <c>schema.json</c> by <c>world gen</c>.
     /// </summary>
-    public sealed class Schema
+    public sealed class WorldSchema
     {
-        private readonly byte[] _hash;
-        private readonly Dictionary<uint, SchemaType> _byId = new Dictionary<uint, SchemaType>();
+        private readonly string[] _acceptedHashes;
+        private readonly ITypeDescriptor[] _descriptors;
+        private readonly Dictionary<uint, ITypeDescriptor> _byId;
 
-        public Schema(uint protocolEpoch, ReadOnlySpan<byte> schemaHash, params SchemaType[] types)
+        public WorldSchema(
+            uint protocolVersion,
+            string schemaHash,
+            ulong schemaRevision,
+            string[] acceptedHashes,
+            ITypeDescriptor[] descriptors)
         {
-            ProtocolEpoch = protocolEpoch;
-            _hash = schemaHash.ToArray();
-            if (types == null)
+            ProtocolVersion = protocolVersion;
+            SchemaHash = schemaHash ?? throw new ArgumentNullException(nameof(schemaHash));
+            SchemaRevision = schemaRevision;
+
+            if (acceptedHashes == null)
             {
-                throw new ArgumentNullException(nameof(types));
+                throw new ArgumentNullException(nameof(acceptedHashes));
             }
 
-            var sorted = (SchemaType[])types.Clone();
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            var stateTypes = new HashSet<Type>();
-            foreach (SchemaType type in sorted)
+            if (descriptors == null)
             {
-                if (type == null)
-                {
-                    throw new ArgumentException("a schema type is null", nameof(types));
-                }
-
-                if (!_byId.TryAdd(type.Id, type))
-                {
-                    throw new ArgumentException("two types have the type ID " + type.Id, nameof(types));
-                }
-
-                if (!names.Add(type.Name))
-                {
-                    throw new ArgumentException("duplicate wire name " + type.Name, nameof(types));
-                }
-
-                // StateMirror looks up both tables and singletons by CLR type.
-                if ((type.Kind == SchemaKind.Component || type.Kind == SchemaKind.Singleton) &&
-                    !stateTypes.Add(type.ClrType))
-                {
-                    throw new ArgumentException("ambiguous state type " + type.ClrType, nameof(types));
-                }
+                throw new ArgumentNullException(nameof(descriptors));
             }
 
-            Array.Sort(sorted, (x, y) => x.Id.CompareTo(y.Id));
-            Types = Array.AsReadOnly(sorted);
+            _acceptedHashes = acceptedHashes.Length == 0 ? Array.Empty<string>() : (string[])acceptedHashes.Clone();
+            _descriptors = descriptors.Length == 0 ? Array.Empty<ITypeDescriptor>() : (ITypeDescriptor[])descriptors.Clone();
+            _byId = new Dictionary<uint, ITypeDescriptor>(_descriptors.Length);
+
+            for (int i = 0; i < _descriptors.Length; i++)
+            {
+                ITypeDescriptor desc = _descriptors[i] ?? throw new ArgumentException("Schema descriptors cannot contain null.", nameof(descriptors));
+                if (_byId.ContainsKey(desc.TypeId))
+                {
+                    throw new ArgumentException("Duplicate TypeId " + desc.TypeId + " for " + desc.Name + ".", nameof(descriptors));
+                }
+
+                _byId.Add(desc.TypeId, desc);
+            }
         }
 
-        /// <summary>
-        /// The protocol epoch. A shard serves a client only when the client's epoch equals its own.
-        /// </summary>
-        public uint ProtocolEpoch { get; }
+        public uint ProtocolVersion { get; }
+        public string SchemaHash { get; }
+        public ulong SchemaRevision { get; }
+        public IReadOnlyList<string> AcceptedHashes => _acceptedHashes;
+        public IReadOnlyList<ITypeDescriptor> Descriptors => _descriptors;
 
-        /// <summary>The schema hash: opaque bytes, compared for equality and nothing else.</summary>
-        public ReadOnlySpan<byte> SchemaHash => _hash;
+        internal string[] AcceptedHashesArray => _acceptedHashes;
 
-        /// <summary>Every type, in ascending type-ID order.</summary>
-        public IReadOnlyList<SchemaType> Types { get; }
-
-        /// <summary>Returns the type with the given type ID.</summary>
-        public bool TryGet(uint id, out SchemaType type) => _byId.TryGetValue(id, out type!);
+        public bool TryGetDescriptor(uint typeId, out ITypeDescriptor descriptor) => _byId.TryGetValue(typeId, out descriptor!);
     }
 }

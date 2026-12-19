@@ -11,9 +11,9 @@ import (
 // ContactPair is one pair of shapes that are touching: a Begin has been sent for it and no End
 // yet. A is the shape that sorts first by entity and then by shape index.
 type ContactPair struct {
-	EntityA world.Entity
+	EntityA world.ID
 	ShapeA  int
-	EntityB world.Entity
+	EntityB world.ID
 	ShapeB  int
 	// SensorA and SensorB say which of the two shapes is a sensor. If either is, the pair is a
 	// trigger overlap; otherwise it is a contact.
@@ -28,19 +28,21 @@ type ContactPair struct {
 // Trigger reports whether the pair is a sensor overlap and not a contact.
 func (p ContactPair) Trigger() bool { return p.SensorA || p.SensorB }
 
-// ActiveContacts is the module's one piece of state of its own: every pair of shapes touching
-// after the last step, in order of (EntityA, ShapeA, EntityB, ShapeB). The step sends a Begin for
-// each pair that enters it and an End for each pair that leaves. It is state, and not something
-// Box2D is asked for, because a Box2D world rebuilt from the tables reports every overlap as new.
+// ActiveContacts is the space's one piece of state of its own: every pair of shapes touching
+// after the last step, in order of (EntityA, ShapeA, EntityB, ShapeB). The step reports a begin
+// for each pair that enters it and an end for each pair that leaves. It is state, and not
+// something Box2D is asked for, because a Box2D world built by a restore reports every overlap as
+// new: kept in a snapshot, it stops a restore from beginning a contact twice.
 type ActiveContacts struct {
-	Pairs world.List[ContactPair]
+	Pairs []ContactPair
 }
 
-// Contact is what the four contact signals carry. The shapes are in the order of ContactPair.
+// Contact is one contact or trigger begin or end, as Space.Step reports it. The shapes are in the
+// order of ContactPair.
 type Contact struct {
-	EntityA world.Entity
+	EntityA world.ID
 	ShapeA  int
-	EntityB world.Entity
+	EntityB world.ID
 	ShapeB  int
 	SensorA bool
 	SensorB bool
@@ -63,10 +65,10 @@ func (c Contact) Pair() ContactPair {
 }
 
 // Involves reports whether e is one of the two entities.
-func (c Contact) Involves(e world.Entity) bool { return c.EntityA == e || c.EntityB == e }
+func (c Contact) Involves(e world.ID) bool { return c.EntityA == e || c.EntityB == e }
 
 // Other returns the entity that is not e, and whether e is one of the two.
-func (c Contact) Other(e world.Entity) (world.Entity, bool) {
+func (c Contact) Other(e world.ID) (world.ID, bool) {
 	switch e {
 	case c.EntityA:
 		return c.EntityB, true
@@ -77,18 +79,51 @@ func (c Contact) Other(e world.Entity) (world.Entity, bool) {
 	}
 }
 
-// ContactBegin is sent in the tick two solid shapes start touching.
-type ContactBegin struct{ Contact }
+// Contacts is what one Space.Step reports: the pairs that began and ended touching in it. Each
+// list is in pair order, the lower entity first in each pair. Solid shapes make contacts; a pair
+// in which either shape is a sensor makes a trigger. An end includes the step after one of the
+// shapes is removed, disabled or replaced.
+//
+// The slices belong to the space and are reused by the next Step: copy what has to outlive it.
+type Contacts struct {
+	Begin        []Contact
+	End          []Contact
+	TriggerBegin []Contact
+	TriggerEnd   []Contact
+}
 
-// ContactEnd is sent in the tick two solid shapes stop touching, which includes the tick after
-// one of them is removed, disabled or replaced.
-type ContactEnd struct{ Contact }
+// Empty reports whether nothing began or ended.
+func (c *Contacts) Empty() bool {
+	return len(c.Begin) == 0 && len(c.End) == 0 && len(c.TriggerBegin) == 0 && len(c.TriggerEnd) == 0
+}
 
-// TriggerBegin is sent in the tick a shape starts overlapping a sensor.
-type TriggerBegin struct{ Contact }
+func (c *Contacts) clear() {
+	clear(c.Begin)
+	clear(c.End)
+	clear(c.TriggerBegin)
+	clear(c.TriggerEnd)
+	c.Begin, c.End, c.TriggerBegin, c.TriggerEnd = c.Begin[:0], c.End[:0], c.TriggerBegin[:0], c.TriggerEnd[:0]
+}
 
-// TriggerEnd is sent in the tick a shape stops overlapping a sensor.
-type TriggerEnd struct{ Contact }
+func (c *Contacts) begin(lc liveContact) {
+	ct := contactOf(lc.pair)
+	if lc.pair.Trigger() {
+		c.TriggerBegin = append(c.TriggerBegin, ct)
+		return
+	}
+
+	ct.Normal, ct.Point, ct.HasPoint = lc.normal, lc.point, lc.hasPoint
+	c.Begin = append(c.Begin, ct)
+}
+
+func (c *Contacts) end(pair ContactPair) {
+	if pair.Trigger() {
+		c.TriggerEnd = append(c.TriggerEnd, contactOf(pair))
+		return
+	}
+
+	c.End = append(c.End, contactOf(pair))
+}
 
 // liveContact is one touching pair as Box2D reports it after a step.
 type liveContact struct {
@@ -109,7 +144,7 @@ func comparePairs(a, b ContactPair) int {
 
 // shapeRef is one end of a pair as Box2D names it.
 type shapeRef struct {
-	entity world.Entity
+	entity world.ID
 	shape  int
 	sensor bool
 	filter ShapeFilter
@@ -132,9 +167,9 @@ func (e *engine) shapeRef(id box2d.ShapeID) shapeRef {
 }
 
 // shapeIdentity resolves a Box2D shape to the entity and collider slot it was built from, which
-// the rebuild and the sync store as user data.
-func (e *engine) shapeIdentity(id box2d.ShapeID) (world.Entity, int) {
-	entity := world.Entity(e.world.BodyUserData(e.world.ShapeBody(id)))
+// the sync stores as user data.
+func (e *engine) shapeIdentity(id box2d.ShapeID) (world.ID, int) {
+	entity := world.ID(e.world.BodyUserData(e.world.ShapeBody(id)))
 	//nolint:gosec // G115: the user data is a collider slot index.
 	shape := int(e.world.ShapeUserData(id))
 
@@ -177,8 +212,7 @@ func (e *engine) gatherLive() []liveContact {
 	}
 
 	// Stable, so that of the several contacts one pair of slots can have, the one Box2D lists
-	// first supplies the point. Box2D's order is a function of how its world was built, which is
-	// all a restored run has to share with the live one.
+	// first supplies the point.
 	slices.SortStableFunc(live, func(a, b liveContact) int { return comparePairs(a.pair, b.pair) })
 	live = slices.CompactFunc(live, func(a, b liveContact) bool { return comparePairs(a.pair, b.pair) == 0 })
 
@@ -256,34 +290,6 @@ func (e *engine) appendSensorOverlaps(live []liveContact, b *body) []liveContact
 	return live
 }
 
-// contactSink is where the diff of a step's contacts goes.
-type contactSink struct {
-	contactBegin world.Send[ContactBegin]
-	contactEnd   world.Send[ContactEnd]
-	triggerBegin world.Send[TriggerBegin]
-	triggerEnd   world.Send[TriggerEnd]
-}
-
-func (s contactSink) begin(lc liveContact) {
-	c := contactOf(lc.pair)
-	if lc.pair.Trigger() {
-		s.triggerBegin.Send(TriggerBegin{Contact: c})
-		return
-	}
-
-	c.Normal, c.Point, c.HasPoint = lc.normal, lc.point, lc.hasPoint
-	s.contactBegin.Send(ContactBegin{Contact: c})
-}
-
-func (s contactSink) end(pair ContactPair) {
-	if pair.Trigger() {
-		s.triggerEnd.Send(TriggerEnd{Contact: contactOf(pair)})
-		return
-	}
-
-	s.contactEnd.Send(ContactEnd{Contact: contactOf(pair)})
-}
-
 func contactOf(pair ContactPair) Contact {
 	return Contact{
 		EntityA: pair.EntityA, ShapeA: pair.ShapeA, EntityB: pair.EntityB, ShapeB: pair.ShapeB,
@@ -291,42 +297,22 @@ func contactOf(pair ContactPair) Contact {
 	}
 }
 
-// isCarried reports whether pair is carried. Both lists are in pair order and the caller asks in
-// that order, so cursor only moves forward.
-func (e *engine) isCarried(cursor *int, pair ContactPair) bool {
-	c := *cursor
-	for c < len(e.carried) && comparePairs(e.carried[c], pair) < 0 {
-		c++
-	}
-
-	*cursor = c
-
-	return c < len(e.carried) && comparePairs(e.carried[c], pair) == 0
-}
-
 // diffContacts compares the pairs touching now with the ones that were touching after the last
-// step, sends a Begin for each new pair and an End for each one gone, and returns the new list
-// and whether it differs from the old one. Both lists are sorted, so each signal stream comes out
-// in pair order.
+// step, reports a begin for each new pair and an end for each one gone into out, and returns the
+// new list and whether it differs from the old one. Both lists are sorted, so out comes out in
+// pair order.
 //
 // A pair in both lists is the same pair even if its filters changed: that updates the list and
-// sends nothing. If it changed between a contact and a trigger, the old one ends and the new one
-// begins.
-//
-// A pair that was touching and that Box2D does not list is ended, unless it is carried: then
-// Box2D did not look at it in this step, and it stays as it is (see carry.go).
-//
-// The returned list is scratch the next call reuses.
-func (e *engine) diffContacts(
-	prev world.List[ContactPair], live []liveContact, sink contactSink,
-) ([]ContactPair, bool) {
-	next := e.next[:0]
+// reports nothing. If it changed between a contact and a trigger, the old one ends and the new
+// one begins.
+func diffContacts(prev []ContactPair, live []liveContact, out *Contacts) ([]ContactPair, bool) {
+	next := make([]ContactPair, 0, len(live))
 	changed := false
-	i, c := 0, 0
+	i := 0
 
-	for _, old := range prev.All() {
+	for _, old := range prev {
 		for i < len(live) && comparePairs(live[i].pair, old) < 0 {
-			sink.begin(live[i])
+			out.begin(live[i])
 
 			next = append(next, live[i].pair)
 			changed = true
@@ -334,12 +320,7 @@ func (e *engine) diffContacts(
 		}
 
 		if i == len(live) || comparePairs(live[i].pair, old) != 0 {
-			if e.isCarried(&c, old) {
-				next = append(next, old)
-				continue
-			}
-
-			sink.end(old)
+			out.end(old)
 
 			changed = true
 
@@ -350,8 +331,8 @@ func (e *engine) diffContacts(
 			changed = true
 
 			if live[i].pair.Trigger() != old.Trigger() {
-				sink.end(old)
-				sink.begin(live[i])
+				out.end(old)
+				out.begin(live[i])
 			}
 		}
 
@@ -360,13 +341,11 @@ func (e *engine) diffContacts(
 	}
 
 	for ; i < len(live); i++ {
-		sink.begin(live[i])
+		out.begin(live[i])
 
 		next = append(next, live[i].pair)
 		changed = true
 	}
-
-	e.next = next
 
 	return next, changed
 }

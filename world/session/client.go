@@ -2,245 +2,190 @@ package session
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
-	"sync"
-	"sync/atomic"
+	"time"
+	"unsafe"
 
-	"connectrpc.com/connect"
-	"google.golang.org/protobuf/proto"
+	"github.com/gorilla/websocket"
 
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	"github.com/argus-labs/world-engine/world/msgpack"
 	worldsync "github.com/argus-labs/world-engine/world/sync"
 )
 
-// Client opens sessions on a shard from a Go program: a test, a tool, a bot. It hands the server's
-// messages over as the bytes they arrived as, which is what a worldsync.Mirror applies.
-//
-// A program that wants the generated message types instead uses
-// worldv2connect.NewSessionServiceClient: both speak the same protocol.
+// ClientOptions configures [Dial] and [ConnectTransport].
+type ClientOptions struct {
+	SchemaHash     string
+	SchemaRevision uint64
+	AcceptedHashes []string
+	AuthToken      string
+	DevPlayer      string
+	HelloTimeout   time.Duration
+}
+
+// Client is a Go WebSocket client speaking Slim v4 (used by tests, conformance, and tools).
 type Client struct {
-	calls *connect.Client[Message, Message]
+	tr      Transport
+	mirror  *worldsync.Mirror
+	hello   worldsync.DecodedHello
+	nextSeq uint64
 }
 
-// NewClient returns a client of the shard at baseURL. A session is a bidirectional stream, which
-// needs HTTP/2: for a shard without TLS, pass the client NewH2CClient returns.
-func NewClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) *Client {
-	opts = append([]connect.ClientOption{clientCodec()}, opts...)
+// Dial connects to a Slim v4 WebSocket URL (e.g. "ws://127.0.0.1:8080/ws"), performs ClientHello
+// handshake, and reads the initial Baseline before returning.
+func Dial(ctx context.Context, wsURL string, opts ClientOptions) (*Client, error) {
+	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
 
-	return &Client{
-		calls: connect.NewClient[Message, Message](
-			httpClient, baseURL+worldv2connect.SessionServiceOpenProcedure, opts...,
-		),
-	}
-}
-
-// NewH2CClient returns an HTTP client that speaks unencrypted HTTP/2, and the function that
-// closes its idle connections.
-func NewH2CClient() (*http.Client, func()) {
-	transport := &http.Transport{Protocols: new(http.Protocols)}
-	transport.Protocols.SetUnencryptedHTTP2(true)
-
-	return &http.Client{Transport: transport}, transport.CloseIdleConnections
-}
-
-// DevPlayer returns the headers for a local player on a DEV server.
-func DevPlayer(id string) http.Header {
-	return http.Header{DevPlayerIDHeader: {id}}
-}
-
-// Bearer returns the headers for a signed-in player. Pass the game token
-// without the Bearer prefix. Obtain a current token before opening a new session.
-func Bearer(token string) http.Header {
-	return http.Header{"Authorization": {"Bearer " + token}}
-}
-
-// Open opens a session and sends hello. Pass [DevPlayer] or [Bearer] for
-// the built-in providers, or headers for a custom authenticator.
-// The session ends when ctx does.
-//
-// The hello says which sequence space the caller's command numbers are counted in, and the
-// caller is the one who knows. [worldsync.Mirror.Hello] writes the hello of a client that follows
-// FRAME.md: the stream epoch and the reconnect token of the last hello the mirror applied, or the
-// token field with no bytes in it for a mirror that has seen none, which makes the shard start a
-// sequence space for it. A hello built by hand without the token field (a nil ReconnectToken) is
-// taken the same way.
-//
-// The caller learns from the mirror whether the shard went on in its space
-// ([worldsync.Mirror.SequenceSpaceKept]), whether the shard is the process the caller was told the
-// token by or one that started again since: if it did, the caller sends its unanswered commands
-// again under their numbers, and if not it gives them up and counts from 1.
-//
-// A session that ends with the Connect code "aborted" was replaced by a newer session of the same
-// identity. The caller must not open another by itself for that reason: two programs that both
-// did would replace each other for ever.
-//
-// A shard that ends the session says why in a goodbye first, and the session answers it: it stops
-// sending and closes its half of the stream, so that the reason reaches the caller whatever
-// becomes of the stream: see [ClientSession.Receive] and [GoodbyeError].
-func (c *Client) Open(ctx context.Context, hello *worldv2.ClientHello, header http.Header) (*ClientSession, error) {
-	stream := c.calls.CallBidiStream(ctx)
-
-	for name, values := range header {
-		for _, value := range values {
-			stream.RequestHeader().Add(name, value)
-		}
+	conn, resp, err := dialer.DialContext(ctx, wsURL, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
 	}
 
-	sess := &ClientSession{stream: stream}
+	if err != nil {
+		return nil, fmt.Errorf("session: dial %s: %w", wsURL, err)
+	}
 
-	// Ending ctx must end the session. The HTTP/2 client does not see a context end while it
-	// waits for more of an open request body, which a session's is for as long as it lives, so
-	// the stream is closed here.
-	sess.stop = context.AfterFunc(ctx, sess.end)
+	return ConnectTransport(NewWSTransport(conn), opts)
+}
 
-	if err := sess.send(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}}); err != nil {
-		// A send that fails says only that the stream is over: the reason is what Receive returns.
-		if _, cause := stream.Receive(); cause != nil {
-			err = cause
-		}
+// ConnectTransport runs the Slim v4 handshake and baseline read over an existing [Transport].
+func ConnectTransport(tr Transport, opts ClientOptions) (*Client, error) {
+	timeout := opts.HelloTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
 
-		sess.stop()
-		sess.end()
+	helloBytes := worldsync.EncodeClientHello(
+		opts.SchemaHash, opts.SchemaRevision, opts.AcceptedHashes, opts.AuthToken, opts.DevPlayer,
+	)
+	if err := tr.Send(helloBytes, timeout); err != nil {
+		_ = tr.Close(0, "")
+		return nil, fmt.Errorf("session: send hello: %w", err)
+	}
 
+	raw, err := tr.Recv(time.Now().Add(timeout))
+	if err != nil {
+		return nil, wrapCloseErr(err)
+	}
+
+	hello, err := worldsync.DecodeServerHello(raw)
+	if err != nil {
+		_ = tr.Close(0, "")
 		return nil, err
 	}
 
-	return sess, nil
+	if hello.Status != worldsync.HelloOK {
+		end, code := EndOfHelloStatus(hello.Status)
+		// Drain close frame if server closed right after hello.
+		if _, cerr := tr.Recv(time.Now().Add(time.Second)); cerr != nil {
+			if c, _, ok := CloseCodeOf(cerr); ok {
+				code = c
+				end = EndOfCloseCode(c)
+			}
+		}
+
+		_ = tr.Close(0, "")
+
+		return nil, &CloseError{End: end, Code: code, Message: hello.Message}
+	}
+
+	c := &Client{
+		tr:     tr,
+		mirror: worldsync.NewMirror(),
+		hello:  hello,
+	}
+
+	// Read initial Baseline or CompressedBaseline.
+	baseRaw, err := tr.Recv(time.Now().Add(timeout))
+	if err != nil {
+		return nil, wrapCloseErr(err)
+	}
+
+	kind, _, err := c.mirror.ApplyFrame(baseRaw)
+	if err != nil {
+		_ = tr.Close(0, "")
+		return nil, err
+	}
+
+	if kind != worldsync.ServerFrameBaseline && kind != worldsync.ServerFrameCompressedBaseline {
+		_ = tr.Close(0, "")
+		return nil, fmt.Errorf("session: expected baseline frame, got kind %d", kind)
+	}
+
+	return c, nil
 }
 
-// ClientSession is one open session. Send and Receive may be called from different goroutines,
-// each from one at a time.
-type ClientSession struct {
-	stream *connect.BidiStreamForClient[Message, Message]
-	out    Message
-	stop   func() bool
-	// goodbye is the goodbye the shard said, once it has: nothing is sent after it.
-	goodbye atomic.Pointer[worldv2.Goodbye]
-	// sending is held while a message is written, and while the session's half of the stream is
-	// closed after a goodbye: the half is closed between two messages, never inside one.
-	sending sync.Mutex
-	// closeReqOnce ensures CloseRequest runs at most once across answer, end and Close.
-	closeReqOnce sync.Once
-	closeReqErr  error
+// Hello returns the ServerHello received during handshake.
+func (c *Client) Hello() worldsync.DecodedHello { return c.hello }
+
+// Mirror returns the client's replicated state [worldsync.Mirror].
+func (c *Client) Mirror() *worldsync.Mirror { return c.mirror }
+
+// Send encodes body with MessagePack and sends it as a single-command batch, returning its seq.
+func Send[T any](c *Client, wireName string, body T) (uint64, error) {
+	coder, err := msgpack.CompileTyped[T]()
+	if err != nil {
+		return 0, err
+	}
+
+	payload := coder.Append(nil, unsafe.Pointer(&body))
+
+	return c.SendRaw(msgpack.TypeID(wireName), payload)
 }
 
-func (s *ClientSession) closeRequest() error {
-	s.closeReqOnce.Do(func() {
-		s.closeReqErr = s.stream.CloseRequest()
+// SendRaw sends an already-encoded command payload under typeID and returns its seq.
+func (c *Client) SendRaw(typeID uint32, payload []byte) (uint64, error) {
+	c.nextSeq++
+	seq := c.nextSeq
+	batch := worldsync.EncodeCommandBatch([]worldsync.WireCommand{
+		{Seq: seq, TypeID: typeID, Payload: payload},
 	})
 
-	return s.closeReqErr
-}
-
-// end closes both halves of the stream. Connect allows it beside a Send or a Receive.
-func (s *ClientSession) end() {
-	_ = s.closeRequest()
-	_ = s.stream.CloseResponse()
-}
-
-// Send sends one command. Its reply arrives in the frame of the tick that ran it. The numbering
-// is the caller's to keep by the rules of FRAME.md: seq counts up from 1 inside one sequence
-// space and ends at [MaxSeq], is never 128 or more above the caller's oldest command without a
-// reply, and a command that is sent again after a reconnect into the same space goes under the
-// number it had.
-func (s *ClientSession) Send(seq uint64, typeID uint32, payload []byte) error {
-	return s.send(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{
-		Command: &worldv2.Command{Seq: seq, TypeId: typeID, Payload: payload},
-	}})
-}
-
-func (s *ClientSession) send(msg *worldv2.ClientMessage) error {
-	s.sending.Lock()
-	defer s.sending.Unlock()
-
-	// The shard takes nothing more on this stream, and what is sent after its goodbye could meet
-	// a stream it has closed.
-	if goodbye := s.goodbye.Load(); goodbye != nil {
-		return fmt.Errorf("transport: send on a session stream: %w",
-			&GoodbyeError{Reason: goodbye.GetReason(), Message: goodbye.GetMessage()})
+	if err := c.tr.Send(batch, 5*time.Second); err != nil {
+		return 0, err
 	}
 
-	data, err := proto.MarshalOptions{}.MarshalAppend(s.out.Data[:0], msg)
+	return seq, nil
+}
+
+// NextTick reads and applies the next Tick frame before deadline. If the server ends the session,
+// NextTick returns a [*CloseError] with the mapped [StreamEnd].
+func (c *Client) NextTick(deadline time.Time) (worldsync.DecodedTick, error) {
+	raw, err := c.tr.Recv(deadline)
 	if err != nil {
-		return fmt.Errorf("transport: encode a client message: %w", err)
+		return worldsync.DecodedTick{}, wrapCloseErr(err)
 	}
 
-	s.out.Data = data
+	if reason, msg, gErr := worldsync.DecodeGoodbye(raw); gErr == nil {
+		end := EndOfGoodbye(reason)
+		code := 0
 
-	if err := s.stream.Send(&s.out); err != nil {
-		return fmt.Errorf("transport: send on a session stream: %w", err)
-	}
-
-	return nil
-}
-
-// Receive returns the next ServerMessage, encoded. The bytes are the caller's. It returns the
-// error the stream ended with: [io.EOF] after a hello that refused the session, and otherwise a
-// Connect error whose code says why (connect.CodeOf): "aborted" for a session a newer one
-// replaced, "unavailable" for one that lagged or whose shard is stopping, "unauthenticated" for a
-// caller the shard cannot name. [EndOf] says what the error means for a client that wants its
-// session back.
-//
-// A shard that ends the session says so in a goodbye, the last message Receive returns. The
-// session answers it before Receive returns it: from then on Send sends nothing and fails, and
-// the session's half of the stream is closed, which lets the shard end its own. The error the
-// next call returns is a [GoodbyeError] around whatever the stream ended with: the goodbye is why
-// the session ended, even when the stream broke before its status arrived.
-func (s *ClientSession) Receive() ([]byte, error) {
-	msg, err := s.stream.Receive()
-	if err != nil {
-		if goodbye := s.goodbye.Load(); goodbye != nil {
-			return nil, &GoodbyeError{Reason: goodbye.GetReason(), Message: goodbye.GetMessage(), Err: err}
+		if _, cerr := c.tr.Recv(time.Now().Add(time.Second)); cerr != nil {
+			if cc, _, ok := CloseCodeOf(cerr); ok {
+				code = cc
+				end = EndOfCloseCode(cc)
+			}
 		}
 
-		return nil, err
+		return worldsync.DecodedTick{}, &CloseError{End: end, Code: code, Message: msg}
 	}
 
-	if s.goodbye.Load() == nil {
-		if goodbye, ok := worldsync.GoodbyeIn(msg.Data); ok {
-			s.answer(goodbye)
-		}
+	_, dt, err := c.mirror.ApplyFrame(raw)
+	if err != nil {
+		return worldsync.DecodedTick{}, err
 	}
 
-	return msg.Data, nil
+	return dt, nil
 }
 
-// answer does what a client does when it has read a goodbye: nothing more is sent, and the
-// session's half of the stream is closed. A message that is being written is let through first,
-// on a goroutine of its own so that Receive does not wait for it: cutting it in two would leave
-// the shard with a stream that broke where one that ended was meant.
-func (s *ClientSession) answer(goodbye *worldv2.Goodbye) {
-	s.goodbye.Store(goodbye)
-
-	if s.sending.TryLock() {
-		defer s.sending.Unlock()
-
-		_ = s.closeRequest()
-
-		return
-	}
-
-	go func() {
-		s.sending.Lock()
-		defer s.sending.Unlock()
-
-		_ = s.closeRequest()
-	}()
+// Close closes the client connection cleanly.
+func (c *Client) Close() error {
+	return c.tr.Close(websocket.CloseNormalClosure, "")
 }
 
-// Close ends the session from the client's side.
-func (s *ClientSession) Close() error {
-	s.stop()
-
-	reqErr := s.closeRequest()
-	respErr := s.stream.CloseResponse()
-
-	if err := errors.Join(reqErr, respErr); err != nil {
-		return fmt.Errorf("transport: close a session stream: %w", err)
+func wrapCloseErr(err error) error {
+	if code, reason, ok := CloseCodeOf(err); ok {
+		return &CloseError{End: EndOfCloseCode(code), Code: code, Message: reason}
 	}
 
-	return nil
+	return &CloseError{End: EndClosed, Message: err.Error()}
 }

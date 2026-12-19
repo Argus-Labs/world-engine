@@ -131,7 +131,7 @@ function island(m: Model, x: number, z: number, r: number, index: number) {
 
 export function coast(chart: Lagoon) {
   const m = new Model();
-  chart.Islands.forEach((rock, i) => island(m, rock.X / 100, rock.Z / 100, rock.Radius / 100 - 0.31, i));
+  chart.islands.forEach((rock, i) => island(m, rock.x / 100, rock.z / 100, rock.radius / 100 - 0.31, i));
   island(m, 14.8, -7.8, 2.7, 2);
   island(m, -14.9, 6.6, 2.54, 4);
   island(m, 8.3, 10.2, 2.35, 3);

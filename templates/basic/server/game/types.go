@@ -52,8 +52,3 @@ type PlayerDeath struct {
 	Nickname string
 	Killer   world.Identity
 }
-
-// PlayerDied is the signal the attack system sends the graveyard system, inside one tick.
-type PlayerDied struct {
-	Nickname string
-}

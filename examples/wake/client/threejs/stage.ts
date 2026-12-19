@@ -2,7 +2,7 @@ import * as T from "three";
 import { bindTable, PositionCorrection } from "@argus-labs/world/three";
 import { beacon, boat, coast, colors } from "./models.ts";
 import { celebration, foam, ocean } from "./sea.ts";
-import { pilot, type Game, type Skiff } from "./pilot.ts";
+import { helmOwner, pilot, type Game, type Skiff } from "./pilot.ts";
 
 type Boat = ReturnType<typeof boat>;
 export function stage(canvas: HTMLCanvasElement, game: Game) {
@@ -20,17 +20,17 @@ export function stage(canvas: HTMLCanvasElement, game: Game) {
   Object.assign(light.shadow.camera, { left: -19, right: 19, bottom: -17, top: 17, near: 1, far: 50 });
   light.shadow.camera.updateProjectionMatrix();
   light.shadow.normalBias = 0.025;
-  const chart = game.singletons.Lagoon();
+  const chart = game.vars.gameLagoon.get()!;
   const { water, tide } = ocean(chart);
   scene.add(new T.HemisphereLight(0xfff8ed, 0x86cbda, 1.76), light, water, coast(chart));
   const target = beacon();
   const splash = celebration(scene);
   const correction = new PositionCorrection();
-  const vector = (row: Skiff) => new T.Vector3(row.X / 100, 0, row.Z / 100);
+  const vector = (row: Skiff) => new T.Vector3(row.x / 100, 0, row.z / 100);
   const driver = pilot(
     game,
     (a, b) => {
-      if (a.X !== b.X || a.Z !== b.Z) correction.preserve(vector(a), vector(b), 0.65);
+      if (a.x !== b.x || a.z !== b.z) correction.preserve(vector(a), vector(b), 0.65);
     },
     () => correction.clear(),
   );
@@ -71,22 +71,22 @@ export function stage(canvas: HTMLCanvasElement, game: Game) {
     model.visible = playing;
     if (!playing) return;
     model.position.copy(position);
-    model.position.y = 0.027 + 0.034 * Math.sin(time * 3.6 + row.Seat * 4.1);
-    const speed = Math.hypot(row.VX, row.VZ) / 23;
+    model.position.y = 0.027 + 0.034 * Math.sin(time * 3.6 + row.seat * 4.1);
+    const speed = Math.hypot(row.vx, row.vz) / 23;
     if (speed > 0.03) {
-      const heading = Math.atan2(-row.VX, -row.VZ);
+      const heading = Math.atan2(-row.vx, -row.vz);
       const turn = heading - model.rotation.y;
       model.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-18 * delta));
     }
     model.rotation.x = 0.036 * Math.cos(time * 4) + 0.054 * speed;
-    model.rotation.z = 0.038 * Math.sin(time * 3.2 + row.Seat);
+    model.rotation.z = 0.038 * Math.sin(time * 3.2 + row.seat);
     wakes.get(model)?.add(model, speed, delta);
   }
 
-  const views = bindTable(game.tables.Skiff, scene, {
-    owner: game.tables.Helm,
+  const views = bindTable(game.maps.gameSkiff, scene, {
+    owner: helmOwner(game),
     create: (_, row) => {
-      const model = boat(colors[row.Seat]);
+      const model = boat(colors[row.seat]);
       wakes.set(model, foam(scene));
       return model;
     },
@@ -111,7 +111,6 @@ export function stage(canvas: HTMLCanvasElement, game: Game) {
   });
 
   function draw(dt: number, active: boolean) {
-    // Keep the HUD at native resolution. Shed water pixels first on slower devices.
     frames++;
     elapsed += dt;
     const ceiling = Math.min(1.5, devicePixelRatio);
@@ -131,14 +130,14 @@ export function stage(canvas: HTMLCanvasElement, game: Game) {
       playing = active;
       resize();
     }
-    const race = game.singletons.Course();
-    if (race.Round !== round) {
-      round = race.Round;
-      for (const id of game.tables.Skiff.keys()) views.snap(id);
+    const race = game.vars.gameCourse.get()!;
+    if (race.round !== round) {
+      round = race.round;
+      for (const id of game.maps.gameSkiff.keys()) views.snap(id);
     }
     const me = driver.state;
-    target.group.visible = active && race.Finished === 0n;
-    target.group.position.set(race.X / 100, 0, race.Z / 100);
+    target.group.visible = active && race.finished === 0n;
+    target.group.position.set(race.x / 100, 0, race.z / 100);
     target.animate(time);
     demo.visible = !active;
     rings.visible = arrow.visible = active && !!me;
@@ -155,7 +154,7 @@ export function stage(canvas: HTMLCanvasElement, game: Game) {
       );
     } else if (me) {
       const horizontal = Math.max(0, 13.6 - camera.right);
-      const x = T.MathUtils.clamp(me.X / 100, -horizontal, horizontal);
+      const x = T.MathUtils.clamp(me.x / 100, -horizontal, horizontal);
       focus.lerp(aim.set(x, 0, 0), 1 - Math.exp(-8 * dt));
     }
     camera.position.copy(focus);
@@ -181,7 +180,7 @@ export function stage(canvas: HTMLCanvasElement, game: Game) {
       aim.set((clientX * 2) / innerWidth - 1, 1 - (clientY * 2) / innerHeight, 0).unproject(camera);
       const ray = camera.getWorldDirection(new T.Vector3());
       aim.addScaledVector(ray, -aim.y / ray.y);
-      return { x: aim.x - me.X / 100, z: aim.z - me.Z / 100 };
+      return { x: aim.x - me.x / 100, z: aim.z - me.z / 100 };
     },
     dispose() {
       views.dispose();

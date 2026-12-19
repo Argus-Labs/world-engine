@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world/physics"
-	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
 // TestCompoundPerShapeSensorFilterInOverlapAABB verifies that OverlapAABB applies IncludeSensors
@@ -76,10 +75,10 @@ func TestStaticBodyTransformEditReflectedByRaycast(t *testing.T) {
 	assert.InDelta(t, 4.5, hitAtNew.Point.X, 1e-9, "the ray stops at the wall's near face")
 }
 
-// TestMutateComponentsThenInvalidate verifies that component edits and an invalidation of the
+// TestMutateComponentsThenRestore verifies that component edits and a restore of the
 // Box2D world can land between the same two ticks: the next step builds a world from the edited
 // tables and steps it once, in that tick.
-func TestMutateComponentsThenInvalidate(t *testing.T) {
+func TestMutateComponentsThenRestore(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -92,13 +91,12 @@ func TestMutateComponentsThenInvalidate(t *testing.T) {
 	h.tickN(5)
 	require.Less(t, h.pos(ball).Y, 10.0, "the ball is falling before the edit")
 
-	worldtest.Set(h.w, ball, physics.Transform2D{Position: vec(3, 20)})
-	worldtest.Set(h.w, ball, physics.Velocity2D{})
-	h.invalidate()
-	require.False(t, miscWorldBuilt(h), "an invalidation drops the Box2D world")
+	hset(h, ball, physics.Transform2D{Position: vec(3, 20)})
+	hset(h, ball, physics.Velocity2D{})
+	h.restore()
+	require.True(t, miscWorldBuilt(h), "a restore builds a world from the tables")
 
 	h.tick()
-	require.True(t, miscWorldBuilt(h), "the next step builds a world from the tables")
 
 	got := miscEngineBodyOf(h, ball)
 	require.True(t, got.Exists)
@@ -108,7 +106,7 @@ func TestMutateComponentsThenInvalidate(t *testing.T) {
 	wantY := 20 + gravity*dt*dt*(1+2+3+4)
 
 	assert.InDelta(t, 3.0, got.Position.X, 1e-12)
-	assert.InDelta(t, wantY, got.Position.Y, 1e-9, "the tick that rebuilds the world also steps it, once")
+	assert.InDelta(t, wantY, got.Position.Y, 1e-9, "the first tick after the restore steps it once")
 	assert.Equal(t, got.Position, h.pos(ball), "the step wrote the new pose back to the table")
 
 	h.tick()

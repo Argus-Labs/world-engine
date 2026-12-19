@@ -10,8 +10,9 @@ The [shared arena](/world/clients#shared-arena) runs Three.js and Unity against 
 ## One shard
 
 The basic and bare starters put the entry point in `server/main.go`. It calls
-`world.Main(game.Definition())`. The game package declares the modules and systems.
-Use the same definition with `world.New` for tests or an in-memory simulation.
+`world.Main(game.Definition())`. The game package registers the stores and messages
+and implements `Update`. Use `world.NewDefinition(game.Definition())` for an
+in-memory simulation, or pass `world.MakeFactory(game.New)` to `worldtest.New`.
 
 ```text
 my-game/
@@ -20,7 +21,7 @@ my-game/
 ├── server/
 │   ├── main.go
 │   └── game/
-│       ├── module.go
+│       ├── game.go
 │       ├── world.lock
 │       ├── game.proto
 │       └── wire.gen.go
@@ -50,7 +51,7 @@ tick_rate = 20
 
 Change types in Go and run `world gen`. Commit the lock, protocol, Go codecs and
 [client bindings](/world/clients#keep-bindings-in-sync) together. Run `world check`
-to catch stale output, build each shard, run tests and check determinism. `world dev` starts the
+to catch stale output, build each shard and run tests. `world dev` starts the
 server. Launch each renderer with its own tools.
 
 ## Multiple shards

@@ -4,8 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-
-	"github.com/argus-labs/world-engine/world"
+	"slices"
 )
 
 // Vec2 is a 2D vector in world space.
@@ -73,12 +72,11 @@ const (
 	BodyTypeManual
 )
 
-// PhysicsBody2D holds the simulation parameters of a rigid body and its collider shapes.
-// An entity is simulated while it has a Transform2D, a Velocity2D and a PhysicsBody2D that all
-// pass Validate.
+// Body2D holds the simulation parameters of a rigid body and its collider shapes. An entity is
+// simulated while it has a Transform2D, a Velocity2D and a Body2D that all pass Validate.
 //
-// Build one with [NewPhysicsBody2D]. A bare struct literal leaves Active, Awake and
-// SleepingAllowed false and GravityScale zero: an inactive body, which is rarely what is meant.
+// Build one with [NewBody2D]. A bare struct literal leaves Active, Awake and SleepingAllowed
+// false and GravityScale zero: an inactive body, which is rarely what is meant.
 //
 // Active says whether the body takes part at all: an inactive body has no contacts and does not
 // move. Awake is the solver's sleep state: the step writes it as bodies fall asleep and wake, and
@@ -88,14 +86,8 @@ const (
 // on continuous collision against other dynamic bodies, at a cost. FixedRotation stops collisions
 // and torques from turning the body.
 //
-// SleepStamp belongs to the step, which writes it with Awake: it marks the pose and parameters a
-// body fell asleep with, so that a change made to a sleeping body is noticed. Leave it as it is.
-// Zero, which is what NewPhysicsBody2D and a struct literal give, is right for a new body.
-//
-// Shape i of Shapes is collider slot i: contact signals and query hits name a shape by that index.
-//
-//nolint:revive // The Go type name pins physics2d.PhysicsBody2D in existing wire locks.
-type PhysicsBody2D struct {
+// Shape i of Shapes is collider slot i: contacts and query hits name a shape by that index.
+type Body2D struct {
 	BodyType        BodyType
 	LinearDamping   float64
 	AngularDamping  float64
@@ -105,26 +97,25 @@ type PhysicsBody2D struct {
 	SleepingAllowed bool
 	Bullet          bool
 	FixedRotation   bool
-	SleepStamp      uint64
-	Shapes          world.List[ColliderShape]
+	Shapes          []ColliderShape
 }
 
-// NewPhysicsBody2D returns a body of the given type with the usual defaults (active, awake,
-// allowed to sleep, gravity scale 1) and the given shapes.
-func NewPhysicsBody2D(bodyType BodyType, shapes ...ColliderShape) PhysicsBody2D {
-	return PhysicsBody2D{
+// NewBody2D returns a body of the given type with the usual defaults (active, awake, allowed to
+// sleep, gravity scale 1) and a copy of the given shapes.
+func NewBody2D(bodyType BodyType, shapes ...ColliderShape) Body2D {
+	return Body2D{
 		BodyType:        bodyType,
 		GravityScale:    1,
 		Active:          true,
 		Awake:           true,
 		SleepingAllowed: true,
-		Shapes:          world.ListOf(shapes...),
+		Shapes:          slices.Clone(shapes),
 	}
 }
 
 // Validate checks the body type, that the scalars are finite and the damping is not negative,
 // and that there is at least one shape and every shape is valid.
-func (p PhysicsBody2D) Validate() error {
+func (p Body2D) Validate() error {
 	switch p.BodyType {
 	case BodyTypeStatic, BodyTypeDynamic, BodyTypeKinematic, BodyTypeManual:
 	default:
@@ -144,11 +135,11 @@ func (p PhysicsBody2D) Validate() error {
 			MaxGravityScale, p.GravityScale)
 	}
 
-	if p.Shapes.Len() == 0 {
+	if len(p.Shapes) == 0 {
 		return errors.New("body.shapes: at least one ColliderShape is required")
 	}
 
-	for i, shape := range p.Shapes.All() {
+	for i, shape := range p.Shapes {
 		if err := shape.Validate(); err != nil {
 			return fmt.Errorf("body.shapes[%d]: %w", i, err)
 		}

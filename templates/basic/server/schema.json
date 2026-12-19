@@ -1,0 +1,171 @@
+{
+  "protocolVersion": 4,
+  "schemaHash": "38f591f1a9ebfd5b952884b6cbc5ab54",
+  "schemaRevision": 1,
+  "acceptedHashes": [],
+  "types": [
+    {
+      "name": "game.AttackPlayer",
+      "typeId": 1940780642,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.AttackPlayer"
+      },
+      "fields": [
+        {
+          "name": "Target",
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "name": "Damage",
+          "type": {
+            "kind": "u32"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.CreatePlayer",
+      "typeId": 2497918890,
+      "kind": "command",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.CreatePlayer"
+      },
+      "fields": [
+        {
+          "name": "Nickname",
+          "type": {
+            "kind": "string"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Gravestone",
+      "typeId": 1825417181,
+      "kind": "sync_map",
+      "keyType": {
+        "kind": "id"
+      },
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Gravestone"
+      },
+      "fields": [
+        {
+          "name": "Nickname",
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "name": "DiedAt",
+          "type": {
+            "kind": "u64"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Health",
+      "typeId": 3189544525,
+      "kind": "sync_map",
+      "keyType": {
+        "kind": "id"
+      },
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Health"
+      },
+      "fields": [
+        {
+          "name": "HP",
+          "type": {
+            "kind": "i64"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.NewPlayer",
+      "typeId": 2409537642,
+      "kind": "event",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.NewPlayer"
+      },
+      "fields": [
+        {
+          "name": "Nickname",
+          "type": {
+            "kind": "string"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.PlayerDeath",
+      "typeId": 1322405672,
+      "kind": "event",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.PlayerDeath"
+      },
+      "fields": [
+        {
+          "name": "Nickname",
+          "type": {
+            "kind": "string"
+          }
+        },
+        {
+          "name": "Killer",
+          "type": {
+            "kind": "string"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.PlayerTag",
+      "typeId": 849028642,
+      "kind": "sync_map",
+      "keyType": {
+        "kind": "id"
+      },
+      "valueType": {
+        "kind": "struct",
+        "name": "game.PlayerTag"
+      },
+      "fields": [
+        {
+          "name": "Nickname",
+          "type": {
+            "kind": "string"
+          }
+        }
+      ]
+    },
+    {
+      "name": "game.Presence",
+      "typeId": 284266170,
+      "kind": "sync_var",
+      "valueType": {
+        "kind": "struct",
+        "name": "game.Presence"
+      },
+      "fields": [
+        {
+          "name": "Online",
+          "type": {
+            "kind": "u32"
+          }
+        }
+      ]
+    }
+  ]
+}

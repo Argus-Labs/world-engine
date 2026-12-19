@@ -2,231 +2,690 @@ package world
 
 import (
 	"fmt"
+	"io"
+	"log/slog"
 	"reflect"
 	"time"
+
+	json "github.com/goccy/go-json"
+
+	"github.com/argus-labs/world-engine/world/msgpack"
 )
 
-// World holds the state and systems of one deterministic simulation.
-// Use [New] to create a world and drive it from one goroutine at a time.
+// TickResult is returned by [World.Tick]. Slices inside TickResult remain valid only until the
+// next call to [World.Tick].
+type TickResult struct {
+	Tick    TickNum
+	Reset   bool
+	Replies []Reply
+	Events  []EmittedEvent
+}
+
+// World owns one authoritative simulation instance, its registered sync stores, command/input
+// queues, event log, and lifecycle hooks. World is not safe for concurrent use: drive it from a
+// single tick-loop goroutine.
 type World struct {
-	// A definition can be inspected before choosing a server or a local
-	// simulation. Local state starts only after that choice.
-	definition *Definition
-	initErr    error
+	game     Game
+	schema   *msgpack.Schema
+	interval time.Duration
+	log      *slog.Logger
+	now      func() time.Time
 
-	dt      time.Duration
-	genesis int64
-	tickNum TickNum
-	digest  uint64
-	// initPending is set by a tick that reset the run: the next tick starts with the Init systems.
-	// It is state, so that a world restored between the two ticks still runs them.
+	tick        TickNum
+	nextID      ID
 	initPending bool
+	writable    bool
+	closed      bool
 
-	tx   *txState
-	ents *entityStore
+	resetRequested bool
 
-	schema []*SchemaEntry
-	byType map[reflect.Type]*SchemaEntry
-	byName map[string]*SchemaEntry
+	syncMaps    []syncMapInternal
+	syncVars    []syncVarInternal
+	syncPlayers []syncPlayerInternal
 
-	tables           []anyTable
-	tablesByType     map[reflect.Type]anyTable
-	singletons       []anySingleton
-	singletonsByType map[reflect.Type]anySingleton
-	signals          []anySignal
-	signalsByType    map[reflect.Type]anySignal
-	cmds             []anyCmdQueue
-	cmdsByType       map[reflect.Type]anyCmdQueue
-	events           []anyEventStream
-	eventsByType     map[reflect.Type]anyEventStream
-	queues           []anyQueue
-	queuesByType     map[reflect.Type]anyQueue
-	outboxes         []anyOutbox
-	outboxesByType   map[reflect.Type]anyOutbox
-	// limit enforces Options.Outbox. It is nil when the options set no limit.
-	limit *limiter
-	// acks are the IDs this tick's OutboxAck inputs named. The commit removes those entries.
-	acks            []OutboxID
-	resources       []*resource
-	resourcesByType map[reflect.Type]*resource
-	// inputs maps the type of an Input.Body, a registered type or a pointer to one, to where it is
-	// delivered.
-	inputs map[reflect.Type]inputTarget
-	log    *logSink
+	cmds      []cmdQueueInternal
+	cmdByID   map[uint32]cmdQueueInternal
+	cmdByName map[string]cmdQueueInternal
+	cmdByType map[reflect.Type]cmdQueueInternal
 
-	systems []*registeredSystem
-	inits   []*registeredSystem
+	inputs      []inputQueueInternal
+	inputByID   map[uint32]inputQueueInternal
+	inputByType map[reflect.Type]inputQueueInternal
 
-	replies []Reply
-	changes ChangeSet
-	busy    bool
-	// loading is set while Load reads its source, when a view of this world must not be read.
-	loading bool
+	onRestore []func(*Context)
+	onReset   []func(*Context)
+	onCommit  []func()
 
-	observer Observer
-	// observerPanics counts the panics recovered from the observer; observerPanic is the last one.
-	observerPanics uint64
-	observerPanic  any
+	replies         []Reply
+	events          []EmittedEvent
+	eventPayloadBuf []byte
+	eventOrder      uint32
+	auditBuf        []byte
+	auditEnabled    bool
+	tickCtx         Context
 }
 
-// New validates the manifest and prepares its schema and schedule. A standalone
-// module starts in memory. For a game, either inspect the schedule and call Run
-// or access state to start the local simulation.
-func New(manifest Manifest) (*World, error) {
-	def, err := resolve(manifest)
+// New constructs a new [World] by invoking factory with a fresh [Registry].
+func New(factory Factory, opts ...Options) (*World, error) {
+	if factory == nil {
+		return nil, fmt.Errorf("%w: nil factory", ErrInvalidConfig)
+	}
+
+	var opt Options
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	rate := opt.TickRate
+	if rate == 0 {
+		rate = DefaultTickRate
+	}
+
+	if rate < 0 {
+		return nil, fmt.Errorf("%w: tick rate %d must be positive", ErrInvalidConfig, rate)
+	}
+
+	logger := opt.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	nowFn := opt.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	w := &World{
+		interval:    time.Second / time.Duration(rate),
+		log:         logger,
+		now:         nowFn,
+		initPending: true,
+		cmdByID:     make(map[uint32]cmdQueueInternal),
+		cmdByName:   make(map[string]cmdQueueInternal),
+		cmdByType:   make(map[reflect.Type]cmdQueueInternal),
+		inputByID:   make(map[uint32]inputQueueInternal),
+		inputByType: make(map[reflect.Type]inputQueueInternal),
+	}
+
+	reg := &Registry{w: w}
+	w.game = factory(reg)
+
+	if reg.err != nil {
+		return nil, reg.err
+	}
+
+	if w.game == nil {
+		return nil, fmt.Errorf("%w: factory returned nil Game", ErrInvalidConfig)
+	}
+
+	schema, err := msgpack.BuildSchema(reg.regs, msgpack.SchemaOptions{
+		IDType:          reflect.TypeFor[ID](),
+		NestedOverrides: reg.nestedOverrides,
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("world: build schema: %w", err)
 	}
 
-	if def.main == nil {
-		return NewWithOptions(def.options, def.modules...)
-	}
+	w.schema = schema
 
-	s, err := prepare(def.options, def.modules)
-	if err != nil {
-		return nil, err
-	}
-
-	s.definition = &def
-
-	return s, nil
+	return w, nil
 }
 
-// NewWithOptions creates a local simulation and runs its Init systems immediately.
-func NewWithOptions(opts Options, mods ...ModuleDef) (*World, error) {
-	s, err := prepare(opts, mods)
-	if err != nil {
-		return nil, err
-	}
+// Game returns the root game instance created by the factory.
+func (w *World) Game() Game { return w.game }
 
-	if err := s.runInit(); err != nil {
-		return nil, err
-	}
+// Schema returns the canonical public wire [msgpack.Schema] for this world.
+func (w *World) Schema() *msgpack.Schema { return w.schema }
 
-	return s, nil
+// TickNum returns the number of the last committed tick (0 before tick 1).
+func (w *World) TickNum() TickNum { return w.tick }
+
+// NextID returns the last allocated [ID] counter (0 before any NextID call).
+func (w *World) NextID() ID { return w.nextID }
+
+// Interval returns the duration of one simulation tick.
+func (w *World) Interval() time.Duration { return w.interval }
+
+// TickRate returns the simulation tick rate in Hz.
+func (w *World) TickRate() int { return int(time.Second / w.interval) }
+
+// InitPending reports whether Init will run at the start of the next tick.
+func (w *World) InitPending() bool { return w.initPending }
+
+// HasSnapshotter reports whether the root Game implements [Snapshotter].
+func (w *World) HasSnapshotter() bool {
+	_, ok := w.game.(Snapshotter)
+	return ok
 }
 
-// Run serves a generated game until SIGINT or SIGTERM and returns startup or
-// shutdown errors to the caller. Use [Main] for command-line modes and exit
-// codes. Schema and schedule inspection are safe before Run. Starting a local
-// simulation precludes Run.
-func (s *World) Run() error {
-	if s.definition == nil {
-		return ErrWorldStarted
-	}
-
-	if run := s.definition.run; run != nil {
-		return run(s.definition.Modules()...)
-	}
-
-	Main(*s.definition)
-
-	return nil
+// EnableAliasingAudit turns on automatic pre/post-tick aliased mutation checks (used by worldtest).
+func (w *World) EnableAliasingAudit() {
+	w.auditEnabled = true
+	w.captureAudit()
 }
 
-func (s *World) initialize() error {
-	if s.definition != nil {
-		s.definition = nil
-		s.initErr = s.runInit()
+// SyncMaps returns read accessors for all registered [SyncMap] stores.
+func (w *World) SyncMaps() []SyncMapReader {
+	out := make([]SyncMapReader, len(w.syncMaps))
+	for i, s := range w.syncMaps {
+		out[i] = s
 	}
 
-	return s.initErr
+	return out
 }
 
-func (s *World) ready() {
-	if err := s.initialize(); err != nil {
-		panic(err)
+// SyncVars returns read accessors for all registered [SyncVar] stores.
+func (w *World) SyncVars() []SyncVarReader {
+	out := make([]SyncVarReader, len(w.syncVars))
+	for i, s := range w.syncVars {
+		out[i] = s
 	}
+
+	return out
 }
 
-func prepare(opts Options, mods []ModuleDef) (*World, error) {
-	dt, err := TickInterval(opts.TickRate)
-	if err != nil {
-		return nil, err
+// SyncPlayers returns read accessors for all registered [SyncPlayer] stores.
+func (w *World) SyncPlayers() []SyncPlayerReader {
+	out := make([]SyncPlayerReader, len(w.syncPlayers))
+	for i, s := range w.syncPlayers {
+		out[i] = s
 	}
 
-	tx := &txState{}
-	s := &World{
-		dt:               dt,
-		tx:               tx,
-		ents:             newEntityStore(tx),
-		byType:           make(map[reflect.Type]*SchemaEntry),
-		byName:           make(map[string]*SchemaEntry),
-		tablesByType:     make(map[reflect.Type]anyTable),
-		singletonsByType: make(map[reflect.Type]anySingleton),
-		signalsByType:    make(map[reflect.Type]anySignal),
-		cmdsByType:       make(map[reflect.Type]anyCmdQueue),
-		eventsByType:     make(map[reflect.Type]anyEventStream),
-		queuesByType:     make(map[reflect.Type]anyQueue),
-		outboxesByType:   make(map[reflect.Type]anyOutbox),
-		resourcesByType:  make(map[reflect.Type]*resource),
-		inputs:           make(map[reflect.Type]inputTarget),
-		log:              &logSink{handler: opts.Log},
-		observer:         opts.Observer,
-	}
-
-	if !opts.Genesis.IsZero() {
-		s.genesis = opts.Genesis.UnixNano()
-	}
-
-	// Every world takes acknowledgements, with or without an outbox: see OutboxAck.
-	s.inputs[reflect.TypeFor[OutboxAck]()] = ackTarget{world: s}
-	s.inputs[reflect.TypeFor[*OutboxAck]()] = ackTarget{world: s}
-
-	b := &worldBuilder{world: s, plans: newPlanBuilder()}
-	if err := b.installModules(mods); err != nil {
-		return nil, err
-	}
-
-	// Before the systems bind: a Post takes the limiter with it.
-	if s.limit, err = newLimiter(opts.Outbox, s.Schema()); err != nil {
-		return nil, err
-	}
-
-	if err := b.bindSystems(opts.Stages); err != nil {
-		return nil, err
-	}
-
-	return s, nil
+	return out
 }
 
-// runInit runs the Init systems as the genesis transaction. Their writes are the state at tick 0
-// and are not reported in any ChangeSet. After a reset they run again inside the next tick, where
-// their writes are reported like any system's.
-func (s *World) runInit() error {
-	tick := s.tickAt(0)
+// DecodeCommand decodes a MessagePack command payload by wire TypeID.
+func (w *World) DecodeCommand(typeID uint32, payload []byte) (any, error) {
+	q, ok := w.cmdByID[typeID]
+	if !ok {
+		return nil, fmt.Errorf("%w: typeId %#x", ErrUnknownCommand, typeID)
+	}
 
-	for _, sys := range s.inits {
-		if err := s.runSystem(sys, tick); err != nil {
-			s.abort()
-			return fmt.Errorf("%w: %w", ErrInitFailed, err)
+	return q.Coder().DecodeAny(payload)
+}
+
+// DecodeCommandJSON decodes a JSON command body by wire name (for HTTP /debug/command).
+func (w *World) DecodeCommandJSON(name string, raw []byte) (uint32, any, error) {
+	q, ok := w.cmdByName[name]
+	if !ok {
+		return 0, nil, fmt.Errorf("%w: %q", ErrUnknownCommand, name)
+	}
+
+	ptr := reflect.New(q.Coder().Type())
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, ptr.Interface()); err != nil {
+			return 0, nil, fmt.Errorf("world: decode command %q JSON: %w", name, err)
 		}
 	}
 
-	s.commitSetup()
+	return q.TypeID(), ptr.Elem().Interface(), nil
+}
+
+// Do runs fn inside a writable context outside a tick (intended for test setup).
+func (w *World) Do(fn func(ctx *Context)) {
+	if w.closed {
+		panic("world: Do called on closed world")
+	}
+
+	ctx := Context{Tick: w.tick, Log: w.log, w: w, wallTime: w.now()}
+	w.writable = true
+
+	defer func() { w.writable = false }()
+
+	fn(&ctx)
+	w.commitAll()
+
+	if w.auditEnabled {
+		w.captureAudit()
+	}
+}
+
+// Tick advances the world by one tick, delivering inputs, running Init (if pending) and Update,
+// committing tombstone compactions and resets, and returning the tick's replies and ordered events.
+//
+// Sync stores remain dirty after Tick returns so the caller (sync builder) can read deltas for the
+// tick; [World.ClearDirty] or the next [World.Tick] clears dirty marks before the next tick runs.
+func (w *World) Tick(inputs ...InputItem) (TickResult, error) {
+	if w.closed {
+		return TickResult{}, ErrClosed
+	}
+
+	w.clearDirty()
+	w.resetTickScratch()
+
+	w.tick++
+	w.tickCtx = Context{Tick: w.tick, Log: w.log, w: w, wallTime: w.now()}
+	ctx := &w.tickCtx
+
+	w.admitInputs(inputs)
+
+	w.writable = true
+
+	if w.initPending {
+		w.initPending = false
+		if initer, ok := w.game.(Initializer); ok {
+			initer.Init(ctx)
+		}
+	}
+
+	w.game.Update(ctx)
+
+	for _, q := range w.cmds {
+		q.finalizeUnhandled()
+	}
+
+	reset := w.resetRequested
+	if reset {
+		w.resetRequested = false
+		w.applyReset(ctx)
+	}
+
+	w.writable = false
+
+	var auditErr error
+	if w.auditEnabled && !reset {
+		auditErr = w.checkAudit()
+	}
+
+	for _, fn := range w.onCommit {
+		fn()
+	}
+
+	if w.auditEnabled {
+		w.captureAudit()
+	}
+
+	return TickResult{
+		Tick:    w.tick,
+		Reset:   reset,
+		Replies: w.replies,
+		Events:  w.events,
+	}, auditErr
+}
+
+// ClearDirty resets dirty flags and compacts tombstones on all sync stores after deltas have been
+// encoded for the committed tick. Calling it is optional; the next [World.Tick] calls it as well.
+func (w *World) ClearDirty() {
+	w.clearDirty()
+}
+
+// EncodeEngineState writes the engine-owned snapshot section (tick, nextID, initPending, and all
+// registered SyncMap, SyncVar, and SyncPlayer stores) to wOut.
+func (w *World) EncodeEngineState(wOut io.Writer) error {
+	var buf []byte
+
+	buf = msgpack.AppendArrayHeader(buf, 6)
+	buf = msgpack.AppendUint(buf, uint64(w.tick))
+	buf = msgpack.AppendUint(buf, uint64(w.nextID))
+	buf = msgpack.AppendBool(buf, w.initPending)
+
+	buf = msgpack.AppendArrayHeader(buf, len(w.syncMaps))
+	for _, m := range w.syncMaps {
+		buf = msgpack.AppendArrayHeader(buf, 2)
+		buf = msgpack.AppendUint(buf, uint64(m.TypeID()))
+		buf = msgpack.AppendBytes(buf, m.AppendBaseline(nil))
+	}
+
+	buf = msgpack.AppendArrayHeader(buf, len(w.syncVars))
+	for _, v := range w.syncVars {
+		buf = msgpack.AppendArrayHeader(buf, 2)
+		buf = msgpack.AppendUint(buf, uint64(v.TypeID()))
+		buf = msgpack.AppendBytes(buf, v.AppendValue(nil))
+	}
+
+	buf = msgpack.AppendArrayHeader(buf, len(w.syncPlayers))
+	for _, p := range w.syncPlayers {
+		buf = msgpack.AppendArrayHeader(buf, 2)
+		buf = msgpack.AppendUint(buf, uint64(p.TypeID()))
+		buf = msgpack.AppendBytes(buf, p.AppendAllSnapshot(nil))
+	}
+
+	_, err := wOut.Write(buf)
+
+	return err
+}
+
+// DecodeEngineState restores the engine-owned snapshot section from raw bytes, then runs
+// [Registry.OnRestore] hooks and [Restorer.OnRestore]. If userRestore is non-nil it runs after
+// engine state is loaded and before OnRestore hooks. On any failure or panic, engine stores and
+// metadata are reset back to a clean uninitialized state so a half-restored world never runs.
+func (w *World) DecodeEngineState(raw []byte, userRestore func() error) error {
+	r := msgpack.NewReader(raw)
+
+	n, err := r.ReadArrayLen()
+	if err != nil || n != 6 {
+		return fmt.Errorf("%w: bad engine section header", ErrCorruptSnapshot)
+	}
+
+	tick, err := r.ReadUint()
+	if err != nil {
+		return fmt.Errorf("%w: tick: %w", ErrCorruptSnapshot, err)
+	}
+
+	nextID, err := r.ReadUint()
+	if err != nil {
+		return fmt.Errorf("%w: nextID: %w", ErrCorruptSnapshot, err)
+	}
+
+	initPending, err := r.ReadBool()
+	if err != nil {
+		return fmt.Errorf("%w: initPending: %w", ErrCorruptSnapshot, err)
+	}
+
+	committed := false
+	defer func() {
+		if !committed {
+			w.resetFreshEngineState()
+		}
+	}()
+
+	if err := decodeSnapshotSections(&r, "syncMaps", w.syncMaps); err != nil {
+		return err
+	}
+
+	if err := decodeSnapshotSections(&r, "syncVars", w.syncVars); err != nil {
+		return err
+	}
+
+	if err := decodeSnapshotSections(&r, "syncPlayers", w.syncPlayers); err != nil {
+		return err
+	}
+
+	w.tick = TickNum(tick)
+	w.nextID = ID(nextID)
+	w.initPending = initPending
+
+	if userRestore != nil {
+		if err := userRestore(); err != nil {
+			return err
+		}
+	}
+
+	w.runRestoreHooks()
+
+	if w.auditEnabled {
+		w.captureAudit()
+	}
+
+	committed = true
 
 	return nil
 }
 
-// enter refuses a call made from inside a system, where it would corrupt the running tick.
-func (s *World) enter() {
-	s.ready()
-
-	if s.busy {
-		panic("world: the world was called from inside a system")
+func (w *World) resetFreshEngineState() {
+	for _, m := range w.syncMaps {
+		m.reset()
 	}
 
-	s.busy = true
+	for _, v := range w.syncVars {
+		v.reset()
+		v.commit()
+	}
+
+	for _, p := range w.syncPlayers {
+		p.reset()
+	}
+
+	w.tick = 0
+	w.nextID = 0
+	w.initPending = true
 }
 
-func (s *World) leave() {
-	s.busy = false
+// Close closes the world and calls [Closer.Close] if the root Game implements it.
+func (w *World) Close() error {
+	if w.closed {
+		return nil
+	}
+
+	w.closed = true
+
+	if closer, ok := w.game.(Closer); ok {
+		return closer.Close()
+	}
+
+	return nil
 }
 
-// DroppedWrites returns how many Set and SpawnChild calls were ignored because their entity was
-// not alive. It is a diagnostic counter, not state: it is in no digest, checkpoint or view. A
-// command that is rejected and a tick that aborts take back what they counted.
-func (s *World) DroppedWrites() uint64 {
-	s.ready()
-	return s.tx.deadWrites
+func (w *World) checkWritable(op string) {
+	if !w.writable {
+		panic("world: " + op + " called outside a tick, Do, or restore hook")
+	}
+}
+
+func (w *World) resetTickScratch() {
+	for _, q := range w.cmds {
+		q.clear()
+	}
+
+	for _, q := range w.inputs {
+		q.clear()
+	}
+
+	w.replies = w.replies[:0]
+	w.events = w.events[:0]
+	w.eventPayloadBuf = w.eventPayloadBuf[:0]
+	w.eventOrder = 0
+}
+
+func (w *World) admitInputs(items []InputItem) {
+	if cap(w.replies) < len(items) {
+		w.replies = make([]Reply, 0, len(items))
+	}
+
+	for _, item := range items {
+		if item.Host {
+			w.admitHostInput(item)
+			continue
+		}
+
+		w.replies = append(w.replies, Reply{
+			Sender: item.Sender,
+			ConnID: item.ConnID,
+			Seq:    item.Seq,
+			Code:   ReplyOK,
+		})
+		reply := &w.replies[len(w.replies)-1]
+
+		q := w.lookupCommand(item)
+		if q == nil || !q.enqueue(item, reply, w, w.tick) {
+			reply.Code = ReplyBadRequest
+			reply.Message = "unknown or invalid command"
+		}
+	}
+}
+
+func (w *World) admitHostInput(item InputItem) {
+	var q inputQueueInternal
+	if item.TypeID != 0 {
+		q = w.inputByID[item.TypeID]
+	}
+
+	if q == nil && item.Body != nil {
+		t := reflect.TypeOf(item.Body)
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+
+		q = w.inputByType[t]
+	}
+
+	if q == nil {
+		w.log.Warn("world: unregistered host input dropped",
+			"type_id", item.TypeID,
+			"go_type", fmt.Sprintf("%T", item.Body),
+		)
+
+		return
+	}
+
+	q.enqueue(item.Body)
+}
+
+func (w *World) lookupCommand(item InputItem) cmdQueueInternal {
+	if item.TypeID != 0 {
+		if q, ok := w.cmdByID[item.TypeID]; ok {
+			return q
+		}
+	}
+
+	if item.Body != nil {
+		t := reflect.TypeOf(item.Body)
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+
+		return w.cmdByType[t]
+	}
+
+	return nil
+}
+
+func (w *World) applyReset(ctx *Context) {
+	for _, m := range w.syncMaps {
+		m.reset()
+	}
+
+	for _, v := range w.syncVars {
+		v.reset()
+	}
+
+	for _, p := range w.syncPlayers {
+		p.reset()
+	}
+
+	for _, fn := range w.onReset {
+		fn(ctx)
+	}
+
+	if resetter, ok := w.game.(Resetter); ok {
+		resetter.OnReset(ctx)
+	}
+
+	w.initPending = true
+}
+
+func (w *World) runRestoreHooks() {
+	ctx := Context{Tick: w.tick, Log: w.log, w: w, wallTime: w.now()}
+	w.writable = true
+
+	defer func() { w.writable = false }()
+
+	for _, fn := range w.onRestore {
+		fn(&ctx)
+	}
+
+	if restorer, ok := w.game.(Restorer); ok {
+		restorer.OnRestore(&ctx)
+	}
+
+	w.commitAll()
+}
+
+func (w *World) clearDirty() {
+	for _, m := range w.syncMaps {
+		m.commit()
+	}
+
+	for _, v := range w.syncVars {
+		v.commit()
+	}
+
+	for _, p := range w.syncPlayers {
+		p.commit()
+	}
+}
+
+func (w *World) commitAll() {
+	w.clearDirty()
+
+	for _, fn := range w.onCommit {
+		fn()
+	}
+}
+
+func (w *World) checkAudit() error {
+	for _, m := range w.syncMaps {
+		var err error
+
+		w.auditBuf, err = m.snapshotAudit(w.auditBuf)
+		if err != nil {
+			return err
+		}
+	}
+
+	for _, v := range w.syncVars {
+		var err error
+
+		w.auditBuf, err = v.snapshotAudit(w.auditBuf)
+		if err != nil {
+			return err
+		}
+	}
+
+	for _, p := range w.syncPlayers {
+		var err error
+
+		w.auditBuf, err = p.snapshotAudit(w.auditBuf)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (w *World) captureAudit() {
+	for _, m := range w.syncMaps {
+		m.captureAudit()
+	}
+
+	for _, v := range w.syncVars {
+		v.captureAudit()
+	}
+
+	for _, p := range w.syncPlayers {
+		p.captureAudit()
+	}
+}
+
+type snapshotDecodable interface {
+	TypeID() uint32
+	DecodeSnapshot(r *msgpack.Reader) error
+}
+
+func decodeSnapshotSections[S snapshotDecodable](r *msgpack.Reader, label string, stores []S) error {
+	n, err := r.ReadArrayLen()
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrCorruptSnapshot, label, err)
+	}
+
+	byID := make(map[uint32]S, len(stores))
+	for _, s := range stores {
+		byID[s.TypeID()] = s
+	}
+
+	for range n {
+		if pair, err := r.ReadArrayLen(); err != nil || pair != 2 {
+			return fmt.Errorf("%w: %s pair", ErrCorruptSnapshot, label)
+		}
+
+		tid, err := r.ReadUint()
+		if err != nil {
+			return fmt.Errorf("%w: %s typeID: %w", ErrCorruptSnapshot, label, err)
+		}
+
+		sec, err := r.ReadBytesView()
+		if err != nil {
+			return fmt.Errorf("%w: %s bytes: %w", ErrCorruptSnapshot, label, err)
+		}
+
+		if s, ok := byID[uint32(tid)]; ok { //nolint:gosec // G115: TypeID is uint32
+			sr := msgpack.NewReader(sec)
+			if err := s.DecodeSnapshot(&sr); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }

@@ -18,16 +18,9 @@ on:
       - '**/.golangci.yaml'
       - '.ko.yaml'
       - '.github/workflows/common-go-ci.yaml'
-      - '**/world.lock'
-      - '**/world.toml'
-      - 'cli/internal/docker/**'
-      - '**/*.proto'
+      - '**/schema.json'
       - '!**.md'
       - '!docs/**'
-      - 'cli/internal/scaffold/templates/**'
-      # Pages that tests read: the dev loop runs the quickstart, the host checks the metrics table.
-      - 'docs/quickstart.mdx'
-      - 'docs/world/telemetry.mdx'
   pull_request:
     paths: *paths
 
@@ -148,7 +141,7 @@ jobs:
             **/junit.xml
 
   checks:
-    name: Race, release and lock checks
+    name: Race, release and schema checks
     runs-on: *test-runner
     steps:
       - *checkout
@@ -162,8 +155,5 @@ jobs:
       - name: Run release-build tests
         run: moon run world-engine:test-release
 
-      # Sibling locks can assign the same type ID to different types. Compare
-      # against origin/main on PRs, since a main push would compare it to itself.
-      - name: Check lock lineage against main
-        if: github.event_name == 'pull_request'
-        run: moon run world-engine:lock-lineage
+      - name: Check template and example schemas
+        run: moon run world-engine:schema-check

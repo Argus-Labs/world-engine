@@ -175,9 +175,9 @@ namespace WorldEngine.World.Tests
             _ = motion.Submit(7, 1);
             _ = motion.Submit(8, 2);
             Assert.That(motion.Sample(0), Is.EqualTo(3));
-            first.SetResult(new Result(ResultCode.Rejected, "blocked"));
+            first.SetResult(new Result(ReplyCode.Rejected, "blocked"));
             Assert.That(motion.Sample(0), Is.EqualTo(2));
-            second.SetResult(new Result(ResultCode.Ok, ""));
+            second.SetResult(new Result(ReplyCode.Ok, ""));
             Assert.That(motion.Sample(1), Is.EqualTo(1));
             Assert.That(sent, Is.EqualTo(2));
         }

@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/physics"
 )
 
@@ -250,7 +249,7 @@ func TestValidate_ColliderShape(t *testing.T) {
 			s.Radius = math.NaN()
 		}), "radius"},
 		{"inf_in_unused_chain_point", validationEdit(circle(0.5), func(s *physics.ColliderShape) {
-			s.ChainPoints = world.ListOf(vec(0, 0), vec(math.Inf(-1), 0))
+			s.ChainPoints = []physics.Vec2{vec(0, 0), vec(math.Inf(-1), 0)}
 		}), "chain_points[1]"},
 		{"vertex_count_past_bound_on_circle", validationEdit(circle(0.5), func(s *physics.ColliderShape) {
 			s.VertexCount = physics.MaxPolygonVertices + 1
@@ -310,7 +309,7 @@ func TestWithVertices_ReportsPastBoundInsteadOfPanicking(t *testing.T) {
 
 	require.NotPanics(t, func() {
 		shape = physics.ColliderShape{ShapeType: physics.ShapeTypeConvexPolygon}.WithVertices(tooMany...)
-	}, "a bad polygon must not take the shard down with it")
+	}, "a bad polygon must not take the world down with it")
 
 	require.Equal(t, physics.MaxPolygonVertices+1, shape.VertexCount)
 	require.ErrorContains(t, shape.Validate(), "vertex_count")
@@ -332,8 +331,8 @@ func TestWithVertices_ZeroesTheUnusedTail(t *testing.T) {
 func TestValidate_PhysicsBody2D(t *testing.T) {
 	t.Parallel()
 
-	validBody := func(mod func(*physics.PhysicsBody2D)) physics.PhysicsBody2D {
-		pb := physics.NewPhysicsBody2D(physics.BodyTypeDynamic, validationCircleShapes()...)
+	validBody := func(mod func(*physics.Body2D)) physics.Body2D {
+		pb := physics.NewBody2D(physics.BodyTypeDynamic, validationCircleShapes()...)
 		if mod != nil {
 			mod(&pb)
 		}
@@ -343,42 +342,42 @@ func TestValidate_PhysicsBody2D(t *testing.T) {
 
 	cases := []struct {
 		name     string
-		in       physics.PhysicsBody2D
+		in       physics.Body2D
 		wantErrs []string
 	}{
 		{"valid_dynamic", validBody(nil), nil},
-		{"zero_damping", validBody(func(p *physics.PhysicsBody2D) { p.LinearDamping = 0; p.AngularDamping = 0 }), nil},
+		{"zero_damping", validBody(func(p *physics.Body2D) { p.LinearDamping = 0; p.AngularDamping = 0 }), nil},
 		// Gravity may be turned off or upside down for one body.
-		{"zero_gravity_scale", validBody(func(p *physics.PhysicsBody2D) { p.GravityScale = 0 }), nil},
-		{"neg_gravity_scale", validBody(func(p *physics.PhysicsBody2D) { p.GravityScale = -1 }), nil},
-		{"no_shapes", physics.PhysicsBody2D{BodyType: physics.BodyTypeDynamic}, []string{"shapes"}},
-		{"no_shapes_from_constructor", physics.NewPhysicsBody2D(physics.BodyTypeDynamic), []string{"shapes"}},
-		{"invalid_body_type", physics.PhysicsBody2D{
-			BodyType: 99, Shapes: world.ListOf(validationCircleShapes()...),
+		{"zero_gravity_scale", validBody(func(p *physics.Body2D) { p.GravityScale = 0 }), nil},
+		{"neg_gravity_scale", validBody(func(p *physics.Body2D) { p.GravityScale = -1 }), nil},
+		{"no_shapes", physics.Body2D{BodyType: physics.BodyTypeDynamic}, []string{"shapes"}},
+		{"no_shapes_from_constructor", physics.NewBody2D(physics.BodyTypeDynamic), []string{"shapes"}},
+		{"invalid_body_type", physics.Body2D{
+			BodyType: 99, Shapes: validationCircleShapes(),
 		}, []string{"body_type"}},
-		{"zero_body_type", physics.PhysicsBody2D{
-			Shapes: world.ListOf(validationCircleShapes()...),
+		{"zero_body_type", physics.Body2D{
+			Shapes: validationCircleShapes(),
 		}, []string{"body_type"}},
-		{"nan_linear_damping", validBody(func(p *physics.PhysicsBody2D) { p.LinearDamping = math.NaN() }),
+		{"nan_linear_damping", validBody(func(p *physics.Body2D) { p.LinearDamping = math.NaN() }),
 			[]string{"linear_damping"}},
-		{"inf_angular_damping", validBody(func(p *physics.PhysicsBody2D) { p.AngularDamping = math.Inf(1) }),
+		{"inf_angular_damping", validBody(func(p *physics.Body2D) { p.AngularDamping = math.Inf(1) }),
 			[]string{"angular_damping"}},
-		{"neg_linear_damping", validBody(func(p *physics.PhysicsBody2D) { p.LinearDamping = -0.1 }),
+		{"neg_linear_damping", validBody(func(p *physics.Body2D) { p.LinearDamping = -0.1 }),
 			[]string{"linear_damping", "not negative"}},
-		{"neg_angular_damping", validBody(func(p *physics.PhysicsBody2D) { p.AngularDamping = -1e-9 }),
+		{"neg_angular_damping", validBody(func(p *physics.Body2D) { p.AngularDamping = -1e-9 }),
 			[]string{"angular_damping", "not negative"}},
-		{"inf_gravity_scale", validBody(func(p *physics.PhysicsBody2D) { p.GravityScale = math.Inf(-1) }),
+		{"inf_gravity_scale", validBody(func(p *physics.Body2D) { p.GravityScale = math.Inf(-1) }),
 			[]string{"gravity_scale"}},
-		{"nan_gravity_scale", validBody(func(p *physics.PhysicsBody2D) { p.GravityScale = math.NaN() }),
+		{"nan_gravity_scale", validBody(func(p *physics.Body2D) { p.GravityScale = math.NaN() }),
 			[]string{"gravity_scale"}},
-		{"invalid_shape", physics.NewPhysicsBody2D(physics.BodyTypeDynamic, physics.ColliderShape{ShapeType: 99}),
+		{"invalid_shape", physics.NewBody2D(physics.BodyTypeDynamic, physics.ColliderShape{ShapeType: 99}),
 			[]string{"shapes[0]"}},
 		// A body is as valid as its worst shape, and the error says which shape and which rule.
-		{"second_shape_invalid", physics.NewPhysicsBody2D(physics.BodyTypeDynamic, circle(0.5), box(0, 1)),
+		{"second_shape_invalid", physics.NewBody2D(physics.BodyTypeDynamic, circle(0.5), box(0, 1)),
 			[]string{"shapes[1]", "half_extents: must be at least"}},
-		{"shape_with_zero_radius", physics.NewPhysicsBody2D(physics.BodyTypeStatic, circle(0)),
+		{"shape_with_zero_radius", physics.NewBody2D(physics.BodyTypeStatic, circle(0)),
 			[]string{"shapes[0]", "radius: must be at least"}},
-		{"shape_with_short_chain", physics.NewPhysicsBody2D(physics.BodyTypeStatic,
+		{"shape_with_short_chain", physics.NewBody2D(physics.BodyTypeStatic,
 			chain(vec(-3, 0), vec(0, 0), vec(3, 0))), []string{"shapes[0]", "chain_points"}},
 	}
 
@@ -399,14 +398,14 @@ func TestValidate_PhysicsBody2D(t *testing.T) {
 	}
 
 	for _, bt := range miscBodyTypes() {
-		require.NoError(t, physics.NewPhysicsBody2D(bt, validationCircleShapes()...).Validate(), "body type %d", bt)
+		require.NoError(t, physics.NewBody2D(bt, validationCircleShapes()...).Validate(), "body type %d", bt)
 	}
 }
 
 func TestNewPhysicsBody2D_Defaults(t *testing.T) {
 	t.Parallel()
 
-	pb := physics.NewPhysicsBody2D(physics.BodyTypeDynamic, validationCircleShapes()...)
+	pb := physics.NewBody2D(physics.BodyTypeDynamic, validationCircleShapes()...)
 	require.Equal(t, physics.BodyTypeDynamic, pb.BodyType)
 	require.InDelta(t, 1.0, pb.GravityScale, 1e-12)
 	require.True(t, pb.Active)
@@ -416,8 +415,8 @@ func TestNewPhysicsBody2D_Defaults(t *testing.T) {
 	require.False(t, pb.FixedRotation)
 	require.InDelta(t, 0.0, pb.LinearDamping, 1e-12)
 	require.InDelta(t, 0.0, pb.AngularDamping, 1e-12)
-	require.Equal(t, 1, pb.Shapes.Len())
+	require.Len(t, pb.Shapes, 1)
 
-	multi := physics.NewPhysicsBody2D(physics.BodyTypeStatic, circle(0.5), box(1, 1))
-	require.Equal(t, 2, multi.Shapes.Len())
+	multi := physics.NewBody2D(physics.BodyTypeStatic, circle(0.5), box(1, 1))
+	require.Len(t, multi.Shapes, 2)
 }

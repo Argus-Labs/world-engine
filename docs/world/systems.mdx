@@ -1,332 +1,353 @@
 ---
-title: Modules and systems
-description: How a World game is declared and how its systems run each tick.
+title: Games and state
+description: How a World game registers state and messages, and how Update runs each tick.
 ---
 
-A **world** runs the **modules** that make up your game. Each module declares state,
-messages and the **systems** that run once per tick. The core is deterministic: the
-next state is a function of the previous state, the tick's inputs and the modules, which is what
-lets the host log the inputs, replay them, and compare state digests.
+A **world** runs a Go struct implementing `world.Game`. A factory function registers
+every durable store and message on a `*world.Registry`, and `Update(ctx)` runs
+once per tick with ordinary Go control flow.
 
-The [quickstart](/quickstart) builds a small module end to end. This page describes the parts.
+The [quickstart](/quickstart) builds a small game end to end. This page describes
+the registration API, stores, tick lifecycle, commands, events, outboxes, and testing.
 
-## Modules
+## Games and registration
 
-A module is a name and a list of parts. The name prefixes the wire name of every type the module
-declares, `game.Score` for `Score` in module `game`.
+A shard runs one root `world.Game`. Register stores, messages, and helper packages
+inside the factory constructor and keep handles unexported where you want Go
+encapsulation.
 
 ```go
+// Game holds the stores and messages of the shard.
+type Game struct {
+	Sessions session.Signals
+	Scores   world.Table[Score]
+	Collects world.Command[Collect]
+	Scored   world.Event[Scored]
+}
+
+// New registers the game's stores and messages on reg.
+//
 //world:game
-func Modules() []world.ModuleDef {
-	return []world.ModuleDef{
-		session.Module(),
-		world.Module("game",
-			world.Component[Score](world.Public),
-			world.Command[Collect](),
-			world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
-			world.System(ScoreSystem{}),
-		),
+func New(reg *world.Registry) *Game {
+	return &Game{
+		Sessions: session.NewSignals(reg),
+		Scores:   world.NewTable[Score](reg, "game.Score", world.Public),
+		Collects: world.NewCommand[Collect](reg, "game.Collect"),
+		Scored:   world.NewEvent[Scored](reg, "game.Scored"),
+	}
+}
+
+// Update runs once per tick.
+func (g *Game) Update(ctx *world.Context) {
+	g.stepScoring(ctx)
+}
+```
+
+Every registration takes a `*world.Registry` and a constant dotted wire name such
+as `"game.Score"` (at least two segments). Explicit wire names pin the schema
+independently of Go package layout, and registration must be static (no runtime
+branching).
+
+| Registration | Declares | Options |
+| --- | --- | --- |
+| `world.NewTable[T](reg, name, opts...)` | Sparse-set table of `T` rows keyed by `world.Entity`. A row dies with its entity. | `Private` (default), `Public`, `Owner` |
+| `world.NewVar[T](reg, name, opts...)` | Single `T` value for the world. | `Private` (default), `Public`, `PerWorld` |
+| `world.NewTimers[T](reg, name, opts...)` | Durable scheduled payloads fired by tick. | `PerWorld` |
+| `world.NewOutbox[T](reg, name)` | Live (`SendLive`) and durable (`PostDurable`) messages to other shards. Always survives resets. | none |
+| `world.NewCommand[T](reg, name, opts...)` | Command inbox with client/sender replies. | `From(...)` (default `Players`) |
+| `world.NewInput[T](reg, name, opts...)` | Host or inter-shard input without unhandled-command replies. | `From(...)` (default `Host`) |
+| `world.NewEvent[T](reg, name)` | Ordered tick event sent to clients when the tick commits. | none |
+| `world.RegisterSnapshotter(reg, name, s, opts...)` | Custom versioned snapshot section for state stored outside tables/vars. | `PerWorld` |
+
+Give each registration at most one option of each kind. For example, pass
+`world.From(world.Players | world.Shards)` to accept both senders. Repeated options,
+invalid names, duplicate wire names, duplicate Go types, or non-wire-encodable types
+fail fast in `world.New`.
+
+Mark one constructor in the shard with `//world:game` (either `func(*world.Registry, ...) G`
+or `func(...) world.Factory`). `world gen` scans the package AST statically, updates
+`world.lock` and `wire.gen.go`, and generates `game.Definition(...)`, forwarding any
+extra parameters:
+
+```go
+// Pass custom server options when embedding or serving:
+world.Main(game.Definition(func(opts *server.Options) {
+	opts.Listen = "127.0.0.1:5000"
+}))
+```
+
+| Task | Call |
+| --- | --- |
+| Test with a manual clock and snapshot restore | `worldtest.New(t, world.MakeFactory(game.New))` |
+| Step a simulation in memory from the definition | `w, err := world.NewDefinition(game.Definition())` and `w.Tick()` |
+| Step a simulation directly from a factory | `w, err := world.New(world.MakeFactory(game.New))` |
+| [Run the server](/world/snapshots#running-a-shard) | `world.Main(game.Definition())` |
+
+### Lifecycle interfaces and registry hooks
+
+The root `Game` may implement optional lifecycle methods:
+
+| Interface | Method | When it runs |
+| --- | --- | --- |
+| `world.Game` | `Update(ctx *world.Context)` | Every tick |
+| `world.Initializer` | `Init(ctx *world.Context)` | Lazily at the top of the first tick of a fresh world and the first tick after `ctx.Reset()`; never after a snapshot restore unless `init_pending` was persisted |
+| `world.Restorer` | `OnRestore(ctx *world.Context)` | Once after snapshot decode and all `reg.OnRestore` hooks, before the first post-restore `Update` |
+| `world.Closer` | `Close() error` | Once on graceful shutdown (`world.Close()`), after the final snapshot and link flush |
+
+Libraries and feature constructors register their own lifecycle hooks on `*world.Registry`
+so callers cannot forget to wire them:
+
+- `reg.OnRestore(func(ctx *world.RestoreContext))` runs in registration order after
+  store decode (no events, outbox posts, or commands).
+- `reg.OnReset(func())` runs when `ctx.Reset()` wipes run-scoped stores.
+- `reg.OnDestroy(func(e world.Entity))` fires depth-first for every entity hidden by
+  `ctx.Entities.Destroy(e)` (including descendants).
+
+### Framework constructors
+
+Framework packages register their own stores and hooks on `*world.Registry`, and
+`world gen` recognizes them statically and generates inline codecs in the shard's
+`wire.gen.go`:
+
+- **`session.NewSignals(reg)`** registers host inputs `session.Connected` and `session.Disconnected`.
+- **`session.NewRoster(reg, opts...)`** calls `NewSignals`, registers the private `PerWorld` var `session.Roster`, and manages one temporary entity per connected player.
+- **`session.NewPlayerCommand[T](reg, roster, name)`** registers a player command bound to a roster.
+- **`physics.NewSpace(reg, opts...)`** registers `physics.Transform2D`, `physics.Velocity2D`, `physics.Body2D` (default private; pass `physics.WithPublicMotion()` to replicate Transform/Velocity), and private var `physics.ActiveContacts`, keeping a continuous in-memory Box2D world across ticks and rebuilding it only on `OnRestore` or `OnReset`.
+- **`intershard.NewState(reg)`** registers the `PerWorld` vars and host inputs required by an inter-shard `Link`.
+
+### Session roster
+
+For games with one temporary entity per connected player, construct a roster with
+`session.NewRoster` and call `roster.Process(ctx)` at the start of `Update`:
+
+```go
+type Game struct {
+	Roster  *session.Roster
+	Plays   session.PlayerCommand[Play]
+	Flights world.Table[Flight]
+}
+
+//world:game
+func New(reg *world.Registry) *Game {
+	roster := session.NewRoster(reg, session.WithGrace(5*time.Second))
+	return &Game{
+		Roster:  roster,
+		Plays:   session.NewPlayerCommand[Play](reg, roster, "game.Play"),
+		Flights: world.NewTable[Flight](reg, "game.Flight", world.Public),
+	}
+}
+
+func (g *Game) Update(ctx *world.Context) {
+	g.Roster.Process(ctx)
+	for player, cmd := range g.Plays.All(ctx) {
+		g.Flights.Set(player, Flight{Target: cmd.Body.Lane})
 	}
 }
 ```
 
-| Part | Declares |
-| --- | --- |
-| `Component[T]` | A table of `T` rows keyed by entity. A row dies with its entity. |
-| `Singleton[T]` | One `T` value for the world. |
-| `Command[T]` | A message the world takes. Exactly one system handles it. |
-| `Event[T]` | A message the world sends to clients, only if the tick commits. |
-| `Signal[T]` | A message from one system to the systems after it, inside one tick. |
-| `Queue[T]` | Work carried from one tick to the next. |
-| `Outbox[T]` | Messages to another shard. |
-| `System(S{})` | A system that runs every tick. |
-| `Init(S{})` | A system that builds the state a run starts from: it runs once when the world is built, and again after a reset. |
-| `Stage(name, parts...)` | A group of systems that run in the same stage across modules. |
+If the sender has no connected entity when `All(ctx)` runs, the command receives a
+rejection reply and the loop body does not run for it. Use `world.NewCommand[T]`
+when a command needs only `cmd.Sender`. Look up any player's entity with
+`roster.Entity(id)`, check connection state with `roster.Online(id)`, or iterate
+all members with `roster.Players()`.
 
-Pass one value to `world.System` or `world.Init`. Go infers its type. For example,
-`world.System(Move{})` uses the zero value and `world.System(Move{Speed: 5})` sets a
-configuration field. The world binds the system’s handles when it builds the schedule.
-
-Give each part at most one option of each kind. For example, use
-`world.Command[Join](world.From(world.Players | world.Shards))` to accept both senders.
-Repeated options, an empty sender set and unknown sender bits fail with `world.ErrInvalidOption`.
-
-The starter declares the module list once. `session.Module()` provides session signals, and
-`world.Module("game", ...)` declares your game. `world gen` reads the list to update `world.lock`.
-Mark one function returning `[]world.ModuleDef` with `//world:game`. Its name is up to you.
-The generator writes `Definition` in the same package and forwards the function’s arguments,
-so a game with `Modules(cfg Config)` uses `game.Definition(cfg)`. The definition owns the
-module list and the server’s protocol. Individual modules can be reused in other games.
-
-`w, err := world.New(game.Definition())` checks the manifest and schedule before returning.
-After checking the error you can inspect `w.Schema()` and `w.Schedule()` and still call
-`w.Run()`. This serves until SIGINT or SIGTERM and returns errors to your program.
-Use `world.Main(game.Definition())` in a standalone game binary to handle command-line
-modes such as `replay` and `schedule` and set the process exit code.
-
-| Task | Call |
-| --- | --- |
-| Step a simulation in memory | `result, err := w.Tick()` |
-| Deliver several inputs in order | `result, err := w.Tick(inputs...)` |
-| Test with a manual clock and determinism checks | `worldtest.New(t, game.Definition())` |
-| [Run the server](/world/journal#running-a-shard) | `world.Main(game.Definition())` |
-
-The first tick or state access starts a local simulation. Calling `Run` after that returns
-`world.ErrWorldStarted`. Create another world from the same definition to serve it.
-
-### Session roster
-
-For games with one temporary entity per connected player, put
-`session.Players(5 * time.Second)` after `session.Module()` and before the
-game module. Run `world gen` to include the private roster in the lock.
-
-Use `session.PlayerCmds[T]` in place of `world.Cmds[T]` when a command needs
-the sender’s connected player entity. Declare the command as usual with
-`world.Command[T]()`. The system receives the entity and the typed body directly.
-
-```go
-type Lobby struct {
-    Plays   session.PlayerCmds[Play]
-    Flights world.Write[Flight]
-}
-
-func (s Lobby) Run(world.Tick) {
-    s.Plays.Each(func(player world.Entity, play Play) error {
-        s.Flights.Set(player, Flight{Target: play.Lane})
-        return nil
-    })
-}
-```
-
-Each command still has its own rollback point. If the sender has no connected
-entity when the system runs, the command gets a `session ended` rejection and
-the callback never runs. Use `world.Cmds[T]` when a command needs only an
-identity. Systems that need to look up other players can read
-`world.ReadSingleton[session.Roster]` and call `roster.Get().Entity(id)`.
-
-The roster creates the root on connection. It owns that root and its children.
-Leave characters or other entities with independent lifetimes on separate roots.
-Switching games can replace components on the same root.
-
-On disconnect the player immediately becomes unavailable to `Entity`. The root
-remains in the simulation during the grace period, so systems can keep updating
-it. A reconnect before expiry reuses it. Pass zero for immediate cleanup.
-A run reset creates fresh roots for connected players. A server restart clears
-the old roster. Games that manage their own entities can use the signals
-from `session.Module()` alone.
+On disconnect, `Entity` stops returning the player immediately while the entity
+stays alive for the grace window (`session.WithGrace`). Reconnecting before expiry
+reuses the entity. On snapshot restore after a server restart, the default policy
+`session.WithDestroyOnRestore()` clears prior roster entities; pass
+`session.WithGraceOnRestore()` to hold restored entities for the grace window instead.
+Games that manage their own entities can use `session.NewSignals(reg)` alone.
 
 ### Test a connected player
 
-`w.Player("lee")` gives the test an identity. To exercise a handler that
-needs a connected entity, queue the same connection signal the server
-delivers. Both the signal and the command take effect on the next tick.
-For the arcade project, this starts a puzzle.
+`w.Connect("lee")` gives the test an identity and queues `session.Connected` for the
+next tick (or call `w.Input(world.HostIdentity, session.Connected{Identity: lee})`
+explicitly):
 
 ```go
-w := worldtest.New(t, game.Definition())
-lee := w.Player("lee")
-worldtest.SendSignal(w, session.Connected{Identity: lee})
-require.NoError(t, w.SendAndTick(lee, game.Play{Puzzle: true}))
+w := worldtest.New(t, world.MakeFactory(game.New))
+g := worldtest.Game[*game.Game](w)
+lee := w.Connect("lee")
 
-player := worldtest.GetSingleton[session.Roster](w).Entity(lee)
-require.True(t, worldtest.Has[game.Garden](w, player))
+reply := w.SendAndTick(lee, game.Play{Lane: 2})
+require.True(t, reply.OK(), reply.Message)
+
+player := g.Roster.Entity(lee)
+require.True(t, g.Flights.Has(player))
 ```
 
-`SendAndTick` processes all pending inputs, including the connection, in one tick.
-To test several commands in the same tick, queue them with `w.Send`, call `w.Tick()`
-once and check each result with `Err()`.
-
-Use `session.Disconnected{Identity: lee}` to simulate leaving. Call
-`w.TickN(n)` to exercise a reconnect deadline without waiting on a real clock.
-
-### Running a module on its own
-
-For a self-contained module, pass the same value to `world.New(mod)` or
-`worldtest.New(t, mod)`. A standalone module uses the default settings and runs its
-initializers immediately. It has no server. Use the full definition when your module
-needs other modules or the game’s stage order.
-
-For a custom simulation, use `world.NewWithOptions(opts, mods...)` or
-`worldtest.NewWithOptions(t, opts, mods...)`. To change one setting from a game,
-start with `opts, mods, err := world.SimulationConfig(game.Definition())`. After
-checking the error, edit the returned options and pass them to either constructor.
+Call `w.Disconnect(lee)` to queue `session.Disconnected`, and `w.TickN(n)` to advance
+simulated time through a reconnect grace window without waiting on a real clock.
 
 ## State
 
-A world can run several matches in sequence. Calling `Request()` on a `world.Reset` handle
-clears the current run’s entities, rows, singletons and queues when the tick commits.
-To keep a singleton or queue for the lifetime of the world, declare
-it with `world.PerWorld`, for example `world.Singleton[MatchesPlayed](world.PerWorld)`. Pending
-outbox messages always survive a reset.
+World Engine separates state into three tiers:
+
+| Tier | Primitives | Snapshotted | Reset on `ctx.Reset()` | Replicated |
+| --- | --- | --- | --- | --- |
+| Replicated | `Table[T]`, `Var[T]` (`Public` / `Owner`) | Yes | Yes (unless `PerWorld`) | Automatic deltas |
+| Durable private | `Table[T]`, `Var[T]`, `Timers[T]`, `Outbox[T]`, `Snapshotter` | Yes | Yes (unless `PerWorld`) | Never |
+| Ephemeral | Plain Go struct fields (Box2D, Lua VM, caches, closures) | No | Via `reg.OnReset` | Never |
+
+Calling `ctx.Reset()` clears all run-scoped entities, tables, vars, timers, and
+snapshotters at tick commit, fires `reg.OnReset` hooks, and sets `init_pending` so
+`Init(ctx)` runs at the top of the next tick. Declare a var, timer store, or
+snapshotter with `world.PerWorld` to preserve it across resets. Pending outbox
+messages always survive a reset.
 
 ### Entities
 
-An entity is an ID with an owner, the identity it belongs to, and possibly a parent. The
-`Entities` handle spawns and destroys them:
+An entity is a generational 64-bit ID with an owner (`world.Identity`) and optional
+parent. Access entities on `ctx.Entities`:
 
 | Method | Does |
 | --- | --- |
-| `Spawn(owner)` | A new entity owned by `owner`, a player's identity or `world.HostIdentity`. |
-| `SpawnChild(parent)` | A new entity under `parent`, with the parent's owner, destroyed with it. |
-| `Destroy(e)` | Destroys `e`, everything under it, and every row they had. |
-| `OwnedBy(id)`, `Children(e)` | The entities an identity owns, or an entity's children, in the order they were spawned. |
-| `Alive(e)`, `Owner(e)`, `Parent(e)` | What the world knows of `e`. |
+| `Spawn(owner)` | Creates a new root entity owned by `owner` (a player identity or `world.HostIdentity`). |
+| `SpawnChild(parent)` | Creates a child entity under `parent` with the same owner, destroyed with its parent. |
+| `Destroy(e)` | Immediately hides `e`, its descendants, and their rows, firing `reg.OnDestroy` depth-first. |
+| `OwnedBy(id)`, `Children(e)` | Iterates an identity's live entities or an entity's children in spawn order. |
+| `Alive(e)`, `Owner(e)`, `Parent(e)` | Queries entity liveness, owner, and parent. |
 
-An entity ID is never reused inside a tick: a destroyed entity's slot is freed when the tick
-commits, with a new generation.
+Entity generations are monotonic and **never restart across resets**, so stale
+client or external entity IDs can never alias a newly spawned entity.
 
-### Visibility
+### Visibility and replication
 
-A component table or a singleton is `Private` unless it says otherwise: its rows never leave the
-server. `Public` rows go to every client that can see the entity, and `Owner` rows only to the
-identity that owns the entity. `SyncEvery(n)` sends a table at most every `n` ticks, latest value
-wins, and `Write.Urgent` marks the rows that must not wait.
+A `Table[T]` or `Var[T]` is `world.Private` unless declared otherwise:
 
-### What a type may hold
+- `world.Private`: never leaves the server; pays zero per-tick diffing cost.
+- `world.Public`: replicated to every client whose interest filter includes the entity (or every client for a `Var[T]`).
+- `world.Owner` (tables only): replicated only to the identity that owns the entity.
 
-State and message types are **value-closed**: no slices, maps, pointers, interfaces, channels or
-funcs at any depth, and no unexported fields. A list is a `world.List[T]` and a lookup table a
-`world.Map[K, V]`. Copying a value then copies everything it means, which is what makes a
-rollback, a snapshot and the second world of a test plain copies.
+For `Table[T]` and `Var[T]` without slices or maps, writes use dirty flags. For
+replicated stores that contain slices or maps, commit compares encoded wire bytes
+against the previous snapshot so in-place mutations to a slice or map never drift
+silently from clients.
 
-## Systems
+### Allowed wire types
 
-A system is a struct whose fields are **handles**, and a `Run(world.Tick)` method. The world
-binds the handles once, when it is built. They are the system's whole access to the world, and
-they declare what it reads and writes.
+Registered store and message types support standard Go value types **and native Go
+collections**:
 
-```go
-type ScoreSystem struct {
-	Commands world.Cmds[Collect]
-	Entities world.Entities
-	Scores   world.Write[Score]
-	Scored   world.Emit[Scored]
-}
+- **Allowed:** `bool`, integers, floats, `string`, fixed arrays, structs with exported fields,
+  `world.Entity`, `fixed.Fixed`, slices `[]T`, and maps `map[K]V` where `K` is an integer,
+  `string`, `world.Entity`, or `fixed.Fixed`.
+- **Forbidden:** pointers, interfaces, channels, funcs, and unexported struct fields.
 
-func (s ScoreSystem) Run(t world.Tick) { /* ... */ }
-```
+Generated decoders always allocate non-nil maps when absent on the wire, preventing
+nil-map write panics after snapshot restore.
 
-| Handle | Gives |
+### Reading and writing stores
+
+- **`Table[T]`:** `Get(e)`, `Has(e)`, `Set(e, v)`, `Update(e, func(*T))`, `Mut(e)`, `Delete(e)`, `Len()`, `All()`, `Of(parent)`, `FirstOwnedBy(owner)`, `Removed()`.
+- **`Var[T]`:** `Get()`, `Set(v)`, `Update(func(*T))`, `Mut()`.
+- **`Timers[T]`:** `After(ctx, delayTicks, msg)` schedules `msg` (delay 0 counts as 1 tick); `Fire(ctx)` iterates and removes due payloads in `(FireTick, Seq)` order.
+
+Reads work at any time (including in tests outside a tick). Writes panic if called
+outside a tick, `w.Do`, or restore hook.
+
+## Tick context and phases
+
+`Update(ctx *world.Context)` runs sequentially with explicit Go control flow:
+
+| Member | Purpose |
 | --- | --- |
-| `Read[T]`, `Write[T]` | Read rows with `Get`, `Has`, `All`, `Of`, `FirstOwnedBy` and `Len`. Write with `Set`, `Update`, `Mut`, `Delete` and `Urgent`. |
-| `ReadSingleton[T]`, `WriteSingleton[T]` | A singleton: `Get`; and `Set`, `Mut`. |
-| `Entities` | Spawning, destroying and walking entities. |
-| `Cmds[T]` | The tick's commands of type `T`. |
-| `Emit[T]` | Sending events. |
-| `Send[T]`, `Recv[T]` | Sending and receiving a signal. |
-| `Push[T]`, `Drain[T]` | Adding to a queue, and taking from it. |
-| `Post[T]` | Posting a message to another shard. |
-| `Removed[T]` | The rows of a table deleted so far this tick. |
-| `Res[R]` | A derived resource: a cache built from state, which is not state. |
-| `Reset` | Ending the run when the tick commits. |
-| `Log` | Logging, with the system's name and the tick number on every record. |
+| `ctx.Tick` | Current `world.TickNum` (starts at 1 on tick 1) |
+| `ctx.Entities` | Entity spawn, destroy, ownership, and hierarchy operations |
+| `ctx.Log` | `*slog.Logger` tagged with tick number and active phase |
+| `ctx.SimTime()` | Fixed-step simulated time (`genesis + tick * interval`) |
+| `ctx.WallTime()` | Host wall clock captured at the tick boundary (for external deadlines) |
+| `ctx.Interval()`, `ctx.Ticks(d)`, `ctx.Plus(d)` | Tick interval and duration-to-tick helpers |
+| `ctx.Phase(name, fn)` | Wraps a step in a named phase for OpenTelemetry spans, `world.phase.duration` metrics, and panic attribution |
+| `ctx.Reset()` | Schedules a run reset at tick commit |
+| `ctx.RequestSnapshot()` | Triggers an immediate async snapshot on this tick |
+| `ctx.ForEachPlayerCommand(fn)` | Pre-pass over player commands (for roster gating or presence); never touches Host/Shard inputs and does not mark commands handled |
 
-`world.Tick` is the tick being run: its `Number`, its simulated `Time()`, and `Plus(d)`, the
-number of the tick a duration from now. A system reads no clock: `Time()` is the world's genesis
-plus one tick's duration per tick, the same in every run and every replay.
-
-To look up one component by player, use
-`entity, player, found := s.Players.FirstOwnedBy(cmd.Sender)`. It searches only
-that owner's live entities, including children, in spawn order. If several can
-match and you need all of them, iterate `s.Entities.OwnedBy(cmd.Sender)` and
-read each row with `s.Players.Get(entity)`.
-
-### Order
-
-Systems run one after another: by stage, then by module, then in manifest order. A write is
-visible at once to the systems after it. `world schedule` prints the order, what each system reads
-and writes, and the rest of its access:
-
-```text
-Tick systems (in the order they run)
-  #  STAGE  WAVE  SYSTEM            READS  WRITES      ALSO
-  0  -      0     game.ScoreSystem  -      game.Score  commands game.Collect; emits game.Scored; spawns or destroys entities
-```
-
-The **wave** groups adjacent systems whose access does not conflict: they read and write
-different things. It is an analysis of what could run side by side. The world runs every system
-one after another, whatever its wave.
-
-## Commands
-
-A command is declared with `Command[T]` and handled by exactly one system, through `Cmds[T]`.
-By default only players can send a command. Use `world.From(world.Shards)` to accept it
-from other shards instead. Build a sender with `world.ShardAddress(project, shard).Identity()`.
-To reply, use `addr, ok := sender.Address()` and check `ok` before posting to that address.
+Use `ctx.Phase` to instrument distinct stages of `Update` and pass computed values
+directly between feature methods:
 
 ```go
-s.Commands.Each(func(cmd world.Cmd[Collect]) error {
-	// cmd.Sender is the verified identity that sent it; cmd.Body is the command.
-	return nil
-})
-```
-
-`Each` runs every command in a **savepoint**. An error undoes everything the call did, writes,
-spawns, events and signals, and becomes the command's reply. An error from `world.Reject` or
-`world.Rejectf` is shown to the client; any other is reported to it as an internal error. A
-command the system never passes to its function is answered as unhandled, and a panic aborts the
-whole tick: its state, its tick number and its digest stay as they were.
-
-The host sends the reply in the frame of the tick that ran the command. A crash can roll back
-a tick even after the client received its reply. See
-[What a client is told](/world/journal#what-a-client-is-told).
-
-### Writing rows
-
-Inside `Each`, read a row with `Get`, edit the copy, and write it back with `Set`:
-
-```go
-score, ok := s.Scores.Get(e)
-if !ok {
-	return world.Reject("no score")
+func (g *Game) Update(ctx *world.Context) {
+	ctx.Phase("input", func() { g.stepInput(ctx) })
+	var contacts physics.StepContacts
+	ctx.Phase("physics", func() { contacts = g.Physics.Step(ctx) })
+	ctx.Phase("combat", func() { g.stepCombat(ctx, contacts) })
 }
-
-score.Points++
-s.Scores.Set(e, score)
 ```
 
-`Mut` returns a pointer into the table instead, valid until the system returns. Every savepoint
-saves a copy of each row the system has taken with `Mut` so far, because the system may still
-write through those pointers. One `Mut` per command therefore costs a batch of N commands on N
-different rows N×(N−1)/2 row copies, where `Get` and `Set` cost none. Keep `Mut` for loops that
-run no commands, such as a pass over `All()`.
+A mid-tick panic halts the world without committing the tick. See
+[Restarting and crash-loop protection](/world/snapshots#restarting) for how the
+server records `halt.json` and recovers safely.
 
-A row is reported as changed only when its value at the end of the tick differs from its value
-when the tick started.
+## Commands and inputs
 
-## Events and signals
+Split player commands from host and inter-shard inputs at registration time:
 
-An **event** goes to clients, and only if the tick commits. `Emit[T].Send` sends one. Who
-receives it is decided by its declaration:
+- **`world.NewCommand[T](reg, name, opts...)`** defaults to `world.From(world.Players)`.
+  Read with `for cmd := range cmds.All(ctx)`. Iterating a command through `All(ctx)`
+  marks it handled (`CodeOK`) unless you call `cmd.Reject(msg)` (client-visible
+  rejection, `CodeRejected`) or `cmd.Fail(err)` (logged server-side; client receives
+  a redacted `CodeInternal`). Any player command never visited by a typed `All(ctx)`
+  receives `CodeUnhandled`.
+- **`world.NewInput[T](reg, name, opts...)`** defaults to `world.From(world.Host)`
+  (or pass `world.From(world.Shards)` for inter-shard messages). Read with
+  `for in := range inputs.All(ctx)`. Inputs bypass `ForEachPlayerCommand` and never
+  emit `CodeUnhandled`.
 
-- `To(f)`: the sessions of the identity `f` returns.
-- `About(f)`: the sessions that can see the entity `f` returns.
-- neither: every session.
+Validate before mutating state: once `cmd.Reject` or `cmd.Fail` is called on a
+command, subsequent readers skip it, and there are no per-command savepoint rollbacks.
 
-A **signal** stays on the server, inside one tick: it is visible to the systems scheduled after
-the one that sent it, once that system has returned. A system receives it with `Recv[T]`, whose
-`All()` lists them in schedule order of the senders, then in the order each sent them. Reading
-consumes nothing: every receiver sees them all.
+```go
+for cmd := range g.Moves.All(ctx) {
+	if !g.canMove(cmd.Sender, cmd.Body) {
+		cmd.Reject("blocked")
+		continue
+	}
+	g.applyMove(ctx, cmd.Sender, cmd.Body)
+}
+```
 
-## Determinism
+## Ordered events
 
-Every machine that runs the same build of a game over the same ticks from the same state must
-compute the same next state. A system therefore takes nothing from outside the world:
+An `Event[T]` appends to one ordered tick event log, encoded eagerly at the call
+site so reusing buffers afterwards can never corrupt queued events. Addressing is
+chosen per emission:
 
-- no map iteration in map order, unless the keys are sorted first;
-- no wall clock: `Tick.Time()` is the simulated time;
-- no randomness from outside the world: a `world.RNG` held in state is saved, restored and
-  rolled back with it;
-- no goroutines, channels, I/O or environment.
+- `ev.Broadcast(ctx, payload)` sends to every connected session.
+- `ev.To(ctx, targetIdentity, payload)` sends to the sessions of `targetIdentity`.
+- `ev.About(ctx, entity, payload)` sends to every session whose interest filter sees `entity`.
 
-A journal replays on the architecture that recorded it, so package `math` and float-to-integer
-conversions need no special care.
+Events arrive at clients in exact emission order across all event types, only if
+the tick commits.
 
-`world vet --enforce` checks the game's packages against these rules, and a
-`//world:allow <rule> <reason>` comment allows one where a finding is known to be harmless.
-`worldtest.New` returns a `*worldtest.Harness`. It runs two copies of the world and fails the
-test if their outputs differ. Use `w.Tick()` to step both copies and `w.Schema()`,
-`w.Schedule()`, or `w.Owner(e)` to inspect them. All edits go through the harness.
-Use `worldtest.PushQueue(w, item)` to seed a queue and `worldtest.QueueItems[Job](w)` to
-read its contents. Save both copies with `cp := w.Checkpoint()` and restore them with
-`w.Restore(cp)`. Pending inputs stay queued across a restore.
+## Outboxes
+
+An `Outbox[T]` sends messages to other shards or external links in two classes:
+
+- **`outbox.SendLive(ctx, to, msg)`** is at-most-once. It is handed to the link
+  immediately on tick commit without triggering a snapshot and stays completely
+  isolated from durable `OutboxID` ordering. Use `SendLive` for heartbeats,
+  best-effort updates, or high-frequency cross-shard movement.
+- **`outbox.PostDurable(ctx, to, msg)`** is at-least-once. It stamps the message
+  with an epoch-scoped `OutboxID{Epoch, Tick, Seq}`, marks the tick as needing a
+  snapshot, and holds broker publication until that snapshot is fsynced on disk.
+  Confirmed IDs are removed by the host via `w.AckOutbox(ids...)`.
+
+## Testing with `worldtest`
+
+`worldtest.New(t, factory)` creates an in-memory world with a manual clock and
+reflective wire codecs (no `world.lock` or `world gen` required):
+
+- `w.Send(player, cmd)` queues a command and returns a `*worldtest.Pending`;
+  `w.SendAndTick(player, cmd)` queues it, ticks once, and returns the `world.Reply`.
+- `w.Do(fn)` mutates or inspects state directly inside a `*world.Context` outside
+  the tick loop.
+- `worldtest.Game[*game.Game](w)` returns the current game struct (re-fetch it after
+  `w.Restore()` because restore constructs a fresh game).
+- `worldtest.Events[T](w)`, `worldtest.Posted[T](w)`, `worldtest.Sent[T](w)`, and
+  `worldtest.Outbox[T](w)` inspect the last tick's outputs and pending durable outbox.
+- `w.Snapshot()`, `w.SnapshotHash()`, and `w.Restore()` exercise full snapshot
+  serialization and restore hooks.
+- `worldtest.FuzzRestore(t, factory, steps, step)` runs your scenario while taking
+  and restoring snapshots at multiple points to catch missing `OnRestore` logic or
+  accidental drift in ephemeral state.

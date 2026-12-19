@@ -1,175 +1,133 @@
+// Package session implements Slim v4's WebSocket session server, authentication, player roster,
+// input cursors, and Go WebSocket client.
 package session
 
 import (
-	"errors"
 	"fmt"
 
-	"connectrpc.com/connect"
-
-	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
-	"github.com/argus-labs/world-engine/world/sync"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
 )
 
-// StreamEnd is what the end of a session's stream means for a client that wants its session back:
-// the table under "How a stream ends" in FRAME.md. The C# client's StreamEnd is the same table.
-//
-// The ends of an established session that the shard chooses, each said in a goodbye
-// ([EndOfGoodbye]), and then ended with its status ([EndOf]). What the
-// client does: after EndSuperseded it fails the commands that wait and comes back only when its
-// user asks; after EndFailed it keeps them and does not come back by itself; after
-// EndUnavailable it keeps them and may come back at once.
-//
-//	cause (session.go)   goodbye reason        status               end
-//	errSuperseded        REPLACED              aborted              EndSuperseded
-//	errFlooded           FLOODED               resource exhausted   EndFailed
-//	errOversized         FLOODED               resource exhausted   EndFailed
-//	errLagged            LAGGED                unavailable          EndUnavailable
-//	errClosing           STOPPING              unavailable          EndUnavailable
-//	                     UNSPECIFIED, unknown  any                  EndFailed
-//
-// errClientGone, the client's own end of the stream or of its connection, is said to nobody.
+// WebSocket application close codes (RFC 6455 private range 4000-4999) mapped 1-to-1 onto [StreamEnd].
+const (
+	CloseReplaced       = 4001 // Goodbye(REPLACED) -> EndSuperseded (terminal)
+	CloseFlooded        = 4002 // Goodbye(FLOODED) -> EndFailed (terminal)
+	CloseUnauthorized   = 4003 // Hello(UNAUTHORIZED) -> EndUnauthorized (refresh token & retry)
+	CloseUpdateRequired = 4004 // Hello(UPDATE_REQUIRED) -> EndUpdateRequired (terminal, never retry)
+	CloseLagged         = 4005 // Goodbye(LAGGED) -> EndUnavailable (auto-reconnect)
+	CloseStopping       = 4006 // Goodbye(STOPPING) -> EndUnavailable (auto-reconnect)
+	CloseServerOlder    = 4007 // Hello(SERVER_OLDER) -> EndUnavailable (retry)
+	CloseRejected       = 4008 // Hello(REJECTED) -> EndFailed (terminal)
+)
+
+// StreamEnd classifies why a session ended for client recovery logic.
 type StreamEnd uint8
 
-// The ends of a stream.
 const (
-	// EndClosed is a stream that ended without the shard saying why: the network failed, a
-	// deadline passed, or the client closed it. A new stream may be opened.
-	EndClosed StreamEnd = iota + 1
-	// EndUnavailable is a stream the shard ended and that may be opened again at once: the client
-	// fell behind, the shard's journal did, or the shard is stopping ("unavailable").
+	// EndNone indicates the session has not ended.
+	EndNone StreamEnd = iota
+	// EndClosed indicates an unexpected socket/network close. Client may auto-reconnect.
+	EndClosed
+	// EndUnavailable indicates a transient server end (LAGGED, STOPPING, SERVER_OLDER). Auto-reconnect.
 	EndUnavailable
-	// EndSuperseded is a stream the shard ended because a newer session of the same identity
-	// replaced it ("aborted"). The client must not open a new stream by itself for this reason:
-	// two instances that both did would replace each other for ever.
+	// EndSuperseded indicates a newer session of the same identity replaced this one. Do not auto-reconnect.
 	EndSuperseded
-	// EndFailed is a stream the shard refused, or ended, for a reason the same call would meet
-	// again: a caller it cannot name, a client of another protocol epoch, a request that is not
-	// one, more commands than it takes. A new stream needs something to have changed first: the
-	// credentials, the client's version, the client's code.
+	// EndUnauthorized indicates an invalid or expired token. Refresh credentials and retry.
+	EndUnauthorized
+	// EndUpdateRequired indicates the client schema is too old for the server. Terminal; never retry.
+	EndUpdateRequired
+	// EndFailed indicates a permanent protocol or policy refusal (FLOODED, REJECTED). Terminal.
 	EndFailed
+	// EndTimedOut indicates a handshake or command reply deadline expired.
+	EndTimedOut
 )
 
-// String names the end as the C# client does.
+// String returns a human-readable name for e.
 func (e StreamEnd) String() string {
 	switch e {
+	case EndNone:
+		return "none"
 	case EndClosed:
 		return "closed"
 	case EndUnavailable:
 		return "unavailable"
 	case EndSuperseded:
 		return "superseded"
+	case EndUnauthorized:
+		return "unauthorized"
+	case EndUpdateRequired:
+		return "update_required"
 	case EndFailed:
 		return "failed"
+	case EndTimedOut:
+		return "timed_out"
 	default:
-		return "none"
+		return fmt.Sprintf("unknown(%d)", e)
 	}
 }
 
-// MayReconnect reports whether a client may open a new stream by itself after one that ended this
-// way. It may not after a stream a newer session replaced, which comes back only when its user
-// asks, and not after one the shard refused, which would be refused again.
+// MayReconnect reports whether a client may automatically open a new session with the same credentials.
 func (e StreamEnd) MayReconnect() bool {
 	return e == EndClosed || e == EndUnavailable
 }
 
-// GoodbyeError is the end of a session the shard said goodbye to: what [ClientSession.Receive]
-// returns once the stream has ended after a goodbye. The goodbye is why the session ended,
-// whatever the stream then ended with: [EndOf] reads the reason and nothing else of the error.
-type GoodbyeError struct {
-	// Reason is the shard's reason, and Message its words for it, for a log.
-	Reason  worldv2.GoodbyeReason
-	Message string
-	// Err is what the stream ended with after the goodbye: the status of the RPC as a Connect
-	// error, or whatever the transport made of a stream that broke first. It says nothing about
-	// why the session ended.
-	Err error
-}
-
-func (e *GoodbyeError) Error() string {
-	return fmt.Sprintf("the shard ended the session (%s): %s", goodbyeName(e.Reason), e.Message)
-}
-
-// Unwrap returns what the stream ended with, so that the status is still there to be read.
-func (e *GoodbyeError) Unwrap() error {
-	return e.Err
-}
-
-// End is what the goodbye means for a client that wants its session back: see [EndOfGoodbye].
-func (e *GoodbyeError) End() StreamEnd {
-	return EndOfGoodbye(e.Reason)
-}
-
-// goodbyeName names a reason for a log: "replaced", or the number of one this build does not know.
-func goodbyeName(reason worldv2.GoodbyeReason) string {
-	switch reason {
-	case worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
-		return "replaced"
-	case worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED:
-		return "flooded"
-	case worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED:
-		return "lagged"
-	case worldv2.GoodbyeReason_GOODBYE_REASON_STALLED:
-		return "stalled"
-	case worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
-		return "stopping"
-	case worldv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED:
-		return "no reason given"
-	default:
-		return fmt.Sprintf("reason %d", int32(reason))
-	}
-}
-
-// EndOfGoodbye says what a goodbye with the reason means for a client that wants its session
-// back: the table under "How a stream ends" in FRAME.md. A reason this build does not know is
-// [EndFailed]: the client does not come back by itself.
-func EndOfGoodbye(reason worldv2.GoodbyeReason) StreamEnd {
-	switch reason {
-	case worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
+// EndOfCloseCode maps an RFC 6455 close code onto [StreamEnd].
+func EndOfCloseCode(code int) StreamEnd {
+	switch code {
+	case CloseReplaced:
 		return EndSuperseded
-	case worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED,
-		worldv2.GoodbyeReason_GOODBYE_REASON_STALLED,
-		worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
+	case CloseFlooded, CloseRejected:
+		return EndFailed
+	case CloseUnauthorized:
+		return EndUnauthorized
+	case CloseUpdateRequired:
+		return EndUpdateRequired
+	case CloseLagged, CloseStopping, CloseServerOlder, 1001:
 		return EndUnavailable
-	case worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED, worldv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED:
-		return EndFailed
 	default:
-		// A reason that was added after this build. It is either safe for a client to read as
-		// one after which it stays away, or it is not sent to a client that does not say it
-		// knows it.
-		return EndFailed
-	}
-}
-
-// EndOf says what err means for a client that wants its session back. err is the error a
-// session's stream ended with, from [Client.Open] or [ClientSession.Receive], or the error
-// [sync.Mirror.Apply] returned for the shard's hello: a stream whose hello refused the session
-// ends with a bare [io.EOF] afterwards, which says nothing, so a client that applies its stream to
-// a mirror asks about the mirror's error when there is one.
-//
-// A stream the shard said goodbye on ended for the goodbye's reason, whatever came after it: the
-// status the shard ended the stream with, or a reset that got to the client first.
-func EndOf(err error) StreamEnd {
-	if errors.Is(err, sync.ErrRefused) {
-		return EndFailed
-	}
-
-	if goodbye, ok := errors.AsType[*GoodbyeError](err); ok {
-		return goodbye.End()
-	}
-
-	//nolint:exhaustive // every code that is not named is the default's
-	switch connect.CodeOf(err) {
-	case connect.CodeAborted:
-		return EndSuperseded
-	case connect.CodeUnavailable:
-		return EndUnavailable
-	case connect.CodeUnauthenticated, connect.CodePermissionDenied, connect.CodeResourceExhausted,
-		connect.CodeInvalidArgument, connect.CodeFailedPrecondition, connect.CodeNotFound,
-		connect.CodeUnimplemented:
-		return EndFailed
-	default:
-		// A deadline, a cancellation, a connection that broke, the stream's plain end: nothing a
-		// new stream may not cure.
 		return EndClosed
 	}
+}
+
+// EndOfGoodbye maps a [worldsync.GoodbyeReason] onto [StreamEnd].
+func EndOfGoodbye(reason worldsync.GoodbyeReason) StreamEnd {
+	switch reason {
+	case worldsync.GoodbyeReplaced:
+		return EndSuperseded
+	case worldsync.GoodbyeLagged, worldsync.GoodbyeStopping:
+		return EndUnavailable
+	case worldsync.GoodbyeFlooded:
+		return EndFailed
+	default:
+		return EndFailed
+	}
+}
+
+// EndOfHelloStatus maps a non-OK [worldsync.HelloStatus] onto [StreamEnd] and its WS close code.
+func EndOfHelloStatus(status worldsync.HelloStatus) (StreamEnd, int) {
+	switch status {
+	case worldsync.HelloOK:
+		return EndNone, 0
+	case worldsync.HelloUpdateRequired:
+		return EndUpdateRequired, CloseUpdateRequired
+	case worldsync.HelloUnauthorized:
+		return EndUnauthorized, CloseUnauthorized
+	case worldsync.HelloServerOlder:
+		return EndUnavailable, CloseServerOlder
+	case worldsync.HelloRejected:
+		return EndFailed, CloseRejected
+	default:
+		return EndFailed, CloseRejected
+	}
+}
+
+// CloseError reports a structured session end returned by [Client].
+type CloseError struct {
+	End     StreamEnd
+	Code    int
+	Message string
+}
+
+func (e *CloseError) Error() string {
+	return fmt.Sprintf("session closed (%s, code %d): %s", e.End, e.Code, e.Message)
 }

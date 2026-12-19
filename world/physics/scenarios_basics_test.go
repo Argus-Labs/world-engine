@@ -16,18 +16,18 @@ import (
 func TestDefaults(t *testing.T) {
 	t.Parallel()
 
-	var constructed, literal world.Entity
+	var constructed, literal world.ID
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
 		constructed = h.spawn("constructed", -6, 20, body(physics.BodyTypeDynamic, circle(0.5)))
-		literal = h.spawn("struct-literal", 0, 20, physics.PhysicsBody2D{
+		literal = h.spawn("struct-literal", 0, 20, physics.Body2D{
 			BodyType: physics.BodyTypeDynamic,
-			Shapes:   world.ListOf(circle(0.5)),
+			Shapes:   []physics.ColliderShape{circle(0.5)},
 		})
 	}))
 
 	// Constructor defaults.
-	pb := physics.NewPhysicsBody2D(physics.BodyTypeDynamic, circle(1))
+	pb := physics.NewBody2D(physics.BodyTypeDynamic, circle(1))
 	assert.True(t, pb.Active)
 	assert.True(t, pb.Awake)
 	assert.True(t, pb.SleepingAllowed)
@@ -36,17 +36,17 @@ func TestDefaults(t *testing.T) {
 	assert.False(t, pb.FixedRotation)
 	assert.Zero(t, pb.LinearDamping)
 	assert.Zero(t, pb.AngularDamping)
-	assert.Equal(t, 1, pb.Shapes.Len())
+	assert.Len(t, pb.Shapes, 1)
 
 	for _, kind := range []physics.BodyType{
 		physics.BodyTypeStatic, physics.BodyTypeDynamic,
 		physics.BodyTypeKinematic, physics.BodyTypeManual,
 	} {
-		assert.Equal(t, kind, physics.NewPhysicsBody2D(kind, circle(1)).BodyType)
+		assert.Equal(t, kind, physics.NewBody2D(kind, circle(1)).BodyType)
 	}
 
 	// Zero-value trap.
-	var zero physics.PhysicsBody2D
+	var zero physics.Body2D
 	assert.False(t, zero.Active)
 	assert.False(t, zero.Awake)
 	assert.False(t, zero.SleepingAllowed)
@@ -63,7 +63,7 @@ func TestDefaults(t *testing.T) {
 	assert.InDelta(t, 20.0, h.pos(literal).Y, 1e-9)
 	assert.InDelta(t, 0.0, h.vel(literal).Y, 1e-9)
 
-	// An entity the module refuses stays put as well. The literal is not one: it has a body, and
+	// An entity the space refuses stays put as well. The literal is not one: it has a body, and
 	// the body is inactive.
 	hasBody, rejected := scenarioBodyState(h, literal)
 	assert.True(t, hasBody)
@@ -73,11 +73,11 @@ func TestDefaults(t *testing.T) {
 func checkDefaultsValidation(t *testing.T) {
 	t.Helper()
 
-	valid := physics.NewPhysicsBody2D(physics.BodyTypeDynamic, circle(1))
+	valid := physics.NewBody2D(physics.BodyTypeDynamic, circle(1))
 	require.NoError(t, valid.Validate())
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic).Validate())
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyType(0), circle(1)).Validate())
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyType(99), circle(1)).Validate())
+	require.Error(t, physics.NewBody2D(physics.BodyTypeDynamic).Validate())
+	require.Error(t, physics.NewBody2D(physics.BodyType(0), circle(1)).Validate())
+	require.Error(t, physics.NewBody2D(physics.BodyType(99), circle(1)).Validate())
 
 	nanG := valid
 	nanG.GravityScale = math.NaN()
@@ -95,14 +95,14 @@ func checkDefaultsValidation(t *testing.T) {
 	negAng.AngularDamping = -60.0
 	require.Error(t, negAng.Validate())
 
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic, physics.ColliderShape{}).Validate())
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic,
+	require.Error(t, physics.NewBody2D(physics.BodyTypeDynamic, physics.ColliderShape{}).Validate())
+	require.Error(t, physics.NewBody2D(physics.BodyTypeDynamic,
 		physics.ColliderShape{ShapeType: physics.ShapeType(99), Radius: 1}).Validate())
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic, circle(math.NaN())).Validate())
+	require.Error(t, physics.NewBody2D(physics.BodyTypeDynamic, circle(math.NaN())).Validate())
 
 	nanOff := circle(1)
 	nanOff.LocalOffset = vec(math.NaN(), 0)
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic, nanOff).Validate())
+	require.Error(t, physics.NewBody2D(physics.BodyTypeDynamic, nanOff).Validate())
 
 	require.NoError(t, physics.Transform2D{Position: vec(1, 2), Rotation: 0.5}.Validate())
 	require.Error(t, physics.Transform2D{Position: vec(math.NaN(), 0)}.Validate())
@@ -114,11 +114,11 @@ func checkDefaultsValidation(t *testing.T) {
 
 	mixed := circle(1)
 	mixed.HalfExtents = vec(5, 5)
-	require.NoError(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic, mixed).Validate())
+	require.NoError(t, physics.NewBody2D(physics.BodyTypeDynamic, mixed).Validate())
 }
 
-// checkDefaultsStricterValidation pins what Validate refuses in the module and the plugin let
-// through. Validate is the module's only guard: whatever passes it is handed to Box2D, which
+// checkDefaultsStricterValidation pins what Validate refuses in the space and the plugin let
+// through. Validate is the space's only guard: whatever passes it is handed to Box2D, which
 // asserts on these and has its asserts compiled out. Each case changes one field of a shape that
 // validates.
 func checkDefaultsStricterValidation(t *testing.T) {
@@ -159,7 +159,7 @@ func checkDefaultsStricterValidation(t *testing.T) {
 	}
 	for _, c := range rejected {
 		require.Error(t, c.shape.Validate(), c.name)
-		require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic, c.shape).Validate(), c.name)
+		require.Error(t, physics.NewBody2D(physics.BodyTypeDynamic, c.shape).Validate(), c.name)
 	}
 
 	// A position is bounded like a point of a shape; the bound itself is allowed.
@@ -177,9 +177,9 @@ func TestShapes(t *testing.T) {
 	const dropY = 8.0
 
 	var (
-		floor, ball, crate, wedge, pill          world.Entity
-		chainRail, chainBall, edgeRail, edgeBall world.Entity
-		loop, loopBall, capRail, capRailBall     world.Entity
+		floor, ball, crate, wedge, pill          world.ID
+		chainRail, chainBall, edgeRail, edgeBall world.ID
+		loop, loopBall, capRail, capRailBall     world.ID
 	)
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
@@ -213,7 +213,7 @@ func TestShapes(t *testing.T) {
 	h.tickN(4)
 
 	present := []struct {
-		id                     world.Entity
+		id                     world.ID
 		name                   string
 		minX, minY, maxX, maxY float64
 	}{
@@ -235,7 +235,7 @@ func TestShapes(t *testing.T) {
 	h.tickN(167)
 
 	rest := []struct {
-		id           world.Entity
+		id           world.ID
 		name         string
 		wantY, wantX float64
 	}{
@@ -258,7 +258,7 @@ func TestShapes(t *testing.T) {
 	assert.Greater(t, h.pos(loopBall).Y, 0.9, "chain loop keeps ball inside")
 
 	statics := []struct {
-		id           world.Entity
+		id           world.ID
 		name         string
 		wantX, wantY float64
 	}{
@@ -295,9 +295,9 @@ func TestBodyTypes(t *testing.T) {
 	)
 
 	var (
-		staticBox, dynamicBox, kinematic, pusher, pushed world.Entity
-		manualPose, sweeper, sweepBall, dozer, sleeper   world.Entity
-		wall, ghost                                      world.Entity
+		staticBox, dynamicBox, kinematic, pusher, pushed world.ID
+		manualPose, sweeper, sweepBall, dozer, sleeper   world.ID
+		wall, ghost                                      world.ID
 	)
 
 	h := newWorld(t, withInit(func(h *worldHelper) {
@@ -397,14 +397,14 @@ func TestFlags(t *testing.T) {
 	)
 
 	var (
-		inactive, asleep, forcedAwake, teleSleep       world.Entity
-		gravity0, gravity1, gravity2, gravityUp        world.Entity
-		staticWall, staticShot, bulletWall, bullet     world.Entity
-		plainWall, notBullet, spinLocked, spinFree     world.Entity
-		damped, undamped, spinDamped, spinKeeps, speed world.Entity
+		inactive, asleep, forcedAwake, teleSleep       world.ID
+		gravity0, gravity1, gravity2, gravityUp        world.ID
+		staticWall, staticShot, bulletWall, bullet     world.ID
+		plainWall, notBullet, spinLocked, spinFree     world.ID
+		damped, undamped, spinDamped, spinKeeps, speed world.ID
 	)
 
-	thinWall := func(kind physics.BodyType) physics.PhysicsBody2D {
+	thinWall := func(kind physics.BodyType) physics.Body2D {
 		pb := body(kind, box(0.02, 1))
 		pb.GravityScale = 0
 		pb.SleepingAllowed = false
@@ -510,20 +510,20 @@ func TestFlags(t *testing.T) {
 
 	// Tick 60: enable inactive and wake asleep.
 	h.tickN(20)
-	h.editBody(inactive, func(pb *physics.PhysicsBody2D) { pb.Active = true })
-	h.editBody(asleep, func(pb *physics.PhysicsBody2D) { pb.Awake = true })
+	h.editBody(inactive, func(pb *physics.Body2D) { pb.Active = true })
+	h.editBody(asleep, func(pb *physics.Body2D) { pb.Awake = true })
 
 	// Tick 62: teleport + same-tick explicit Awake=false must stay asleep.
 	h.tickN(2)
 	h.setPos(teleSleep, -29, 18)
-	h.editBody(teleSleep, func(pb *physics.PhysicsBody2D) { pb.Awake = false })
+	h.editBody(teleSleep, func(pb *physics.Body2D) { pb.Awake = false })
 
 	// Tick 102: verify stayed asleep, then re-wake.
 	h.tickN(40)
 	assert.InDelta(t, -29.0, h.pos(teleSleep).X, 1e-9)
 	assert.InDelta(t, 18.0, h.pos(teleSleep).Y, 1e-9)
 	assert.False(t, h.body(teleSleep).Awake, "awake mirror preserves explicit sleep")
-	h.editBody(teleSleep, func(pb *physics.PhysicsBody2D) { pb.Awake = true })
+	h.editBody(teleSleep, func(pb *physics.Body2D) { pb.Awake = true })
 
 	// Tick 120: flipped flags fell, FixedRotation and damping checks.
 	h.tickN(18)
@@ -550,7 +550,7 @@ func TestFlags(t *testing.T) {
 	// Tick 200: final resting positions.
 	h.tickN(58)
 
-	for _, id := range []world.Entity{inactive, asleep, forcedAwake, gravity1} {
+	for _, id := range []world.ID{inactive, asleep, forcedAwake, gravity1} {
 		assert.InDelta(t, 0.5, h.pos(id).Y, 0.15, "body %s rests on floor", h.label(id))
 	}
 

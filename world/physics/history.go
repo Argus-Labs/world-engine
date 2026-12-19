@@ -7,10 +7,9 @@ import (
 	"github.com/argus-labs/world-engine/world"
 )
 
-// CircleHistory holds the last 32 ticks of one circular trigger or actor.
-// Register it as a private component so each entity generation, checkpoint and
-// journal owns its samples. Reset the component on a discontinuity such as
-// changing levels. Using this type doesn't require installing the physics module.
+// CircleHistory holds the last 32 ticks of one circular trigger or actor, for lag compensation.
+// Keep it in a private table or var so that a snapshot keeps its samples. Reset it on a
+// discontinuity such as changing levels. Using this type doesn't require a Space.
 type CircleHistory struct {
 	Samples [32]CirclePose
 }
@@ -24,29 +23,32 @@ type CirclePose struct {
 
 // Record replaces the sample for this tick. A missing or invalid circle
 // leaves a gap rather than extending a previous location through the tick.
-func (h *CircleHistory) Record(t world.Tick, center Vec2, radius float64) bool {
-	index := t.Number % world.TickNum(len(h.Samples))
+func (h *CircleHistory) Record(tick world.TickNum, center Vec2, radius float64) bool {
+	index := tick % world.TickNum(len(h.Samples))
 	if !validCircle(center, radius) || radius == 0 {
 		h.Samples[index] = CirclePose{}
 		return false
 	}
 
-	h.Samples[index] = CirclePose{Tick: t.Number, Center: center, Radius: radius}
+	h.Samples[index] = CirclePose{Tick: tick, Center: center, Radius: radius}
 
 	return true
 }
 
 // At returns the exact pose a viewer reports seeing if it is within the
-// server's rewind allowance. It never rounds up the allowance, clamps a stale
-// request into range, interpolates across a gap, or mutates live physics.
-func (h *CircleHistory) At(now world.Tick, viewed world.TickNum, allowance time.Duration) (CirclePose, bool) {
-	if allowance < 0 || viewed > now.Number {
+// server's rewind allowance, at a tick interval of interval (ctx.Interval()). It never rounds
+// up the allowance, clamps a stale request into range, interpolates across a gap, or mutates
+// live physics.
+func (h *CircleHistory) At(
+	now world.TickNum, interval time.Duration, viewed world.TickNum, allowance time.Duration,
+) (CirclePose, bool) {
+	if allowance < 0 || interval <= 0 || viewed > now {
 		return CirclePose{}, false
 	}
 
-	age := now.Number - viewed
-	//nolint:gosec // allowance is non-negative and Duration is positive.
-	if age >= world.TickNum(len(h.Samples)) || age > world.TickNum(allowance/now.Duration()) {
+	age := now - viewed
+	//nolint:gosec // allowance is non-negative and interval is positive.
+	if age >= world.TickNum(len(h.Samples)) || age > world.TickNum(allowance/interval) {
 		return CirclePose{}, false
 	}
 

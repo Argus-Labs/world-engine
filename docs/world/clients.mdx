@@ -6,7 +6,7 @@ description: The clients that speak to a World shard, and the state of each.
 A client opens a **session** on a shard: one stream that carries the shard's state, then a frame
 for every tick that changes something the client may see, with the tick's events and the replies
 to the client's commands. The protocol is the `SessionService` of
-`proto/worldengine/world/v2`. `world/wire/FRAME.md` in the repository says what a client
+`proto/worldengine/world/v3`. `world/wire/FRAME.md` in the repository says what a client
 does with each message.
 
 | Client | Status |
@@ -77,7 +77,7 @@ url = "https://api.argus.dev"
 Both `world dev` and `world start` use the project’s `organization/project` as
 the expected game ID. Explicit `WORLD_AUTH_MODE`, `WORLD_ARGUS_AUTH_URL` and
 `WORLD_ARGUS_AUTH_GAME_ID` values take precedence in `world dev`. A standalone
-binary reads [server environment settings](/world/journal#running-a-shard).
+binary reads [server environment settings](/world/snapshots#running-a-shard).
 The server fetches the signing keys at startup from `/auth/jwks` under the service root.
 
 When supplying headers directly, pass the game token without a `Bearer ` prefix.
@@ -104,7 +104,7 @@ If the same file imports Go's standard `sync` package, alias the World package a
 - `sync.NewMirror(catalog)` applies each message `ClientSession.Receive` returns, and its
   `Hello` writes the hello for `Open`. The catalog binds the game's types to its lock, as the
   templates' `TestLockMatchesTheGame` does. Create a world with
-  `w, err := world.New(game.Definition())`. After checking the error, call
+  `w, err := world.NewDefinition(game.Definition())`. After checking the error, call
   `catalog, err := game.WireCatalog(w.Schema())`.
 
 Lookups such as `entry, ok := catalog.ByName("game.Score")` return a value. Check `ok`
@@ -153,7 +153,7 @@ world gen --check --csharp ../my-game-unity/Assets/Shards
 
 A directory works for a project with several shards. Each schema needs a distinct
 output name. For custom names, generate one schema at a time with an explicit package
-and `--csharp-namespace`. Regenerate after changing `world.toml` or your modules.
+and `--csharp-namespace`. Regenerate after changing `world.toml` or your registered types.
 
 The generated bindings include the logical shard ID, the game ID and, for Argus
 projects, the public auth service URL. The game chooses the server address at runtime.
@@ -355,7 +355,7 @@ A command that fails this check uses no sequence number. Malformed incoming
 payloads close the session without publishing a partial frame.
 
 - `connect` resolves after the full baseline arrives. It uses the page origin by
-  default. Proxy `/worldengine.world.v2.SessionService/` to your shard without
+  default. Proxy `/worldengine.world.v3.SessionService/` to your shard without
   buffering the streaming response. See `examples/tools/dev.ts`. To use a
   different origin, pass `baseUrl` and configure CORS on your gateway.
 - Pass a game token as a string or supply a function for long sessions, such as
@@ -401,7 +401,7 @@ payloads close the session without publishing a partial frame.
   survives a disconnect through the [session roster](/world/systems#session-roster).
 
 The published `@argus-labs/sdk` speaks the earlier Cardinal v1 protocol.
-The browser preview uses World v2 with Connect Subscribe and Send.
+The browser preview uses World v3 with Connect Subscribe and Send.
 
 ### Bind Three.js objects to entities
 
@@ -704,36 +704,19 @@ steps. In TypeScript, `advance` accepts `undefined` input for this case.
   `Discard()` skips through the last issued step on a local discontinuity.
   Neither withdraws commands already sent. Use a new stream for a new avatar.
 
-### Order events across types
+### Event ordering
 
-World batches events of the same type. If two types must play in a particular
-order, assign an ordinal on the server when emitting each event. Feed the
-ordinal and your own presentation value to `Ordered` inside each typed
-handler. For example, with two events that carry `Order` and `Text`:
-
-```csharp
-var feed = shard.Session.Ordered<string>((text, bytes) => Show(text));
-shard.Game.Scored += e => feed.Enqueue(e.Order, e.Text);
-shard.Game.Finished += e => feed.Enqueue(e.Order, e.Text);
-```
-
-```ts
-const feed = game.ordered<string>((text) => show(text));
-game.events.Scored(e => feed.enqueue(e.Order, e.Text));
-game.events.Finished(e => feed.enqueue(e.Order, e.Text));
-```
-
-Each feed delivers after a full frame, including deletes and replies. It
-accepts gaps, keeps arrival order for ties and discards reset frames. The
-second callback argument measures the original payload in bytes. Call
-`Dispose()` or `dispose()` to stop the feed. Use ordinary event handlers
-when the entity must still exist during delivery.
+In `world/v3`, `TickFrame.events` is a single ordered stream across all event
+types. Handlers run in the exact order the server emitted each event during the
+tick, so events of different types (for example `Pickup` followed by `Finish`)
+play in emission order with ordinary typed handlers—no manual ordinal or
+reordering buffer is needed.
 
 ### Choose visibility and update frequency
 
 For a match with one avatar per player, set `server.Options.Interest` to
-`sync.Nearby`. Pass the radius in game units and the position of a component.
-The first owned root with that component, in spawn order, is the center.
+`sync.Nearby`. Pass the radius in game units and the position of a table row.
+The first owned root with that row, in spawn order, is the center.
 A viewer without a center sees no public entities. Use a custom
 `sync.Interest` if your game needs spectator cameras or several centers.
 Owner rows and events with an explicit recipient always follow the identity.
@@ -748,12 +731,11 @@ opts.Interest = func(w *world.World) sync.Interest {
 }
 ```
 
-Only select a public component that may arrive after an event or command
-reply. It must be sent every tick by default. A component already configured
-with `SyncEvery` cannot use this budget. The limit covers the selected
-component's remote update batch including its keys and headers. It leaves
-owner updates, initial values, urgent rows, removals, other data and the
-frame envelope outside that budget. One oversized row can travel alone.
+Only select a public table whose remote updates may arrive after an event or
+command reply. The limit covers the selected table's remote update batch
+including its keys and headers. It leaves owner updates, initial values,
+removals, other tables, vars and the frame envelope outside that budget. One
+oversized row can travel alone.
 
 Pass a pure `func(viewer world.Identity, root world.Entity) uint8` instead
 of nil for priority. The value is a head start in ticks. Older updates catch
@@ -763,15 +745,19 @@ baselines invalidate obsolete work.
 
 ### Apply a batch on the server
 
-Store a `session.InputCursor` on the player in an owner-only component.
-Send the sequence of the first input and a `world.List` of consecutive
-steps. In the command's `session.PlayerCmds.Each` handler, apply the batch
-with the current tick, the cursor, the catch-up window and the game's step:
+Store a `session.InputCursor` on the player in an owner-only table.
+Send the sequence of the first input and a `[]Steering` slice of consecutive
+steps. When iterating the command's `session.PlayerCommand.All(ctx)`, apply the
+batch with `ctx.Tick`, the cursor, the catch-up window and the game's step:
 
 ```go
-return session.ApplyInputs(t, cursor, 10, cmd.First, cmd.Steps, func(input Steering) {
-    move(player, input)
-})
+for player, cmd := range g.Drives.All(ctx) {
+    if err := session.ApplyInputs(ctx.Tick, cursor, 10, cmd.Body.First, cmd.Body.Steps, func(input Steering) {
+        g.move(player, input)
+    }); err != nil {
+        cmd.Reject(err.Error())
+    }
+}
 ```
 
 Advance the client from the confirmed pose and `cursor.Through` in the same
@@ -782,13 +768,13 @@ to acknowledge it.
 
 ### Check an interaction at the displayed tick
 
-For a moving trigger, register `world.Component[physics.CircleHistory]()` as
-private and record its center and radius every tick. Each instance remembers
-32 ticks and follows the entity through a snapshot restore. Clear it when a
-teleport invalidates the earlier locations.
+For a moving trigger, register a private `world.NewTable[physics.CircleHistory](reg, "game.CircleHistory")`
+and call `history.Record(ctx.Tick, center, radius)` every tick. Each instance
+remembers 32 ticks and follows the entity through a snapshot restore. Clear it
+when a teleport invalidates the earlier locations.
 
 ```go
-pose, ok := history.At(t, cmd.Viewed, 250*time.Millisecond)
+pose, ok := history.At(ctx.Tick, ctx.Interval(), cmd.Body.Viewed, 250*time.Millisecond)
 if ok && pose.Overlaps(playerPosition, playerRadius) {
     collect()
 }

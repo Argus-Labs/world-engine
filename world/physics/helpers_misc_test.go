@@ -12,25 +12,9 @@ import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/physics"
-	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
-// miscPerShard runs fn with a physics.Query once on each of the harness's two shards, in a tick in
-// which nothing else runs, and returns the two answers in shard order. A Box2D id carries the
-// index of the world it came from, so the two shards never agree on one: a test that reads ids
-// compares each shard with itself.
-func miscPerShard[R any](h *worldHelper, fn func(q physics.Query) R) []R {
-	h.t.Helper()
-
-	var out []R
-
-	h.query(func(q physics.Query) { out = append(out, fn(q)) })
-	require.Len(h.t, out, 2, "the harness runs a query once on each of its two shards")
-
-	return out
-}
-
-// miscEngineBody is what the module and Box2D hold for one entity, read through the test-only
+// miscEngineBody is what the space and Box2D hold for one entity, read through the test-only
 // accessors. Everything in it is the same on both shards.
 type miscEngineBody struct {
 	// World says whether the shard has a Box2D world at all.
@@ -40,7 +24,7 @@ type miscEngineBody struct {
 	// Exists says whether the entity has a Box2D body. The fields below are zero when it has none.
 	Exists bool
 
-	Entity         world.Entity
+	Entity         world.ID
 	Type           box2d.BodyType
 	Position       physics.Vec2
 	Angle          float64
@@ -75,7 +59,7 @@ func (b miscEngineBody) finite() bool {
 }
 
 // miscReadBody reads an entity's miscEngineBody. It does not build the world.
-func miscReadBody(q physics.Query, id world.Entity) miscEngineBody {
+func miscReadBody(q *physics.Space, id world.ID) miscEngineBody {
 	out := miscEngineBody{Rejected: physics.Rejected(q, id)}
 
 	w := physics.WorldOf(q)
@@ -95,7 +79,7 @@ func miscReadBody(q physics.Query, id world.Entity) miscEngineBody {
 	linear := w.BodyLinearVelocity(bodyID)
 
 	out.Exists = true
-	out.Entity = world.Entity(w.BodyUserData(bodyID))
+	out.Entity = world.ID(w.BodyUserData(bodyID))
 	out.Type = w.BodyType(bodyID)
 	out.Position = vec(pos.X, pos.Y)
 	out.Angle = math.Atan2(rot.S, rot.C)
@@ -115,7 +99,7 @@ func miscReadBody(q physics.Query, id world.Entity) miscEngineBody {
 	pb, _ := q.Bodies.Get(id)
 	shapeIDs, _ := physics.ShapesOf(q, id)
 
-	for slot, sh := range pb.Shapes.All() {
+	for slot, sh := range pb.Shapes {
 		if sh.ShapeType == physics.ShapeTypeStaticChain || sh.ShapeType == physics.ShapeTypeStaticChainLoop {
 			continue
 		}
@@ -131,10 +115,10 @@ func miscReadBody(q physics.Query, id world.Entity) miscEngineBody {
 // miscEngineBodies reads the miscEngineBody of every listed entity in one query, and requires the
 // two shards to hold the same. Use it only where the numbers are expected to be finite: two NaNs
 // do not compare equal.
-func miscEngineBodies(h *worldHelper, ids ...world.Entity) []miscEngineBody {
+func miscEngineBodies(h *worldHelper, ids ...world.ID) []miscEngineBody {
 	h.t.Helper()
 
-	return queryBoth(h, func(q physics.Query) []miscEngineBody {
+	return queryBoth(h, func(q *physics.Space) []miscEngineBody {
 		out := make([]miscEngineBody, len(ids))
 		for i, id := range ids {
 			out[i] = miscReadBody(q, id)
@@ -145,7 +129,7 @@ func miscEngineBodies(h *worldHelper, ids ...world.Entity) []miscEngineBody {
 }
 
 // miscEngineBodyOf is miscEngineBodies for one entity.
-func miscEngineBodyOf(h *worldHelper, id world.Entity) miscEngineBody {
+func miscEngineBodyOf(h *worldHelper, id world.ID) miscEngineBody {
 	h.t.Helper()
 
 	return miscEngineBodies(h, id)[0]
@@ -155,40 +139,28 @@ func miscEngineBodyOf(h *worldHelper, id world.Entity) miscEngineBody {
 func miscWorldBuilt(h *worldHelper) bool {
 	h.t.Helper()
 
-	return queryBoth(h, func(q physics.Query) bool { return physics.WorldOf(q) != nil })
+	return queryBoth(h, func(q *physics.Space) bool { return physics.WorldOf(q) != nil })
 }
 
-// miscTracked returns how many entities the module holds a record for and how many of those have
+// miscTracked returns how many entities the space holds a record for and how many of those have
 // a Box2D body.
 func miscTracked(h *worldHelper) [2]int {
 	h.t.Helper()
 
-	return queryBoth(h, func(q physics.Query) [2]int {
+	return queryBoth(h, func(q *physics.Space) [2]int {
 		tracked, live := physics.TrackedCount(q)
 
 		return [2]int{tracked, live}
 	})
 }
 
-// miscShapeIDs returns an entity's Box2D shape ids by collider slot, one list per shard, or nil
-// lists when it has no body.
-func miscShapeIDs(h *worldHelper, id world.Entity) [][]box2d.ShapeID {
-	h.t.Helper()
-
-	return miscPerShard(h, func(q physics.Query) []box2d.ShapeID {
-		ids, _ := physics.ShapesOf(q, id)
-
-		return ids
-	})
-}
-
 // miscTickNoAbort runs one tick and fails the test, naming what the test was doing, if a system
-// panicked. Like worldHelper.tick it then logs the tick's contact signals and checks the bodies
+// panicked. Like worldHelper.tick it then logs the tick's contacts and checks the bodies
 // spawned through the helper for numbers that are not finite.
 func miscTickNoAbort(h *worldHelper, doing string) {
 	h.t.Helper()
 
-	_, err := h.w.TickErr()
+	_, err := h.h.TickErr()
 	require.NoError(h.t, err, "a tick aborted while %s", doing)
 
 	h.collect()
@@ -205,18 +177,25 @@ func miscTickNNoAbort(h *worldHelper, n int, doing string) {
 }
 
 // miscSpawnUnwatched spawns an entity that worldHelper's per-tick finiteness check does not look
-// at: a hostile body may hold a NaN from the moment it is spawned, and the module is right to
+// at: a hostile body may hold a NaN from the moment it is spawned, and the space is right to
 // leave it there.
 func miscSpawnUnwatched(
 	h *worldHelper,
 	label string,
 	tr physics.Transform2D,
 	vel physics.Velocity2D,
-	pb physics.PhysicsBody2D,
-) world.Entity {
+	pb physics.Body2D,
+) world.ID {
 	h.t.Helper()
 
-	id := h.w.Spawn(world.HostIdentity, probe{Label: label}, tr, vel, pb)
+	var id world.ID
+
+	h.do(func(ctx *world.Context) {
+		id = h.g.bag.Spawn(ctx)
+		h.g.probes.Set(id, probe{Label: label})
+		h.space().Attach(id, tr, vel, pb)
+	})
+
 	h.labels[id] = label
 
 	return id
@@ -229,8 +208,8 @@ type miscLogRecord struct {
 	Attrs   map[string]slog.Value
 }
 
-// miscLogSink is a [slog.Handler] that keeps every record. Only the first of the harness's two
-// shards logs, and the test's goroutine drives it, so the sink needs no lock.
+// miscLogSink is a [slog.Handler] that keeps every record. The test's goroutine drives the
+// world, so the sink needs no lock.
 type miscLogSink struct {
 	records []miscLogRecord
 }
@@ -256,7 +235,7 @@ func (s *miscLogSink) WithAttrs([]slog.Attr) slog.Handler { return s }
 func (s *miscLogSink) WithGroup(string) slog.Handler { return s }
 
 // about returns the records whose "entity" attribute names id.
-func (s *miscLogSink) about(id world.Entity) []miscLogRecord {
+func (s *miscLogSink) about(id world.ID) []miscLogRecord {
 	var out []miscLogRecord
 
 	for _, rec := range s.records {
@@ -268,32 +247,11 @@ func (s *miscLogSink) about(id world.Entity) []miscLogRecord {
 	return out
 }
 
-// miscNewWorldLogged is newWorld with the shard's log going to sink.
+// miscNewWorldLogged is newWorld with the world's log going to sink.
 func miscNewWorldLogged(tb testing.TB, sink slog.Handler, opts ...worldOption) *worldHelper {
 	tb.Helper()
 
-	cfg := worldConfig{gravity: physics.Vec2{X: 0, Y: -10}, tickRate: tickRate}
-	for _, opt := range opts {
-		opt(&cfg)
-	}
-
-	h := &worldHelper{
-		t:           tb,
-		ask:         new(func(q physics.Query)),
-		labels:      make(map[world.Entity]string),
-		nanReported: make(map[world.Entity]bool),
-	}
-
-	h.w = worldtest.NewWithOptions(tb, world.Options{TickRate: cfg.tickRate, Log: sink},
-		physics.Module(physics.Config{Gravity: cfg.gravity, SubSteps: cfg.subSteps, Workers: cfg.workers}),
-		probeModule(h.ask),
-	)
-
-	if cfg.initFn != nil {
-		cfg.initFn(h)
-	}
-
-	return h
+	return newWorld(tb, append([]worldOption{withLog(sink)}, opts...)...)
 }
 
 // miscUnitBox is the plain dynamic-box collider the reconcile tests share.
@@ -309,13 +267,13 @@ func miscUnitBox() physics.ColliderShape {
 
 // miscSpawnFallingCircles spawns the falling-circles scene of the golden traces: a wide static
 // floor and eight circles of growing radius and bounciness dropped from growing heights.
-func miscSpawnFallingCircles(h *worldHelper) []world.Entity {
+func miscSpawnFallingCircles(h *worldHelper) []world.ID {
 	h.t.Helper()
 
 	floorShape := withFilter(withFriction(box(20, 0.5), 0.4), 0xFFFF, 0xFFFF, 0)
 	floorShape.Density = 0
 
-	ids := []world.Entity{h.spawn("floor", 0, 0, body(physics.BodyTypeStatic, floorShape))}
+	ids := []world.ID{h.spawn("floor", 0, 0, body(physics.BodyTypeStatic, floorShape))}
 
 	for i := range 8 {
 		f := float64(i)
@@ -381,20 +339,6 @@ func miscShapeName(kind physics.ShapeType) string {
 	}
 }
 
-// miscEngineKind is the Box2D body type a body type is simulated as.
-func miscEngineKind(kind physics.BodyType) box2d.BodyType {
-	switch kind {
-	case physics.BodyTypeDynamic:
-		return box2d.DynamicBody
-	case physics.BodyTypeKinematic, physics.BodyTypeManual:
-		return box2d.KinematicBody
-	case physics.BodyTypeStatic:
-		return box2d.StaticBody
-	default:
-		return box2d.StaticBody
-	}
-}
-
 // miscShapeFloatField names one float of a ColliderShape: how to set it, and the field name
 // Validate reports for it.
 type miscShapeFloatField struct {
@@ -406,18 +350,16 @@ type miscShapeFloatField struct {
 // miscSetChainPoint edits the first or the last point of a shape's chain, giving the shape one
 // point first if it has none.
 func miscSetChainPoint(s *physics.ColliderShape, last bool, edit func(p *physics.Vec2)) {
-	if s.ChainPoints.Len() == 0 {
-		s.ChainPoints.Append(physics.Vec2{})
+	if len(s.ChainPoints) == 0 {
+		s.ChainPoints = append(s.ChainPoints, physics.Vec2{})
 	}
 
 	i := 0
 	if last {
-		i = s.ChainPoints.Len() - 1
+		i = len(s.ChainPoints) - 1
 	}
 
-	p := s.ChainPoints.At(i)
-	edit(&p)
-	s.ChainPoints.Set(i, p)
+	edit(&s.ChainPoints[i])
 }
 
 // miscShapeFloatFields lists every float a ColliderShape holds: each scalar, both coordinates of
@@ -467,8 +409,28 @@ func miscBits(tr physics.Transform2D, vel physics.Velocity2D) [6]uint64 {
 }
 
 // miscMotionBits reads an entity's Transform2D and Velocity2D as miscBits.
-func miscMotionBits(h *worldHelper, id world.Entity) [6]uint64 {
+func miscMotionBits(h *worldHelper, id world.ID) [6]uint64 {
 	h.t.Helper()
 
 	return miscBits(h.transform(id), h.velocity(id))
+}
+
+// miscPerShard runs fn with the space and returns its answer as a list of one. The list is kept
+// from a harness that ran two shards, which the tests still range over.
+func miscPerShard[R any](h *worldHelper, fn func(q *physics.Space) R) []R {
+	h.t.Helper()
+
+	return []R{fn(h.space())}
+}
+
+// miscShapeIDs returns an entity's Box2D shape ids by collider slot, as a list of one list, or a
+// nil list when it has no body.
+func miscShapeIDs(h *worldHelper, id world.ID) [][]box2d.ShapeID {
+	h.t.Helper()
+
+	return miscPerShard(h, func(q *physics.Space) []box2d.ShapeID {
+		ids, _ := physics.ShapesOf(q, id)
+
+		return ids
+	})
 }

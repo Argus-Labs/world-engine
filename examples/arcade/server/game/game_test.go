@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/examples/arcade/server/game"
+	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/session"
 	"github.com/argus-labs/world-engine/world/worldtest"
 )
@@ -13,30 +14,37 @@ import (
 func TestSwitchGamesOnOneConnection(t *testing.T) {
 	t.Parallel()
 
-	w := worldtest.New(t, game.Definition())
-	lee := w.Player("lee")
-	worldtest.SendSignal(w, session.Connected{Identity: lee})
+	h := worldtest.New(t, game.New)
+	g := h.Game()
+	lee := h.Player("lee")
 
-	require.NoError(t, w.SendAndTick(lee, game.Play{Puzzle: true}))
+	h.Inject(session.Connected{Player: lee})
+	h.Send(lee, game.Play{Puzzle: true})
+	res := h.Tick()
+	require.True(t, res.Replies[0].OK())
 
-	player := worldtest.GetSingleton[session.Roster](w).Entity(lee)
-	require.NoError(t, w.SendAndTick(lee, game.Tap{Cell: 4}))
+	h.Send(lee, game.Tap{Cell: 4})
+	res = h.Tick()
+	require.True(t, res.Replies[0].OK())
 
-	board, ok := worldtest.Get[game.Garden](w, player)
+	board, ok := g.Gardens.Get(lee)
 	require.True(t, ok)
 	require.Equal(t, uint32(1), board.Moves)
 
 	// A late tap from the old screen fails independently of the new game.
-	fly := w.Send(lee, game.Play{})
-	late := w.Send(lee, game.Tap{Cell: 4})
-	turn := w.Send(lee, game.Steer{Direction: -1})
-	w.Tick()
-	require.NoError(t, fly.Err())
-	require.ErrorContains(t, late.Err(), "start a garden first")
-	require.NoError(t, turn.Err())
+	h.Send(lee, game.Play{})
+	h.Send(lee, game.Tap{Cell: 4})
+	h.Send(lee, game.Steer{Direction: -1})
+	res = h.Tick()
+	require.Len(t, res.Replies, 3)
+	require.True(t, res.Replies[0].OK())
+	require.Equal(t, world.ReplyRejected, res.Replies[1].Code)
+	require.Contains(t, res.Replies[1].Message, "start a garden first")
+	require.True(t, res.Replies[2].OK())
 
-	require.False(t, worldtest.Has[game.Garden](w, player))
-	flight, ok := worldtest.Get[game.Flight](w, player)
+	require.False(t, g.Gardens.Has(lee))
+
+	flight, ok := g.Flights.Get(lee)
 	require.True(t, ok)
 	require.Equal(t, int32(-1), flight.Lane)
 }
