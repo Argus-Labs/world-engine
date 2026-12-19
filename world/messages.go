@@ -209,15 +209,14 @@ type Input[T any] struct {
 }
 
 // NewInput registers a host/platform input type under wireName. Host inputs do not enter client
-// schemas or client schema hashes.
+// schemas or client schema hashes, and may hold any Go type (including types with unexported fields).
 func NewInput[T any](reg *Registry, wireName string) Input[T] {
 	vt := reflect.TypeFor[T]()
-	vc, tid := reg.registerType(wireName, msgpack.KindInput, vt)
+	tid := msgpack.TypeID(wireName)
 
 	q := &inputQueue[T]{
 		name:   wireName,
 		typeID: tid,
-		coder:  vc,
 		typ:    vt,
 	}
 	reg.w.inputByID[tid] = q
@@ -249,7 +248,6 @@ type inputQueueInternal interface {
 type inputQueue[T any] struct {
 	name   string
 	typeID uint32
-	coder  *msgpack.Coder
 	typ    reflect.Type
 	items  []T
 }
