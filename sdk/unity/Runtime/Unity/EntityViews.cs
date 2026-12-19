@@ -117,12 +117,25 @@ namespace WorldEngine.World.Unity
         /// </summary>
         public void TrackOwnership(SyncPlayer<ulong> localEntityId, Action<GameObject, bool> changed)
         {
+            TrackOwnership(localEntityId, static id => id, changed);
+        }
+
+        /// <summary>
+        /// Use a private <see cref="SyncPlayer{TMarker}"/> with an ID selector to identify the
+        /// local avatar. Local views skip interpolation.
+        /// </summary>
+        public void TrackOwnership<TMarker>(
+            SyncPlayer<TMarker> localMarker,
+            Func<TMarker, ulong> selectId,
+            Action<GameObject, bool> changed)
+        {
             if (_disposed) throw new ObjectDisposedException(nameof(EntityViews<T>));
             if (_unsubscribeOwners != null) throw new InvalidOperationException("Already tracking ownership.");
-            if (localEntityId == null) throw new ArgumentNullException(nameof(localEntityId));
+            if (localMarker == null) throw new ArgumentNullException(nameof(localMarker));
+            if (selectId == null) throw new ArgumentNullException(nameof(selectId));
 
             _ownership = changed ?? throw new ArgumentNullException(nameof(changed));
-            _isOwner = entityId => localEntityId.TryGet(out ulong mine) && mine == entityId;
+            _isOwner = entityId => localMarker.TryGet(out TMarker mine) && selectId(mine) == entityId;
 
             Action<bool> onPlayerChange = _ =>
             {
@@ -137,8 +150,8 @@ namespace WorldEngine.World.Unity
                 }
             };
 
-            localEntityId.Changed += onPlayerChange;
-            _unsubscribeOwners = () => localEntityId.Changed -= onPlayerChange;
+            localMarker.Changed += onPlayerChange;
+            _unsubscribeOwners = () => localMarker.Changed -= onPlayerChange;
 
             foreach (ulong entityId in _map.Keys)
             {

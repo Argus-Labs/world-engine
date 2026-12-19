@@ -8,9 +8,9 @@ using WorldEngine.World.Unity;
 // Attach to an empty object in a blank scene. Use a distinct player per instance.
 public sealed class Arena : MonoBehaviour
 {
-    public string Address = "http://127.0.0.1:8080";
+    public string Address = "ws://127.0.0.1:8080/ws";
     public string Player = "unity";
-    private GameShard? _game;
+    private GameClient? _game;
     private Prediction<int, int>? _movement;
     private Material _material = null!;
     private GameObject _prize = null!;
@@ -24,17 +24,28 @@ public sealed class Arena : MonoBehaviour
             Application.runInBackground = true;
             Application.targetFrameRate = 60;
             var runner = gameObject.AddComponent<WorldRunner>();
-            var client = runner.Create(GameShard.Project, _ => Address, Player);
-            await client.SignInAsync(destroyCancellationToken);
-            var game = await client.ConnectAsync<GameShard>(destroyCancellationToken);
-            var movement = new Prediction<int, int>(game.Game.Move, (x, step, _) => x + step);
+            var game = new GameClient();
+            await runner.ConnectAsync(
+                game.Session,
+                Address,
+                new ConnectOptions { DevPlayer = Player },
+                "arena",
+                destroyCancellationToken);
+            var movement = new Prediction<int, int>(
+                dir => game.Commands.GameMove(new GameMove(dir)),
+                (x, step, _) => x + step);
             game.Session.BaselineApplied += movement.Reset;
             game.Session.RunReset += movement.Reset;
             BuildTrack();
-            var views = runner.Bind<Racer>(game, _ => Shape(PrimitiveType.Sphere, Color.white),
+            var views = runner.Bind(
+                game.Session,
+                game.Maps.GameRacer,
+                _ => Shape(PrimitiveType.Sphere, Color.white),
                 (obj, row) => obj.transform.position = new Vector3(row.X, .55f, 0));
-            views.TrackOwnership<Local>((obj, mine) =>
-                Paint(obj, mine ? new Color(.25f, .95f, .8f) : new Color(1, .42f, .28f)));
+            views.TrackOwnership(
+                game.PlayerVars.GameLocal,
+                local => local.ID,
+                (obj, mine) => Paint(obj, mine ? new Color(.25f, .95f, .8f) : new Color(1, .42f, .28f)));
             views.RenderOwner = (obj, row) =>
                 obj.transform.position = new Vector3(movement.Sample(row.X), .55f, 0);
             views.Interpolate = (obj, a, b, alpha) =>
@@ -53,29 +64,27 @@ public sealed class Arena : MonoBehaviour
             _status = _game.Session.Status.ToString();
             return;
         }
-        // Join only when a fresh baseline or a reset left us without a seat.
-        var seats = _game.State.Table<Local>();
-        if (seats.Count == 0)
+        if (!_game.PlayerVars.GameLocal.TryGet(out GameLocal seat))
         {
             if (_joining) return;
             _joining = true;
             _status = "Joining";
-            var result = await _game.Game.Join();
+            var result = await _game.Commands.GameJoin(default);
             _joining = false;
             if (!result.Ok && _game.Session.Status == SessionStatus.Live)
             {
                 _status = result.Message;
-                _game.Session.Close();
+                _ = _game.Session.CloseAsync();
                 _game = null;
             }
             return;
         }
-        int winner = _game.State.Singleton<Prize>().Value.Winner;
+        int winner = _game.Vars.GamePrize.TryGet(out GamePrize prize) ? prize.Winner : 0;
         _prize.SetActive(winner == 0);
-        string goal = winner == 0 ? "Take the gold" : winner == seats.Rows[0].Side ? "You won" : "Rival won";
-        _status = goal + "    /    You are mint    /    " + _game.State.Table<Racer>().Count + " in view";
+        string goal = winner == 0 ? "Take the gold" : winner == seat.Side ? "You won" : "Rival won";
+        _status = goal + "    /    You are mint    /    " + _game.Maps.GameRacer.Count + " in view";
         int direction = Input.GetKeyDown(KeyCode.LeftArrow) ? -1 : Input.GetKeyDown(KeyCode.RightArrow) ? 1 : 0;
-        if (direction != 0) await _movement.Submit(_game.State.Tick, direction);
+        if (direction != 0) await _movement.Submit(_game.Session.Tick, direction);
     }
 
     private void OnGUI()
